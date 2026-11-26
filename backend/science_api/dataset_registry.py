@@ -9,6 +9,8 @@ import rasterio
 
 HIRISE_PRODUCT_ID = "DTEPD_076532_0920_076203_0920_A01"
 HIRISE_COLLECTION = "mro_hirise_socet_dtms"
+HIRISE_RASTER_WIDTH = 2287
+HIRISE_RASTER_HEIGHT = 4969
 NODATA = -3.4028226550889045e38
 
 
@@ -54,7 +56,7 @@ def get_dataset(item_id: str) -> RasterDataset:
 def validate_raster(dataset: RasterDataset) -> None:
     """Reject a misconfigured file instead of labeling unrelated pixels as this product."""
     with rasterio.open(dataset.path) as src:
-        expected = (2287, 4969)
+        expected = (HIRISE_RASTER_WIDTH, HIRISE_RASTER_HEIGHT)
         if (src.width, src.height) != expected or src.count != 1 or src.dtypes[0] != "float32":
             raise ValueError("Configured raster does not match the registered product dimensions and band type")
         if src.nodata is None or float(src.nodata) != NODATA:

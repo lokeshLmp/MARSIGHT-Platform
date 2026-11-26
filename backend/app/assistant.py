@@ -16,13 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import get_settings
 try:
-    from backend.science_api.dataset_registry import get_dataset, validate_raster
+    from backend.science_api.dataset_registry import HIRISE_RASTER_HEIGHT, HIRISE_RASTER_WIDTH, get_dataset, validate_raster
     from backend.science_api.terrain_processing import analyze_window, elevation_profile, statistics, timestamp
     from backend.science_api.terrain_routes import LIMITATIONS
 except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn app.main:app
     if exc.name not in {"backend", "backend.science_api"}:
         raise
-    from science_api.dataset_registry import get_dataset, validate_raster
+    from science_api.dataset_registry import HIRISE_RASTER_HEIGHT, HIRISE_RASTER_WIDTH, get_dataset, validate_raster
     from science_api.terrain_processing import analyze_window, elevation_profile, statistics, timestamp
     from science_api.terrain_routes import LIMITATIONS
 
@@ -44,15 +44,15 @@ class StrictModel(BaseModel):
 
 class TerrainSummaryRequest(StrictModel):
     item_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$")
-    # HiRISE DTM has 2,287 columns and 4,969 rows (zero-based offsets).
-    col_off: int = Field(default=0, ge=0, le=2286)
-    row_off: int = Field(default=0, ge=0, le=4968)
+    # Coordinates are zero-based offsets into the registered raster dimensions.
+    col_off: int = Field(default=0, ge=0, le=HIRISE_RASTER_WIDTH - 1)
+    row_off: int = Field(default=0, ge=0, le=HIRISE_RASTER_HEIGHT - 1)
     width: int = Field(default=32, ge=1, le=MAX_WINDOW_SIDE)
     height: int = Field(default=32, ge=1, le=MAX_WINDOW_SIDE)
-    profile_start_col: int | None = Field(default=None, ge=0, le=2286)
-    profile_start_row: int | None = Field(default=None, ge=0, le=4968)
-    profile_end_col: int | None = Field(default=None, ge=0, le=2286)
-    profile_end_row: int | None = Field(default=None, ge=0, le=4968)
+    profile_start_col: int | None = Field(default=None, ge=0, le=HIRISE_RASTER_WIDTH - 1)
+    profile_start_row: int | None = Field(default=None, ge=0, le=HIRISE_RASTER_HEIGHT - 1)
+    profile_end_col: int | None = Field(default=None, ge=0, le=HIRISE_RASTER_WIDTH - 1)
+    profile_end_row: int | None = Field(default=None, ge=0, le=HIRISE_RASTER_HEIGHT - 1)
 
     @model_validator(mode="after")
     def validate_profile_coordinates(self):
