@@ -42,14 +42,15 @@ class StrictModel(BaseModel):
 
 class TerrainSummaryRequest(StrictModel):
     item_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$")
-    col_off: int = Field(default=0, ge=0, le=4968)
-    row_off: int = Field(default=0, ge=0, le=2286)
+    # HiRISE DTM has 2,287 columns and 4,969 rows (zero-based offsets).
+    col_off: int = Field(default=0, ge=0, le=2286)
+    row_off: int = Field(default=0, ge=0, le=4968)
     width: int = Field(default=32, ge=1, le=MAX_WINDOW_SIDE)
     height: int = Field(default=32, ge=1, le=MAX_WINDOW_SIDE)
-    profile_start_col: int | None = Field(default=None, ge=0, le=4968)
-    profile_start_row: int | None = Field(default=None, ge=0, le=2286)
-    profile_end_col: int | None = Field(default=None, ge=0, le=4968)
-    profile_end_row: int | None = Field(default=None, ge=0, le=2286)
+    profile_start_col: int | None = Field(default=None, ge=0, le=2286)
+    profile_start_row: int | None = Field(default=None, ge=0, le=4968)
+    profile_end_col: int | None = Field(default=None, ge=0, le=2286)
+    profile_end_row: int | None = Field(default=None, ge=0, le=4968)
 
     @model_validator(mode="after")
     def validate_profile_coordinates(self):

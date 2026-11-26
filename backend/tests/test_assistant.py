@@ -154,6 +154,22 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(FakeAsyncClient.instances, [])
 
+    def test_request_coordinates_use_raster_columns_and_rows(self):
+        maximum_valid = self.request_body() | {
+            "col_off": 2286, "row_off": 4968,
+            "profile_start_col": 2286, "profile_start_row": 4968,
+            "profile_end_col": 0, "profile_end_row": 0,
+        }
+        assistant.TerrainSummaryRequest.model_validate(maximum_valid)
+        for invalid in (
+            self.request_body() | {"col_off": 2287},
+            self.request_body() | {"row_off": 4969},
+            self.request_body() | {"profile_start_col": 2287, "profile_start_row": 0,
+                                   "profile_end_col": 0, "profile_end_row": 0},
+        ):
+            with self.subTest(body=invalid), self.assertRaises(ValidationError):
+                assistant.TerrainSummaryRequest.model_validate(invalid)
+
     def test_provider_failure_is_safe_and_does_not_leak_exception_text(self):
         error_type = self.fake_sdk.APIStatusError
         FakeAsyncClient.failure = error_type(500, f"provider error included {SECRET_SENTINEL}")
