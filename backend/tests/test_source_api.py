@@ -223,6 +223,12 @@ class DatasetDiscovery(Harness):
         self.assertEqual(r.status_code, 200)
         self.assertEqual([i["item_id"] for i in r.json()["items"]], ["H1"])
 
+    def test_non_object_feature_is_skipped(self):
+        stac = FakeStac(features={HIRISE_DTM_COLLECTION: ["malformed", make_feature("H1")]})
+        r = self.client(stac).get("/datasets", params={"bbox": "76,17,79,20", "collection": "hirise_dtm"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([item["item_id"] for item in r.json()["items"]], ["H1"])
+
     def test_bbox_validation(self):
         c = self.client(FakeStac())
         cases = ["1,2,3", "a,b,c,d", "10,0,5,5", "0,10,5,5", "-181,0,5,5", "0,-91,5,5", "0,0,5,91", "nan,0,5,5", "0,0,inf,5"]
@@ -370,6 +376,13 @@ class StacClientHttp(unittest.TestCase):
         for handler in (timeout, lambda r: httpx.Response(502), lambda r: httpx.Response(200, text="<html>not json</html>"), lambda r: httpx.Response(200, json=[1, 2])):
             with self.subTest(handler=handler), self.assertRaises(StacUnavailable):
                 self.client(handler).search(HIRISE_DTM_COLLECTION, [0, 0, 1, 1], 1)
+
+    def test_invalid_feature_list_becomes_unavailable(self):
+        for payload in ({"features": {}}, {"features": None}, {"features": "unexpected"}):
+            with self.subTest(payload=payload), self.assertRaises(StacUnavailable):
+                self.client(lambda request: httpx.Response(200, json=payload)).search(
+                    HIRISE_DTM_COLLECTION, [0, 0, 1, 1], 1
+                )
 
     def test_get_item_404_is_none_and_ids_are_url_encoded(self):
         seen: dict[str, Any] = {}

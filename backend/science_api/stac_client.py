@@ -60,6 +60,8 @@ class StacClient:
         )
         if data is None or "features" not in data:
             raise StacUnavailable("STAC search returned no feature list")
+        if not isinstance(data["features"], list):
+            raise StacUnavailable("STAC search returned an invalid feature list")
         return data
 
     def get_item(self, collection: str, item_id: str) -> Optional[dict[str, Any]]:

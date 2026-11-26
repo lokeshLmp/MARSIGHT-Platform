@@ -98,6 +98,8 @@ def list_datasets(
             continue
         features = result.get("features") or []
         for feature in features:
+            if not isinstance(feature, dict):
+                continue
             try:
                 items.append(to_dataset_item(feature, cid, stac.item_url(cid, str(feature.get("id"))), retrieved_at))
             except (KeyError, TypeError, ValueError):
