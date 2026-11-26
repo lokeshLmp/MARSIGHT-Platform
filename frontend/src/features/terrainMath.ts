@@ -74,8 +74,9 @@ export function calculateTerrainStatistics(values: ArrayLike<number>, noData: nu
 /** Horn 3×3 derivatives. Outputs are NaN wherever a complete valid neighbourhood is unavailable. */
 export function deriveTerrainProducts(grid: TerrainGrid, sunAzimuthDegrees = 315, sunAltitudeDegrees = 45): TerrainProducts {
   validateGrid(grid)
-  if (!Number.isFinite(sunAzimuthDegrees) || !Number.isFinite(sunAltitudeDegrees) || sunAltitudeDegrees <= 0 || sunAltitudeDegrees > 90) {
-    throw new RangeError('Sun azimuth must be finite and sun altitude must be in (0, 90] degrees.')
+  if (!Number.isFinite(sunAzimuthDegrees) || sunAzimuthDegrees < 0 || sunAzimuthDegrees >= 360
+    || !Number.isFinite(sunAltitudeDegrees) || sunAltitudeDegrees <= 0 || sunAltitudeDegrees > 90) {
+    throw new RangeError('Sun azimuth must be in [0, 360) and sun altitude must be in (0, 90] degrees.')
   }
 
   const length = grid.width * grid.height
@@ -112,7 +113,8 @@ export function deriveTerrainProducts(grid: TerrainGrid, sunAzimuthDegrees = 315
       const illumination = (-dzdx * sunEast - dzdy * sunNorth + sunUp) / Math.sqrt(1 + dzdx * dzdx + dzdy * dzdy)
 
       slopeDegrees[index] = slope * 180 / Math.PI
-      aspectDegrees[index] = Math.hypot(dzdx, dzdy) === 0 ? 0 : aspect
+      // A flat cell has no downhill direction; keep aspect undefined like the API.
+      aspectDegrees[index] = Math.hypot(dzdx, dzdy) === 0 ? Number.NaN : aspect
       hillshade[index] = Math.max(0, Math.min(255, Math.round(255 * illumination)))
       valid[index] = 1
     }

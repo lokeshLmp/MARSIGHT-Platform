@@ -50,6 +50,17 @@ test('derived layers mask neighborhoods containing NoData', () => {
   assert.ok(Number.isNaN(products.hillshade[12]))
 })
 
+test('flat terrain has undefined aspect and sun azimuth follows API bounds', () => {
+  const flat = deriveTerrainProducts({
+    width: 3, height: 3, values: new Array(9).fill(12), noData: null, pixelSizeX: 1, pixelSizeY: 1,
+  })
+  assert.equal(flat.valid[4], 1)
+  assert.ok(Number.isNaN(flat.aspectDegrees[4]))
+  assert.throws(() => deriveTerrainProducts({
+    width: 3, height: 3, values: new Array(9).fill(12), noData: null, pixelSizeX: 1, pixelSizeY: 1,
+  }, 360, 45), /Sun azimuth/)
+})
+
 test('elevation profile preserves NoData gaps and reports distance using pixel dimensions', () => {
   const samples = sampleElevationProfile(
     { width: 3, height: 1, values: [100, -9999, 120], noData: -9999, pixelSizeX: 2, pixelSizeY: 2 },
