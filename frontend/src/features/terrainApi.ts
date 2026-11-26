@@ -1,3 +1,5 @@
+import { apiUrl } from '../shared/apiClient'
+
 export type TerrainStatistics = {
   product: {
     item_id: string
@@ -20,14 +22,12 @@ export type ElevationProfile = {
   provenance: { processed_at: string; method: string; limitations: string[] }
 }
 
-const env = import.meta as ImportMeta & { env?: { VITE_MARSIGHT_API_URL?: string } }
-const API_BASE = (env.env?.VITE_MARSIGHT_API_URL || 'http://localhost:8000').replace(/\/$/, '')
 const PRODUCT_ID = 'DTEPD_076532_0920_076203_0920_A01'
 
 async function get<T>(path: string): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${API_BASE}${path}`, { headers: { Accept: 'application/json' } })
+    response = await fetch(apiUrl(path), { headers: { Accept: 'application/json' } })
   } catch {
     throw new Error('The MARSIGHT processing service could not be reached.')
   }
@@ -50,3 +50,4 @@ export function getElevationProfile(startCol: number, startRow: number, endCol: 
   })
   return get(`/api/v1/dtm/${PRODUCT_ID}/profile?${query.toString()}`)
 }
+

@@ -1,3 +1,5 @@
+import { apiUrl } from '../shared/apiClient'
+
 export type TerrainAssistantResponse = {
   item_id: string
   model: string
@@ -18,9 +20,6 @@ export type TerrainAssistantResponse = {
   verification_notice: string
 }
 
-const importMeta = import.meta as ImportMeta & { env?: { VITE_MARSIGHT_API_URL?: string } }
-const API_BASE = (importMeta.env?.VITE_MARSIGHT_API_URL || 'http://localhost:8000').replace(/\/$/, '')
-
 export async function requestTerrainExplanation(input: {
   item_id: string
   profile?: { startCol: number; startRow: number; endCol: number; endRow: number }
@@ -34,7 +33,7 @@ export async function requestTerrainExplanation(input: {
   }
   let response: Response
   try {
-    response = await fetch(`${API_BASE}/api/assistant/terrain-summary`, {
+    response = await fetch(apiUrl('/api/assistant/terrain-summary'), {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -55,3 +54,4 @@ export async function requestTerrainExplanation(input: {
   }
   return response.json() as Promise<TerrainAssistantResponse>
 }
+

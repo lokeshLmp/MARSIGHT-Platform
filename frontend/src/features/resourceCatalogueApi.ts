@@ -1,3 +1,5 @@
+import { apiUrl } from '../shared/apiClient'
+
 type Provenance = {
   source_organisation: string
   retrieved_at: string
@@ -52,13 +54,10 @@ export type DatasetsResponse = {
   provenance: Provenance
 }
 
-const importMeta = import.meta as ImportMeta & { env?: { VITE_MARSIGHT_API_URL?: string } }
-const API_BASE = (importMeta.env?.VITE_MARSIGHT_API_URL || 'http://localhost:8000').replace(/\/$/, '')
-
 async function getJson<T>(path: string): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${API_BASE}${path}`, { headers: { Accept: 'application/json' } })
+    response = await fetch(apiUrl(path), { headers: { Accept: 'application/json' } })
   } catch {
     throw new Error('The metadata service could not be reached. Start the MARSIGHT research API and try again.')
   }
@@ -83,3 +82,4 @@ export function discoverDatasets(bbox: string, collection: string): Promise<Data
 export function getDtmMetadata(item: DatasetItem): Promise<DtmMetadata> {
   return getJson(`/dtm/${encodeURIComponent(item.item_id)}/metadata?collection=${encodeURIComponent(item.collection)}`)
 }
+

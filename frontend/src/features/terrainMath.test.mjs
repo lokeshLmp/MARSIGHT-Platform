@@ -2,6 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { calculateTerrainStatistics, deriveTerrainProducts, sampleElevationProfile } from './terrainMath.ts'
 import { hiriseDtmReference } from './hiriseDtmReference.ts'
+import { apiUrl } from '../shared/apiClient.ts'
+
+test('shared API URL builder handles root paths and configured base slashes', () => {
+  assert.equal(apiUrl('/datasets', 'https://api.example/'), 'https://api.example/datasets')
+  assert.equal(apiUrl('api/v1/profile', 'https://api.example///'), 'https://api.example/api/v1/profile')
+})
 
 test('statistics omit NoData and non-finite cells and use population standard deviation', () => {
   const result = calculateTerrainStatistics([1, 2, 3, -9999, Number.NaN, Number.POSITIVE_INFINITY], -9999)
