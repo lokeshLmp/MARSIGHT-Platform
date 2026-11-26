@@ -205,6 +205,17 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual([result.status_code for result in results], [200, 200, 200, 429])
         self.assertEqual(len(FakeAsyncClient.instances), 3)
 
+    def test_rate_limiter_bounds_state_for_many_distinct_clients(self):
+        for index in range(assistant.MAX_RATE_LIMIT_CLIENTS - 1):
+            assistant._enforce_rate_limit(f"client-{index}", now=0)
+        for _ in range(assistant.REQUESTS_PER_MINUTE):
+            assistant._enforce_rate_limit("new-client", now=0)
+        self.assertLessEqual(len(assistant._requests_by_client), assistant.MAX_RATE_LIMIT_CLIENTS)
+        with self.assertRaises(HTTPException) as limited:
+            assistant._enforce_rate_limit("another-new-client", now=0)
+        self.assertEqual(limited.exception.status_code, 429)
+        self.assertLessEqual(len(assistant._requests_by_client), assistant.MAX_RATE_LIMIT_CLIENTS)
+
     def test_missing_real_raster_does_not_send_reference_or_mock_to_provider(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("MARSIGHT_DTM_PATH", None)

@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 from statistics import fmean
 from typing import Any
 
@@ -32,7 +32,9 @@ MAX_OUTPUT_TOKENS = 600
 MAX_WINDOW_SIDE = 64
 MAX_PROFILE_SAMPLES = 32
 REQUESTS_PER_MINUTE = 3
-_requests_by_client: dict[str, deque[float]] = defaultdict(deque)
+MAX_RATE_LIMIT_CLIENTS = 512
+_OVERFLOW_CLIENT_KEY = "\0overflow"
+_requests_by_client: dict[str, deque[float]] = {}
 _rate_lock = threading.Lock()
 
 
@@ -86,16 +88,22 @@ def reset_rate_limit_state() -> None:
 def _enforce_rate_limit(client_key: str, now: float | None = None) -> None:
     current = time.monotonic() if now is None else now
     with _rate_lock:
-        requests = _requests_by_client[client_key]
+        # Bound state even when many distinct client addresses make one request.
+        for key in list(_requests_by_client):
+            entries = _requests_by_client[key]
+            while entries and current - entries[0] >= 60:
+                entries.popleft()
+            if not entries:
+                del _requests_by_client[key]
+        bucket = client_key
+        if bucket not in _requests_by_client and len(_requests_by_client) >= MAX_RATE_LIMIT_CLIENTS - 1:
+            bucket = _OVERFLOW_CLIENT_KEY
+        requests = _requests_by_client.setdefault(bucket, deque())
         while requests and current - requests[0] >= 60:
             requests.popleft()
         if len(requests) >= REQUESTS_PER_MINUTE:
             raise HTTPException(429, "Assistant request limit reached. Wait one minute before trying again.")
         requests.append(current)
-        if len(_requests_by_client) > 512:
-            for key in list(_requests_by_client):
-                if not _requests_by_client[key] or current - _requests_by_client[key][-1] >= 60:
-                    del _requests_by_client[key]
 
 
 def _summarize_values(values: list[list[float | None]]) -> dict[str, int | float | None]:
