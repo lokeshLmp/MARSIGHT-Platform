@@ -136,12 +136,15 @@ The FastAPI backend exposes endpoints for health checks, dataset discovery, terr
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/health` | Service health and configuration |
-| GET | `/datasets` | Planetary dataset discovery |
-| GET | `/api/v1/dtm/{item_id}/statistics` | Elevation statistics |
-| GET | `/api/v1/dtm/{item_id}/window` | Terrain-window analysis |
-| GET | `/api/v1/dtm/{item_id}/profile` | Elevation profile |
-| POST | `/api/assistant/terrain-summary` | AI-assisted terrain interpretation |
+| GET | `/health` | Service health, STAC config, raster readiness, and AI readiness |
+| GET | `/datasets` | Planetary dataset discovery via USGS STAC |
+| GET | `/dtm/{item_id}/metadata` | Remote GeoTIFF header inspection (no pixel download) |
+| GET | `/api/v1/dtm` | List server-registered DTM products and readiness |
+| GET | `/api/v1/dtm/{item_id}/statistics` | NoData-aware elevation statistics |
+| GET | `/api/v1/dtm/{item_id}/window` | Bounded terrain-window analysis (elevation, slope, aspect, hillshade) |
+| GET | `/api/v1/dtm/{item_id}/profile` | Nearest-pixel elevation profile |
+| GET | `/api/v1/dtm/{item_id}/provenance` | Product provenance and validation metadata |
+| POST | `/api/assistant/terrain-summary` | Optional Claude AI interpretation of measured terrain context |
 
 Interactive API documentation is available through FastAPI's Swagger interface at `/docs`.
 
@@ -183,7 +186,7 @@ python -m venv .venv
 
 pip install -r backend/requirements.txt
 
-uvicorn backend.main:app --reload
+python -m uvicorn backend.app.main:app --reload --port 8000
 ```
 
 The backend development server runs at:
@@ -217,15 +220,20 @@ Environment variables are used for API configuration, CORS settings, raster loca
 
 ## Testing
 
-Previously recorded development test results:
+Run the backend suite from the repository root:
 
-| Test Suite | Result |
-|---|---|
-| Backend | 48 passed, 1 skipped |
-| Frontend | 7 passed |
-| Production frontend build | Passed |
+```powershell
+python -m unittest discover -s backend/tests -t . -v
+```
 
-The skipped backend test requires an actual raster dataset. These results represent recorded development tests, not complete end-to-end verification of every live dataset or optional service.
+Run the frontend unit tests and production build from `frontend/`:
+
+```powershell
+npm test
+npm run build
+```
+
+The optional live-raster backend test (`test_real_hirise_statistics_match_verified_reference`) is skipped unless `MARSIGHT_DTM_PATH` points to the approved HiRISE GeoTIFF (`DTEPD_076532_0920_076203_0920_A01`). Optional Claude endpoint tests use a mocked Anthropic client so no API credits are spent during automated runs.
 
 ## Project Status
 

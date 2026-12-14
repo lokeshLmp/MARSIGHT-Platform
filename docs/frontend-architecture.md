@@ -8,6 +8,6 @@ The first frontend is a modular application, not a microfrontend fleet. Keep dom
 - `frontend/src/shared/ui`: reusable presentation components.
 - `docs`: architecture decisions, data-source review, and product limitations.
 
-The included FastAPI service in `backend/` exposes only `GET /health`. It does not provide dataset discovery, DTM-header metadata, raster processing, or mission feeds. The frontend metadata adapter expects `/datasets` and `/dtm/{id}/metadata` from a compatible metadata service that is not included in this workspace. Keep that integration behind the typed API adapter.
+The FastAPI backend (`backend/app/main.py`) integrates `GET /health`, USGS STAC dataset discovery (`/datasets`), remote GeoTIFF header inspection (`/dtm/{item_id}/metadata`), versioned local raster processing (`/api/v1/dtm/{item_id}/statistics`, `/window`, `/profile`, `/provenance`), and the optional backend-only Claude terrain summary (`POST /api/assistant/terrain-summary`). Keep all browser-to-API communication behind `frontend/src/shared/apiClient.ts` and feature API adapters.
 
 Every data-backed feature should identify its state, source, retrieval time when known, and limitations. Clearly label sample or prototype content. Never imply live NASA connections or validated operational recommendations without evidence and implementation.
