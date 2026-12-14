@@ -8,7 +8,7 @@
 
 A planetary exploration platform combining 3D Mars visualization, geospatial intelligence, terrain analysis, scientific data discovery, and AI-assisted interpretation in one integrated environment.
 
-[**Launch Live Platform**](https://marsight-platform-web.onrender.com/) · [**Platform Repository**](https://github.com/lokeshLmp/MARSIGHT-Platform) · [**Research Repository**](https://github.com/lokeshLmp/MARSIGHT)
+[**Platform Repository**](https://github.com/lokeshLmp/MARSIGHT-Platform) · [**Research Repository**](https://github.com/lokeshLmp/MARSIGHT)
 
 </div>
 
@@ -178,24 +178,28 @@ Supported processing operations include:
 
 ### Processing principles
 
-The scientific processing architecture emphasizes:
+**Raster validation**
 
-**Raster validation**  
 Input raster metadata and supported properties are checked before processing.
 
-**NoData-aware computation**  
+**NoData-aware computation**
+
 Invalid or missing raster values are excluded from applicable measurements.
 
-**Spatial awareness**  
+**Spatial awareness**
+
 Coordinate reference systems and measurement units are considered when interpreting terrain measurements.
 
-**Bounded processing**  
+**Bounded processing**
+
 Raster windows are processed without requiring every operation to load an entire large dataset into memory.
 
-**Data provenance**  
+**Data provenance**
+
 Scientific outputs should remain traceable to their source datasets and processing context.
 
-**Interpretation boundaries**  
+**Interpretation boundaries**
+
 Measured values, derived terrain products, and AI-generated explanations are treated as different categories of information.
 
 ---
@@ -305,11 +309,7 @@ Some processing endpoints depend on raster registration, dataset availability, a
 
 ### API documentation
 
-The FastAPI application provides an interactive Swagger interface at:
-
-`/docs`
-
-For the deployed backend:
+The FastAPI application provides an interactive Swagger interface at `/docs`.
 
 [**Open MARSIGHT API Documentation**](https://marsight-platform-api.onrender.com/docs)
 
@@ -324,21 +324,11 @@ MARSIGHT uses independently deployed frontend and backend services.
 | Frontend | Render Static Site | React application and interactive visualization |
 | Backend | Render Web Service | FastAPI, dataset discovery, and scientific processing |
 
-### Live environment
+### Deployment infrastructure
 
-**Production frontend**
+The production environment separates frontend delivery from backend processing.
 
-https://marsight-platform-web.onrender.com/
-
-**Backend health**
-
-https://marsight-platform-api.onrender.com/health
-
-**API documentation**
-
-https://marsight-platform-api.onrender.com/docs
-
-The frontend communicates with backend services through HTTPS-based API requests.
+This architecture allows each service to be maintained and scaled independently while communicating through HTTPS-based API requests.
 
 ---
 
