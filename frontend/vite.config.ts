@@ -6,6 +6,15 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   define: { CESIUM_BASE_URL: JSON.stringify('/cesium/') },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+        },
+      },
+    },
+  },
   plugins: [react(), tailwindcss(), {
     name: 'copy-cesium-browser-assets',
     configResolved(config) {

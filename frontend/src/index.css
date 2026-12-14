@@ -100,19 +100,19 @@ textarea:focus-visible {
 
 .space-cursor-glow {
   position: fixed;
-  top: -190px;
-  left: -190px;
-  width: 380px;
-  height: 380px;
+  top: -220px;
+  left: -220px;
+  width: 440px;
+  height: 440px;
   border-radius: 50%;
   background: radial-gradient(
     circle,
-    rgba(242, 117, 84, 0.065) 0%,
-    rgba(116, 169, 200, 0.03) 38%,
-    transparent 70%
+    rgba(242, 117, 84, 0.095) 0%,
+    rgba(116, 169, 200, 0.048) 38%,
+    transparent 72%
   );
   opacity: 0;
-  transition: opacity 0.35s ease;
+  transition: opacity 0.3s ease;
   will-change: transform;
 }
 
@@ -475,8 +475,8 @@ textarea:focus-visible {
 }
 
 .welcome-message {
-  flex: 0 1 38%;
-  min-width: 280px;
+  flex: 0 1 35%;
+  min-width: 268px;
 }
 
 .warm {

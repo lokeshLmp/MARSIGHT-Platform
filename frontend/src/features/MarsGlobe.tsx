@@ -22,10 +22,10 @@ import type { MarsCoordinate } from '../shared/planetaryMath'
 import './mars-globe.css'
 
 export const MARS_ELLIPSOID = new Ellipsoid(3_396_190, 3_396_190, 3_376_200)
-const DEFAULT_CAMERA_LON_DEG = 14
-const DEFAULT_CAMERA_LAT_DEG = 10
-const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.58
-const AUTO_ROTATE_RAD_PER_SEC = 0.042
+const DEFAULT_CAMERA_LON_DEG = 18
+const DEFAULT_CAMERA_LAT_DEG = 8
+const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.28
+const AUTO_ROTATE_RAD_PER_SEC = 0.105
 const RESUME_ROTATION_DELAY_MS = 1600
 const IMAGERY_TIMEOUT_MS = 18_000
 

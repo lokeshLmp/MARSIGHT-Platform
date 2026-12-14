@@ -9,11 +9,13 @@ type Particle = {
   maxLife: number
   size: number
   warm: boolean
+  glint: boolean
 }
 
 /**
- * Subtle, GPU-friendly cosmic illumination and star-dust trail following the pointer.
- * Automatically disabled on touch devices and when prefers-reduced-motion is enabled.
+ * Refined space-inspired pointer illumination and restrained star-dust trail.
+ * Uses a single canvas + GPU-composited radial glow, pointer-events: none,
+ * and disables automatically on touch devices or prefers-reduced-motion.
  */
 export function SpaceCursorField() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -47,8 +49,8 @@ export function SpaceCursorField() {
     }
     resize()
 
-    let targetX = width * 0.5
-    let targetY = height * 0.4
+    let targetX = width * 0.55
+    let targetY = height * 0.42
     let currentX = targetX
     let currentY = targetY
     let lastSpawnX = targetX
@@ -60,13 +62,25 @@ export function SpaceCursorField() {
 
     const tick = () => {
       if (!running) return
-      currentX += (targetX - currentX) * 0.16
-      currentY += (targetY - currentY) * 0.16
+      currentX += (targetX - currentX) * 0.18
+      currentY += (targetY - currentY) * 0.18
 
       glow.style.transform = `translate3d(${currentX}px, ${currentY}px, 0)`
       glow.style.opacity = hasMoved ? '1' : '0'
 
       ctx.clearRect(0, 0, width, height)
+
+      // Subtle gravitational pinpoint core
+      if (hasMoved) {
+        const coreGrad = ctx.createRadialGradient(currentX, currentY, 0, currentX, currentY, 16)
+        coreGrad.addColorStop(0, 'rgba(255, 224, 198, 0.24)')
+        coreGrad.addColorStop(0.45, 'rgba(242, 117, 84, 0.08)')
+        coreGrad.addColorStop(1, 'rgba(242, 117, 84, 0)')
+        ctx.fillStyle = coreGrad
+        ctx.beginPath()
+        ctx.arc(currentX, currentY, 16, 0, Math.PI * 2)
+        ctx.fill()
+      }
 
       for (let i = particles.length - 1; i >= 0; i -= 1) {
         const p = particles[i]
@@ -78,13 +92,28 @@ export function SpaceCursorField() {
           continue
         }
         const progress = p.life / p.maxLife
-        const alpha = (1 - progress) * 0.34
-        ctx.fillStyle = p.warm
-          ? `rgba(242, 134, 92, ${alpha.toFixed(3)})`
-          : `rgba(210, 224, 245, ${(alpha * 0.85).toFixed(3)})`
+        const fade = Math.sin(Math.min(1, progress * 3) * (Math.PI / 2)) * (1 - progress)
+        const alpha = fade * 0.56
+        const color = p.warm
+          ? `rgba(245, 146, 102, ${alpha.toFixed(3)})`
+          : `rgba(208, 226, 250, ${(alpha * 0.92).toFixed(3)})`
+        ctx.fillStyle = color
+        const radius = p.size * (1 - progress * 0.35)
         ctx.beginPath()
-        ctx.arc(p.x, p.y, p.size * (1 - progress * 0.35), 0, Math.PI * 2)
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2)
         ctx.fill()
+
+        if (p.glint && progress < 0.7) {
+          ctx.strokeStyle = color
+          ctx.lineWidth = 0.7
+          const arm = radius * 2.4
+          ctx.beginPath()
+          ctx.moveTo(p.x - arm, p.y)
+          ctx.lineTo(p.x + arm, p.y)
+          ctx.moveTo(p.x, p.y - arm)
+          ctx.lineTo(p.x, p.y + arm)
+          ctx.stroke()
+        }
       }
 
       const settled =
@@ -113,18 +142,19 @@ export function SpaceCursorField() {
       targetX = event.clientX
       targetY = event.clientY
       const dist = Math.hypot(targetX - lastSpawnX, targetY - lastSpawnY)
-      if (dist >= 16 && particles.length < 22) {
+      if (dist >= 12 && particles.length < 28) {
         lastSpawnX = targetX
         lastSpawnY = targetY
         particles.push({
-          x: targetX + (Math.random() - 0.5) * 6,
-          y: targetY + (Math.random() - 0.5) * 6,
-          vx: (Math.random() - 0.5) * 0.25,
-          vy: (Math.random() - 0.5) * 0.25 - 0.08,
+          x: targetX + (Math.random() - 0.5) * 8,
+          y: targetY + (Math.random() - 0.5) * 8,
+          vx: (Math.random() - 0.5) * 0.32,
+          vy: (Math.random() - 0.5) * 0.28 - 0.1,
           life: 0,
-          maxLife: 28 + Math.random() * 14,
-          size: 0.9 + Math.random() * 1.1,
-          warm: Math.random() > 0.45,
+          maxLife: 32 + Math.random() * 18,
+          size: 1.0 + Math.random() * 1.25,
+          warm: Math.random() > 0.42,
+          glint: Math.random() > 0.78,
         })
       }
       ensureLoop()
