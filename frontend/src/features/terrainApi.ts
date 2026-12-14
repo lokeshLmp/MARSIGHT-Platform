@@ -40,6 +40,16 @@ export type TerrainStatistics = {
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
+export type SlopeDistribution = {
+  valid_cells: number
+  gentle_lt_5_deg: number
+  moderate_5_to_15_deg: number
+  steep_15_to_25_deg: number
+  very_steep_gte_25_deg: number
+  mean_slope_deg: number | null
+  max_slope_deg: number | null
+}
+
 export type TerrainWindowAnalysis = {
   product: TerrainProductInfo
   raster: TerrainRasterInfo
@@ -53,10 +63,17 @@ export type TerrainWindowAnalysis = {
   slope_degrees: (number | null)[][]
   aspect_degrees_clockwise_from_north: (number | null)[][]
   hillshade_0_255: (number | null)[][]
+  slope_distribution?: SlopeDistribution
   valid_pixels: number
   nodata_pixels: number
   algorithm: string
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
+}
+
+export type RegisteredProductSummary = {
+  product: TerrainProductInfo
+  raster_status: string
+  raster_status_detail: string
 }
 
 export type ElevationProfile = {
@@ -87,6 +104,14 @@ const TERRAIN_STATUS_MESSAGES: Record<number, string> = {
   503: 'The approved raster is not configured or is unavailable on the backend.',
   404: 'This product is not registered by the backend.',
   422: 'The processing request was rejected. Check the pixel coordinates and window size.',
+}
+
+export function listRegisteredProducts(signal?: AbortSignal): Promise<RegisteredProductSummary[]> {
+  return apiFetchJson<RegisteredProductSummary[]>('/api/v1/dtm', {
+    signal,
+    statusMessages: TERRAIN_STATUS_MESSAGES,
+    networkErrorMessage: 'The MARSIGHT registry endpoint could not be reached.',
+  })
 }
 
 export function getTerrainStatistics(signal?: AbortSignal, itemId = REGISTERED_PRODUCT_ID): Promise<TerrainStatistics> {

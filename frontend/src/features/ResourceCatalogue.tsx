@@ -95,6 +95,7 @@ export function ResourceCatalogue({
 }) {
   const [bbox, setBbox] = useState(initialBbox || '76,17,79,20')
   const [collection, setCollection] = useState('all')
+  const [page, setPage] = useState(1)
   const [discovery, setDiscovery] = useState<DatasetsResponse | null>(null)
   const [selected, setSelected] = useState<DatasetItem | null>(null)
   const [metadata, setMetadata] = useState<DtmMetadata | null>(null)
@@ -105,20 +106,25 @@ export function ResourceCatalogue({
     if (initialBbox) setBbox(initialBbox)
   }, [initialBbox])
 
-  async function searchDatasets(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function runDiscovery(targetPage: number) {
     setBusy(true)
     setError(null)
     setDiscovery(null)
     setSelected(null)
     setMetadata(null)
     try {
-      setDiscovery(await discoverDatasets(bbox.trim(), collection))
+      setPage(targetPage)
+      setDiscovery(await discoverDatasets(bbox.trim(), collection, 10, undefined, targetPage))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Dataset discovery failed.')
     } finally {
       setBusy(false)
     }
+  }
+
+  async function searchDatasets(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    await runDiscovery(1)
   }
 
   async function showHeader(item: DatasetItem) {
@@ -150,8 +156,15 @@ export function ResourceCatalogue({
       {error && <p className="dataset-state error" role="alert">{error}</p>}
       {busy && <p className="dataset-state" role="status">Contacting the configured metadata service…</p>}
       {discovery && <>
-        <div className="dataset-result-heading"><strong>{discovery.items.length} dataset{discovery.items.length === 1 ? '' : 's'} returned</strong><span>Retrieved {new Date(discovery.provenance.retrieved_at).toLocaleString()}</span></div>
+        <div className="dataset-result-heading"><strong>{discovery.items.length} dataset{discovery.items.length === 1 ? '' : 's'} returned (page {discovery.query.page ?? page})</strong><span>Retrieved {new Date(discovery.provenance.retrieved_at).toLocaleString()}</span></div>
         <p className="dataset-help">{discovery.coverage_note}</p>
+        {(page > 1 || discovery.collections.some((c) => (c.matched ?? 0) > c.returned)) && (
+          <div className="dataset-pagination">
+            <button type="button" disabled={busy || page <= 1} onClick={() => runDiscovery(page - 1)}>← Previous page</button>
+            <span>Page {page}</span>
+            <button type="button" disabled={busy || !discovery.collections.some((c) => (c.matched ?? 0) > page * discovery.query.limit_per_collection)} onClick={() => runDiscovery(page + 1)}>Next page →</button>
+          </div>
+        )}
         {discovery.collections.some((entry) => entry.status === 'unavailable') && <p className="dataset-state error" role="status">Some collections are temporarily unavailable; the results below may be partial.</p>}
         {discovery.items.length > 0 && <div className="dataset-results">{discovery.items.map((item) => <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
           <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>

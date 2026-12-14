@@ -6,9 +6,11 @@ import {
   getProductProvenance,
   getTerrainStatistics,
   getTerrainWindow,
+  listRegisteredProducts,
   REGISTERED_PRODUCT_ID,
   type ElevationProfile,
   type ProductProvenance,
+  type RegisteredProductSummary,
   type TerrainStatistics,
   type TerrainWindowAnalysis,
 } from './terrainApi'
@@ -252,6 +254,7 @@ export function TerrainExplorer({
   const [statisticsError, setStatisticsError] = useState<string | null>(null)
   const [statisticsLoading, setStatisticsLoading] = useState(true)
 
+  const [registeredProducts, setRegisteredProducts] = useState<RegisteredProductSummary[]>([])
   const [provenance, setProvenance] = useState<ProductProvenance | null>(null)
   const [provenanceError, setProvenanceError] = useState<string | null>(null)
 
@@ -275,6 +278,12 @@ export function TerrainExplorer({
     setStatisticsLoading(true)
     setStatisticsError(null)
     setProvenanceError(null)
+
+    listRegisteredProducts(signal)
+      .then((products) => setRegisteredProducts(products))
+      .catch(() => {
+        /* Fallback gracefully to known registered ID if registry list call fails. */
+      })
 
     getTerrainStatistics(signal)
       .then((result) => setLiveStatistics(result))
@@ -464,6 +473,9 @@ export function TerrainExplorer({
         {provenance && (
           <div className="provenance-strip">
             <span>
+              Registered products: <strong>{registeredProducts.length || 1}</strong> ({registeredProducts[0]?.product.item_id ?? REGISTERED_PRODUCT_ID})
+            </span>
+            <span>
               Registry status: <strong>{provenance.raster_status}</strong>
             </span>
             <span>
@@ -478,6 +490,85 @@ export function TerrainExplorer({
             </span>
           </div>
         )}
+      </section>
+
+      {/* Geology & Surface Morphology Intelligence */}
+      <section className="live-processing" aria-labelledby="geology-intel-title">
+        <div className="control-head">
+          <div>
+            <span className="eyebrow" id="geology-intel-title">
+              GEOLOGY &amp; SURFACE MORPHOLOGY INTELLIGENCE
+            </span>
+            <h2 className="panel-subtitle">Slope-class morphology &amp; regional geologic provenance</h2>
+          </div>
+          <span className={windowData?.slope_distribution ? 'live-pill' : 'mock-label'}>
+            {windowData?.slope_distribution ? 'LIVE · HORN SLOPE CLASSES' : 'REFERENCE CONTEXT ONLY'}
+          </span>
+        </div>
+        {windowData?.slope_distribution ? (
+          <div className="geology-bars">
+            {[
+              { label: 'Gentle (< 5°)', count: windowData.slope_distribution.gentle_lt_5_deg, tone: 'gentle' },
+              { label: 'Moderate (5–15°)', count: windowData.slope_distribution.moderate_5_to_15_deg, tone: 'moderate' },
+              { label: 'Steep (15–25°)', count: windowData.slope_distribution.steep_15_to_25_deg, tone: 'steep' },
+              { label: 'Very steep (≥ 25°)', count: windowData.slope_distribution.very_steep_gte_25_deg, tone: 'extreme' },
+            ].map((bucket) => {
+              const total = Math.max(1, windowData.slope_distribution?.valid_cells ?? 1)
+              const pct = (bucket.count / total) * 100
+              return (
+                <div className="geology-bar-row" key={bucket.label}>
+                  <span>{bucket.label}</span>
+                  <div className="geology-bar-track">
+                    <i className={bucket.tone} style={{ width: `${pct.toFixed(1)}%` }} />
+                  </div>
+                  <strong>
+                    {bucket.count.toLocaleString()} ({pct.toFixed(1)}%)
+                  </strong>
+                </div>
+              )
+            })}
+            <small>
+              Mean window slope: {windowData.slope_distribution.mean_slope_deg?.toFixed(2) ?? 'N/A'}° · Max:{' '}
+              {windowData.slope_distribution.max_slope_deg?.toFixed(2) ?? 'N/A'}° (computed from{' '}
+              {windowData.slope_distribution.valid_cells.toLocaleString()} valid 3×3 Horn cells; not mineralogical
+              classification).
+            </small>
+          </div>
+        ) : (
+          <p>
+            Compute a terrain window below to derive live Horn 3×3 slope-class morphology histograms when a host raster
+            is active. No mineral composition or automated rock classification is fabricated from imagery alone.
+          </p>
+        )}
+        <div className="geology-ref-grid">
+          <article>
+            <strong>South Polar Residual Cap (DTEPD_076532_0920)</strong>
+            <span>DOCUMENTED REFERENCE · USGS / HiRISE</span>
+            <p>
+              Planum Australe CO₂/H₂O ice-layered residual cap morphology (`lAp` / polar layered deposits in USGS
+              geologic maps); steep scarps and sublimation pits occur locally.
+            </p>
+          </article>
+          <article>
+            <strong>Jezero Crater Delta &amp; Rim</strong>
+            <span>DOCUMENTED REFERENCE · USGS / MARS 2020</span>
+            <p>
+              Noachian–Hesperian lacustrine delta fan and crater floor units; regional HiRISE &amp; CTX DTMs are
+              discoverable via the Mars Intelligence Map and Data Catalogue.
+            </p>
+          </article>
+          <article>
+            <strong>USGS Planetary Geologic Maps</strong>
+            <span>EXTERNAL SOURCE · NOT PIXEL-INGESTED</span>
+            <p>
+              Standardized global and regional Mars geologic units are maintained by{' '}
+              <a href="https://astrogeology-usgs.hub.arcgis.com/pages/interactive-maps-mars" target="_blank" rel="noreferrer">
+                USGS Astrogeology Mars Geologic Maps ↗
+              </a>
+              .
+            </p>
+          </article>
+        </div>
       </section>
 
       {/* Bounded Terrain Window Analyzer */}

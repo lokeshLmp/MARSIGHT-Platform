@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import type { GlobeFocusTarget, GlobeFootprint } from './MarsGlobe'
-import { discoverDatasets, type DatasetItem } from './resourceCatalogueApi'
+import { discoverDatasets, getDtmMetadata, type DatasetItem, type DtmMetadata } from './resourceCatalogueApi'
 
 export type MarsRegionPreset = {
   id: string
@@ -73,6 +73,9 @@ export function MarsIntelligencePanel({
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [items, setItems] = useState<DatasetItem[]>([])
   const [coverageNote, setCoverageNote] = useState<string | null>(null)
+  const [headerLoadingId, setHeaderLoadingId] = useState<string | null>(null)
+  const [inlineHeader, setInlineHeader] = useState<DtmMetadata | null>(null)
+  const [headerError, setHeaderError] = useState<string | null>(null)
 
   const coord = selectedCoord ?? { latDeg: 18.38, lonDeg: 77.58 }
   const bboxString = [
@@ -85,6 +88,8 @@ export function MarsIntelligencePanel({
   async function queryRegionStac() {
     setDiscovering(true)
     setDiscoveryError(null)
+    setInlineHeader(null)
+    setHeaderError(null)
     try {
       const response = await discoverDatasets(bboxString, 'all', 10)
       setItems(response.items)
@@ -104,6 +109,18 @@ export function MarsIntelligencePanel({
       setDiscoveryError(error instanceof Error ? error.message : 'STAC discovery failed.')
     } finally {
       setDiscovering(false)
+    }
+  }
+
+  async function inspectHeaderInline(item: DatasetItem) {
+    setHeaderLoadingId(item.item_id)
+    setHeaderError(null)
+    try {
+      setInlineHeader(await getDtmMetadata(item))
+    } catch (error) {
+      setHeaderError(error instanceof Error ? error.message : 'Header metadata unavailable.')
+    } finally {
+      setHeaderLoadingId(null)
     }
   }
 
@@ -161,11 +178,38 @@ export function MarsIntelligencePanel({
                       {item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m` : ''}
                     </span>
                   </div>
-                  <button type="button" onClick={() => onInspectInCatalogue(bboxString)}>
-                    Inspect ↗
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                    <button
+                      type="button"
+                      disabled={headerLoadingId === item.item_id}
+                      onClick={() => inspectHeaderInline(item)}
+                    >
+                      {headerLoadingId === item.item_id ? '…' : 'Header'}
+                    </button>
+                    <button type="button" onClick={() => onInspectInCatalogue(bboxString)}>
+                      Catalogue ↗
+                    </button>
+                  </div>
                 </div>
               ))}
+            </div>
+          )}
+          {headerError && (
+            <p className="assistant-error" style={{ marginTop: 8 }} role="alert">
+              {headerError}
+            </p>
+          )}
+          {inlineHeader && (
+            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line)', fontSize: 11 }}>
+              <strong style={{ display: 'block', marginBottom: 4 }}>{inlineHeader.item_id} (COG header)</strong>
+              <span style={{ display: 'block', color: 'var(--muted)' }}>
+                {inlineHeader.raster.width} × {inlineHeader.raster.height} · {inlineHeader.raster.dtype} ·{' '}
+                {Number(inlineHeader.raster.pixel_size.x.toFixed(2))} {inlineHeader.raster.pixel_size.unit || 'CRS units'}
+              </span>
+              <span style={{ display: 'block', color: 'var(--faint)', marginTop: 2 }}>
+                CRS: {inlineHeader.raster.crs.name || 'Not declared'} · Elev units:{' '}
+                {inlineHeader.elevation_units.confirmed ? inlineHeader.elevation_units.value : 'Unconfirmed'}
+              </span>
             </div>
           )}
         </div>

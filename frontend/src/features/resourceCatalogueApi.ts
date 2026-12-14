@@ -54,7 +54,7 @@ export type DtmMetadata = {
 }
 
 export type DatasetsResponse = {
-  query: { bbox: number[]; collections: string[]; limit_per_collection: number }
+  query: { bbox: number[]; collections: string[]; limit_per_collection: number; page?: number }
   collections: { collection: string; status: 'ok' | 'unavailable'; matched: number | null; returned: number; error: string | null }[]
   items: DatasetItem[]
   coverage_note: string
@@ -74,8 +74,10 @@ export function discoverDatasets(
   collection: string,
   limit = 10,
   signal?: AbortSignal,
+  page = 1,
 ): Promise<DatasetsResponse> {
   const params = new URLSearchParams({ bbox, collection, limit: String(limit) })
+  if (page > 1) params.set('page', String(page))
   return apiFetchJson<DatasetsResponse>(`/datasets?${params.toString()}`, {
     signal,
     timeoutMs: 30_000,

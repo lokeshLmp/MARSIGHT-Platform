@@ -129,7 +129,22 @@ export function MissionPlanner({
   const [coverageBusy, setCoverageBusy] = useState(false)
   const [coverageError, setCoverageError] = useState<string | null>(null)
 
+  const [evaSpeedKmh, setEvaSpeedKmh] = useState('1.8')
+  const [evaShiftHours, setEvaShiftHours] = useState('6.0')
+  const [powerMarginPct, setPowerMarginPct] = useState('25')
+
   const summary = useMemo(() => summarizeMarsRoute(waypoints), [waypoints])
+
+  const evaSimulation = useMemo(() => {
+    const speed = Math.max(0.1, Math.min(20, Number(evaSpeedKmh) || 1.8))
+    const shift = Math.max(0.5, Math.min(16, Number(evaShiftHours) || 6.0))
+    const reserve = Math.max(0, Math.min(80, Number(powerMarginPct) || 25))
+    const distanceKm = summary.totalDistanceMeters / 1000
+    const rawHours = distanceKm / speed
+    const effectiveHours = rawHours * (1 + reserve / 100)
+    const solsRequired = distanceKm > 0 ? Math.max(1, Math.ceil(effectiveHours / shift)) : 0
+    return { speed, shift, reserve, distanceKm, rawHours, effectiveHours, solsRequired }
+  }, [summary.totalDistanceMeters, evaSpeedKmh, evaShiftHours, powerMarginPct])
 
   function addManualWaypoint(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -458,6 +473,75 @@ export function MissionPlanner({
               <small>Source: {item.source}</small>
             </article>
           ))}
+        </div>
+
+        {/* Mission Simulation / EVA Traverse Model */}
+        <div className="eva-sim-box">
+          <div className="control-head">
+            <div>
+              <span className="eyebrow">MISSION SIMULATION / EVA TRAVERSE MODEL</span>
+              <h3>Illustrative traverse duration &amp; sol budget</h3>
+            </div>
+            <span className="tag-illustrative">ILLUSTRATIVE MODEL · NOT VALIDATED</span>
+          </div>
+          <p>
+            Combines the exact Mars 2000 ellipsoid traverse distance ({evaSimulation.distanceKm.toFixed(2)} km) with
+            explicit engineering assumptions below. Does not model terrain slope impedance, obstacle avoidance, or crew
+            metabolic telemetry.
+          </p>
+          <div className="eva-inputs">
+            <label>
+              Nominal traverse speed (km/h)
+              <input
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="20"
+                value={evaSpeedKmh}
+                onChange={(e) => setEvaSpeedKmh(e.target.value)}
+              />
+            </label>
+            <label>
+              EVA shift limit (hours / sol)
+              <input
+                type="number"
+                step="0.5"
+                min="0.5"
+                max="16"
+                value={evaShiftHours}
+                onChange={(e) => setEvaShiftHours(e.target.value)}
+              />
+            </label>
+            <label>
+              Contingency time / reserve margin (%)
+              <input
+                type="number"
+                step="5"
+                min="0"
+                max="80"
+                value={powerMarginPct}
+                onChange={(e) => setPowerMarginPct(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="route-kpi-grid">
+            <div>
+              <span>Ideal traverse time</span>
+              <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.rawHours.toFixed(2)} h` : 'Add ≥2 waypoints'}</strong>
+            </div>
+            <div>
+              <span>With {evaSimulation.reserve}% contingency</span>
+              <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.effectiveHours.toFixed(2)} h` : '—'}</strong>
+            </div>
+            <div>
+              <span>Estimated EVA sols ({evaSimulation.shift} h/sol)</span>
+              <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.solsRequired} sol${evaSimulation.solsRequired === 1 ? '' : 's'}` : '—'}</strong>
+            </div>
+            <div>
+              <span>Terrain impedance factor</span>
+              <strong>Unavailable (no corridor DTM loaded)</strong>
+            </div>
+          </div>
         </div>
       </section>
     </div>
