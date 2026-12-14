@@ -60,10 +60,11 @@ MARSIGHT works with planetary terrain data infrastructure and Mars Digital Terra
 
 | Source | Purpose |
 |---|---|
+| NASA/JPL Mars Trek WMTS | Global Viking optical mosaic (`Mars_Viking_MDIM21_ClrMosaic_global_232m`) and MOLA Color Shaded Relief (`Mars_MGS_MOLA_ClrShade_merge_global_463m`) |
 | USGS Astrogeology STAC | Discovery of planetary datasets and metadata |
 | HiRISE | High-resolution Mars terrain products |
 | CTX | Additional Mars terrain products |
-| GeoTIFF | Geospatial raster data format |
+| GeoTIFF | Geospatial raster data format (including remote COG `/vsicurl/` HTTP range reads) |
 | Planetary Coordinate Reference Systems | Spatial referencing of Mars datasets |
 
 ### Dataset Integration Status
@@ -141,8 +142,10 @@ The FastAPI backend exposes endpoints for health checks, dataset discovery, terr
 | GET | `/dtm/{item_id}/metadata` | Remote GeoTIFF header inspection (no pixel download) |
 | GET | `/api/v1/dtm` | List server-registered DTM products and readiness |
 | GET | `/api/v1/dtm/{item_id}/statistics` | NoData-aware elevation statistics |
-| GET | `/api/v1/dtm/{item_id}/window` | Bounded terrain-window analysis (elevation, slope, aspect, hillshade) |
-| GET | `/api/v1/dtm/{item_id}/profile` | Nearest-pixel elevation profile |
+| GET | `/api/v1/dtm/{item_id}/window` | Bounded local terrain-window analysis (elevation, slope, aspect, hillshade) |
+| GET | `/api/v1/dtm/{item_id}/profile` | Nearest-pixel local elevation profile |
+| GET | `/api/v1/dtm/{item_id}/cog-window` | Remote STAC Cloud Optimized GeoTIFF bounded terrain-window analysis via allowlisted HTTP range reads |
+| GET | `/api/v1/dtm/{item_id}/cog-profile` | Remote STAC Cloud Optimized GeoTIFF elevation profile via allowlisted HTTP range reads |
 | GET | `/api/v1/dtm/{item_id}/provenance` | Product provenance and validation metadata |
 | POST | `/api/assistant/terrain-summary` | Optional Claude AI interpretation of measured terrain context |
 
