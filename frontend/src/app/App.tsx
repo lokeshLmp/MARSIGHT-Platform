@@ -392,10 +392,14 @@ export function App() {
 
             <Suspense
               fallback={
-                <div className="globe-loading-overlay" role="status">
-                  <div className="globe-spinner" aria-hidden="true" />
-                  <strong>INITIALIZING PLANETARY VISUALIZATION</strong>
-                </div>
+                <section className={`mars-globe mode-${view === 'map' ? 'map' : 'overview'}`} aria-label="Loading planetary globe">
+                  <div className="globe-stage">
+                    <div className="globe-loading-overlay" role="status">
+                      <div className="globe-spinner" aria-hidden="true" />
+                      <strong>INITIALIZING PLANETARY VISUALIZATION</strong>
+                    </div>
+                  </div>
+                </section>
               }
             >
               <MarsGlobe

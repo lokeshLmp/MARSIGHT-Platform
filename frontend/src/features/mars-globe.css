@@ -7,8 +7,9 @@
 }
 
 .mars-globe.mode-overview {
-  flex: 0 1 56%;
-  max-width: 680px;
+  width: 100%;
+  max-width: clamp(476px, 33.5vw, 550px);
+  justify-self: end;
 }
 
 .mars-globe.mode-map {
@@ -75,11 +76,11 @@
 }
 
 .mars-globe.mode-overview .globe-stage {
-  height: clamp(410px, 54vh, 560px);
+  height: clamp(420px, 58.6vh, 530px);
 }
 
 .mars-globe.mode-map .globe-stage {
-  height: clamp(490px, 64vh, 680px);
+  height: clamp(470px, 60vh, 640px);
 }
 
 .cesium-host {
@@ -185,29 +186,25 @@
 }
 
 .globe-hud-bar {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
+  position: relative;
   z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  pointer-events: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 
 .globe-hud-top-left {
-  padding: 5px 9px;
+  padding: 5px 7px;
   border: 1px solid var(--line);
   border-radius: 5px;
-  background: rgba(11, 13, 18, 0.72);
-  backdrop-filter: blur(6px);
-  color: #e4ded7;
-  font-size: 10px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 9.5px;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
-  pointer-events: none;
+  letter-spacing: 0.04em;
   white-space: nowrap;
 }
 
@@ -218,9 +215,7 @@
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: rgba(11, 13, 18, 0.78);
-  backdrop-filter: blur(6px);
-  pointer-events: auto;
+  background: var(--panel);
 }
 
 .globe-controls button {
@@ -230,7 +225,7 @@
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #e4ded7;
+  color: var(--text);
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
@@ -238,8 +233,8 @@
 }
 
 .globe-controls button:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: var(--panel-raised);
+  color: var(--text);
 }
 
 .globe-controls button[aria-pressed="true"] {
@@ -251,46 +246,47 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding-right: 4px;
-  margin-right: 2px;
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  padding-right: 3px;
+  margin-right: 1px;
+  border-right: 1px solid var(--line);
 }
 
 .globe-controls .globe-layer-pill {
   font-size: 10px;
   font-weight: 600;
-  padding: 0 7px;
-  letter-spacing: 0.03em;
+  padding: 0 6px;
+  letter-spacing: 0.02em;
 }
 
 .globe-controls .globe-layer-pill.selected {
   background: rgba(242, 117, 84, 0.18);
-  color: #ffd5c8;
-}
-
-.globe-controls .globe-expand-btn {
-  padding: 0 9px;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  margin-left: 2px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
   color: var(--accent);
 }
 
+.globe-controls .globe-expand-btn {
+  padding: 0 7px;
+  border-left: 1px solid var(--line);
+  margin-left: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+
+.globe-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 8px 2px 0;
+}
+
 .globe-instructions {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: 3;
-  padding: 5px 9px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 5px;
-  background: rgba(11, 13, 18, 0.72);
-  color: #cfc8c0;
+  color: var(--faint);
   font-size: 9px;
   letter-spacing: 0.08em;
-  pointer-events: none;
+  white-space: nowrap;
 }
 
 .globe-instructions span {
@@ -299,7 +295,7 @@
 }
 
 .globe-credit {
-  margin: 8px 2px 0;
+  margin: 0;
   color: var(--faint);
   font-size: 10px;
   line-height: 1.5;
@@ -315,22 +311,37 @@
   opacity: 0;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1420px) {
+  .mars-globe.mode-overview {
+    max-width: clamp(420px, 34vw, 476px);
+  }
+
   .mars-globe.mode-overview .globe-stage {
-    height: clamp(400px, 52vw, 540px);
+    height: clamp(410px, 57vh, 515px);
+  }
+}
+
+@media (max-width: 1119px) {
+  .mars-globe.mode-overview {
+    max-width: 480px;
+    justify-self: center;
+    margin: 0 auto;
+  }
+
+  .mars-globe.mode-overview .globe-stage {
+    height: clamp(320px, 48vh, 450px);
   }
 }
 
 @media (max-width: 820px) {
   .mars-globe.mode-overview {
-    flex: none;
-    max-width: none;
+    max-width: 440px;
   }
 
   .mars-globe.mode-overview .globe-stage,
   .mars-globe.mode-map .globe-stage {
-    height: clamp(270px, 66vw, 420px);
-    min-height: 260px;
+    height: clamp(260px, 66vw, 400px);
+    min-height: 250px;
   }
 }
 
@@ -341,35 +352,15 @@
     gap: 4px;
   }
 
-  .globe-hud-bar {
-    position: static;
-    order: -1;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-    pointer-events: auto;
-  }
-
   .globe-hud-top-left,
   .globe-controls {
-    background: var(--panel);
     flex-wrap: wrap;
-  }
-
-  .globe-stage {
-    display: flex;
-    flex-direction: column;
   }
 
   .mars-globe.mode-overview .globe-stage,
   .mars-globe.mode-map .globe-stage {
-    height: auto;
-    min-height: 0;
-  }
-
-  .cesium-host {
-    position: relative;
-    width: 100%;
-    height: clamp(230px, 64vw, 310px);
+    height: clamp(240px, 70vw, 310px);
+    min-height: 240px;
   }
 
   .globe-instructions {

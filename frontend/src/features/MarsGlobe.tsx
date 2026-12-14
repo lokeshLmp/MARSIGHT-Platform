@@ -12,6 +12,7 @@ import {
   Globe,
   ImageryLayer,
   Math as CesiumMath,
+  PerspectiveFrustum,
   PolygonHierarchy,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
@@ -40,7 +41,8 @@ export {
 export const MARS_ELLIPSOID = new Ellipsoid(3_396_190, 3_396_190, 3_376_200)
 const DEFAULT_CAMERA_LON_DEG = 18
 const DEFAULT_CAMERA_LAT_DEG = 8
-const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.44
+const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.32
+const TARGET_SHORTER_AXIS_FOV_RAD = CesiumMath.toRadians(54)
 const AUTO_ROTATE_RAD_PER_SEC = 0.085
 const RESUME_ROTATION_DELAY_MS = 1600
 const IMAGERY_TIMEOUT_MS = 18_000
@@ -92,9 +94,27 @@ export function MarsGlobe({
   const imageryLayerRef = useRef<ImageryLayer | null>(null)
   const overlayEntitiesRef = useRef<Entity[]>([])
   const activeRef = useRef(active)
+  const wasInMapRef = useRef(mode === 'map')
+  const focusTargetRef = useRef(focusTarget)
+  focusTargetRef.current = focusTarget
   const userPausedRef = useRef(false)
   const onSelectRef = useRef(onCoordinateSelect)
   const onHoverRef = useRef(onCoordinateHover)
+
+  const syncCameraFrustum = useCallback((viewer: Viewer) => {
+    if (viewer.isDestroyed()) return
+    const width = viewer.canvas.clientWidth
+    const height = viewer.canvas.clientHeight
+    const frustum = viewer.camera.frustum
+    if (!width || !height || !(frustum instanceof PerspectiveFrustum)) return
+    const aspect = width / height
+    const longerFactor = Math.max(aspect, 1 / aspect)
+    // Keep 54 deg across the shorter viewport dimension so the globe never clips at poles or sides.
+    frustum.fov = Math.min(
+      CesiumMath.toRadians(92),
+      2 * Math.atan(Math.tan(TARGET_SHORTER_AXIS_FOV_RAD / 2) * longerFactor),
+    )
+  }, [])
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback'>('loading')
   const [errorReason, setErrorReason] = useState<string | null>(null)
@@ -116,15 +136,48 @@ export function MarsGlobe({
     onHoverRef.current = onCoordinateHover
   }, [onCoordinateSelect, onCoordinateHover])
 
-  // Trigger Cesium resize when switching between Overview, Map, and hidden states
+  // Trigger Cesium resize, sync frustum, and restore orbital framing when returning to Overview after Mars Map
   useEffect(() => {
     const viewer = viewerRef.current
-    if (!viewer || viewer.isDestroyed() || !active) return
-    const raf = window.requestAnimationFrame(() => {
-      if (!viewer.isDestroyed()) viewer.resize()
-    })
-    return () => window.cancelAnimationFrame(raf)
-  }, [mode, active])
+    if (!active) return
+    if (viewer && !viewer.isDestroyed()) {
+      if (mode === 'overview' && wasInMapRef.current) {
+        wasInMapRef.current = false
+        viewer.camera.setView({
+          destination: Cartesian3.fromDegrees(
+            DEFAULT_CAMERA_LON_DEG,
+            DEFAULT_CAMERA_LAT_DEG,
+            DEFAULT_CAMERA_HEIGHT_M,
+            MARS_ELLIPSOID,
+          ),
+          orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+        })
+      } else if (mode === 'map') {
+        const shouldFlyToTarget = !wasInMapRef.current && focusTargetRef.current
+        wasInMapRef.current = true
+        if (shouldFlyToTarget && focusTargetRef.current) {
+          viewer.camera.flyTo({
+            destination: Cartesian3.fromDegrees(
+              focusTargetRef.current.lonDeg,
+              focusTargetRef.current.latDeg,
+              focusTargetRef.current.heightMeters ?? MARS_ELLIPSOID.maximumRadius * 0.95,
+              MARS_ELLIPSOID,
+            ),
+            orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+            duration: reducedMotion() ? 0 : 1.0,
+          })
+        }
+      }
+      const raf = window.requestAnimationFrame(() => {
+        if (!viewer.isDestroyed()) {
+          viewer.resize()
+          syncCameraFrustum(viewer)
+        }
+      })
+      return () => window.cancelAnimationFrame(raf)
+    }
+    return undefined
+  }, [mode, active, syncCameraFrustum])
 
   // Prevent page scrolling when scrolling directly over the globe stage
   useEffect(() => {
@@ -250,13 +303,25 @@ export function MarsGlobe({
         ),
         orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
       })
+      syncCameraFrustum(activeViewer)
+
+      let resizeObserver: ResizeObserver | undefined
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          if (!activeViewer.isDestroyed()) {
+            activeViewer.resize()
+            syncCameraFrustum(activeViewer)
+          }
+        })
+        resizeObserver.observe(container)
+      }
 
       resetTimeout()
 
       let sawTileRequests = false
       const removeTileProgress = activeViewer.scene.globe.tileLoadProgressEvent.addEventListener((pending) => {
         if (pending > 0) sawTileRequests = true
-        if (!disposed && !markedReady && sawTileRequests && pending === 0) {
+        if (!disposed && !markedReady && pending === 0 && (sawTileRequests || activeViewer.scene.globe.tilesLoaded)) {
           markedReady = true
           if (fallbackTimer) window.clearTimeout(fallbackTimer)
           setErrorReason(null)
@@ -357,6 +422,7 @@ export function MarsGlobe({
 
       return () => {
         disposed = true
+        resizeObserver?.disconnect()
         removeTileProgress()
         removePreRender()
         canvas.removeEventListener('pointerdown', onPointerDown)
@@ -404,7 +470,7 @@ export function MarsGlobe({
     imageryLayerRef.current = nextLayer
   }, [basemapLayer])
 
-  // Render STAC dataset footprints, selected marker, and route waypoints on the 3D Mars globe
+  // Render STAC dataset footprints, selected marker, and route waypoints in Mars Map mode only
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || viewer.isDestroyed()) return
@@ -413,6 +479,8 @@ export function MarsGlobe({
       viewer.entities.remove(entity)
     }
     overlayEntitiesRef.current = []
+
+    if (mode !== 'map') return
 
     for (const fp of footprints) {
       const [minLon, minLat, maxLon, maxLat] = fp.bbox
@@ -540,7 +608,7 @@ export function MarsGlobe({
       })
       overlayEntitiesRef.current.push(areaEntity)
     }
-  }, [footprints, routeWaypoints, selectedCoordinate])
+  }, [mode, footprints, routeWaypoints, selectedCoordinate])
 
   // Fly camera to focusTarget when triggered
   useEffect(() => {
@@ -611,6 +679,63 @@ export function MarsGlobe({
         </span>
       </div>
 
+      <div className="globe-hud-bar">
+        <div className="globe-hud-top-left" aria-live="polite">
+          <span>
+            {hoverCoord
+              ? `CURSOR ${formatLat(hoverCoord.latDeg)} · ${formatLon(hoverCoord.lonDeg)}`
+              : `ORBIT ${cameraAltitudeKm.toLocaleString()} KM`}
+          </span>
+        </div>
+
+        <div className="globe-controls" role="toolbar" aria-label="Mars globe camera controls">
+          {onBasemapLayerChange && (
+            <div className="globe-layer-pills" role="group" aria-label="Basemap layer">
+              {(Object.keys(MARS_BASEMAP_LAYERS) as MarsBasemapLayerId[]).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`globe-layer-pill ${basemapLayer === id ? 'selected' : ''}`}
+                  aria-pressed={basemapLayer === id}
+                  onClick={() => onBasemapLayerChange(id)}
+                  title={MARS_BASEMAP_LAYERS[id].description}
+                >
+                  {MARS_BASEMAP_LAYERS[id].shortLabel}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setAutoRotate((prev) => !prev)}
+            aria-pressed={!autoRotate}
+            aria-label={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
+            title={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
+          >
+            {autoRotate ? '❚❚' : '▶'}
+          </button>
+          <button type="button" onClick={() => zoomBy(0.32)} title="Zoom in" aria-label="Zoom in">
+            +
+          </button>
+          <button type="button" onClick={() => zoomBy(-0.38)} title="Zoom out" aria-label="Zoom out">
+            −
+          </button>
+          <button type="button" onClick={resetView} title="Reset Mars view" aria-label="Reset Mars view">
+            ⌖
+          </button>
+          {onModeChange && mode === 'overview' && (
+            <button
+              type="button"
+              className="globe-expand-btn"
+              onClick={() => onModeChange('map')}
+              title="Open full Mars Intelligence Map"
+            >
+              Expand ↗
+            </button>
+          )}
+        </div>
+      </div>
+
       <div ref={stageRef} className={`globe-stage ${status === 'fallback' ? 'fallback' : ''}`}>
         <div
           className={`cesium-host ${status === 'ready' ? 'is-ready' : ''}`}
@@ -636,77 +761,21 @@ export function MarsGlobe({
             </button>
           </div>
         )}
+      </div>
 
-        <div className="globe-hud-bar">
-          <div className="globe-hud-top-left" aria-live="polite">
-            <span>
-              {hoverCoord
-                ? `CURSOR ${formatLat(hoverCoord.latDeg)} · ${formatLon(hoverCoord.lonDeg)}`
-                : `ORBIT ALT ${cameraAltitudeKm.toLocaleString()} KM`}
-            </span>
-          </div>
-
-          <div className="globe-controls" role="toolbar" aria-label="Mars globe camera controls">
-            {onBasemapLayerChange && (
-              <div className="globe-layer-pills" role="group" aria-label="Basemap layer">
-                {(Object.keys(MARS_BASEMAP_LAYERS) as MarsBasemapLayerId[]).map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`globe-layer-pill ${basemapLayer === id ? 'selected' : ''}`}
-                    aria-pressed={basemapLayer === id}
-                    onClick={() => onBasemapLayerChange(id)}
-                    title={MARS_BASEMAP_LAYERS[id].description}
-                  >
-                    {MARS_BASEMAP_LAYERS[id].shortLabel}
-                  </button>
-                ))}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => setAutoRotate((prev) => !prev)}
-              aria-pressed={!autoRotate}
-              aria-label={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
-              title={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
-            >
-              {autoRotate ? '❚❚' : '▶'}
-            </button>
-            <button type="button" onClick={() => zoomBy(0.32)} title="Zoom in" aria-label="Zoom in">
-              +
-            </button>
-            <button type="button" onClick={() => zoomBy(-0.38)} title="Zoom out" aria-label="Zoom out">
-              −
-            </button>
-            <button type="button" onClick={resetView} title="Reset Mars view" aria-label="Reset Mars view">
-              ⌖
-            </button>
-            {onModeChange && mode === 'overview' && (
-              <button
-                type="button"
-                className="globe-expand-btn"
-                onClick={() => onModeChange('map')}
-                title="Open full Mars Intelligence Map"
-              >
-                Expand ↗
-              </button>
-            )}
-          </div>
-        </div>
-
+      <div className="globe-meta-row">
+        <p className="globe-credit">
+          {activeLayerMeta.label} ({activeLayerMeta.resolutionLabel}) · NASA / JPL /{' '}
+          {basemapLayer === 'mola_shade' ? 'GSFC' : 'USGS'} via{' '}
+          <a href="https://trek.nasa.gov/tiles/apidoc/trekAPI.html?body=mars" target="_blank" rel="noreferrer">
+            Mars Trek
+          </a>
+          {' · '}Ellipsoid 3,396.19 × 3,376.20 km
+        </p>
         <div className="globe-instructions" aria-hidden="true">
           DRAG TO ROTATE <span>·</span> SCROLL TO ZOOM <span>·</span> CLICK TO SAMPLE
         </div>
       </div>
-
-      <p className="globe-credit">
-        {activeLayerMeta.label} ({activeLayerMeta.resolutionLabel}) · NASA / JPL /{' '}
-        {basemapLayer === 'mola_shade' ? 'GSFC' : 'USGS'} via{' '}
-        <a href="https://trek.nasa.gov/tiles/apidoc/trekAPI.html?body=mars" target="_blank" rel="noreferrer">
-          Mars Trek
-        </a>
-        {' · '}Ellipsoid 3,396.19 × 3,376.20 km
-      </p>
     </section>
   )
 }
