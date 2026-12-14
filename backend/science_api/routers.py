@@ -97,16 +97,18 @@ def list_datasets(
             statuses.append(CollectionStatus(collection=cid, status="unavailable", error=str(exc)))
             continue
         features = result.get("features") or []
+        valid_count = 0
         for feature in features:
             if not isinstance(feature, dict):
                 continue
             try:
                 items.append(to_dataset_item(feature, cid, stac.item_url(cid, str(feature.get("id"))), retrieved_at))
+                valid_count += 1
             except (KeyError, TypeError, ValueError):
                 continue  # skip a malformed STAC feature rather than failing the whole query
         matched = result.get("numberMatched")
         statuses.append(CollectionStatus(
-            collection=cid, status="ok", matched=matched if isinstance(matched, int) else None, returned=len(features)
+            collection=cid, status="ok", matched=matched if isinstance(matched, int) else None, returned=valid_count
         ))
     if all(s.status == "unavailable" for s in statuses):
         raise HTTPException(503, "The USGS STAC service is unavailable: " + "; ".join(s.error or "" for s in statuses))

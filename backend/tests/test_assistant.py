@@ -230,12 +230,21 @@ class AssistantApiTests(unittest.TestCase):
         self.assertTrue(result["ai"]["enabled"])
         self.assertEqual(result["ai"]["model"], "claude-haiku-5-5")
         self.assertEqual(result["ai"]["project_cap_usd"], 5)
+        self.assertIn("datasets", result)
+        self.assertIn("raster", result)
         self.assertNotIn(SECRET_SENTINEL, json.dumps(result))
         self.assertIn("/api/assistant/terrain-summary", app.openapi()["paths"])
         from starlette.middleware.cors import CORSMiddleware
         cors = next(middleware for middleware in app.user_middleware if middleware.cls is CORSMiddleware)
         self.assertIn("POST", cors.kwargs["allow_methods"])
         self.assertIn("Content-Type", cors.kwargs["allow_headers"])
+
+    def test_fenced_json_response_is_parsed_cleanly(self):
+        FakeAsyncClient.response_text = f"```json\n{MODEL_JSON}\n```"
+        with patch.object(assistant, "_collect_measured_context", return_value=VALID_MEASURED):
+            response = self.post(self.request_body())
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("slope", response.json()["interpretation"]["observations"][0].lower())
 
     def test_core_health_remains_available_without_key_or_ai_flag(self):
         from backend.app.main import health

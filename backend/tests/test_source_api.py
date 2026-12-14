@@ -222,6 +222,7 @@ class DatasetDiscovery(Harness):
         r = self.client(stac).get("/datasets", params={"bbox": "76,17,79,20", "collection": "hirise_dtm"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual([i["item_id"] for i in r.json()["items"]], ["H1"])
+        self.assertEqual(r.json()["collections"][0]["returned"], 1)
 
     def test_non_object_feature_is_skipped(self):
         stac = FakeStac(features={HIRISE_DTM_COLLECTION: ["malformed", make_feature("H1")]})
