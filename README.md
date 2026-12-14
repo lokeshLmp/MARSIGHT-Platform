@@ -8,10 +8,13 @@
 
 A planetary exploration platform combining 3D Mars visualization, geospatial intelligence, terrain analysis, scientific data discovery, and AI-assisted interpretation in one integrated environment.
 
-[**Platform Repository**](https://github.com/lokeshLmp/MARSIGHT-Platform) · [**Research Repository**](https://github.com/lokeshLmp/MARSIGHT)
+[**API Documentation**](https://marsight-platform-api.onrender.com/docs)
+·
+[**NASA Mars**](https://science.nasa.gov/mars/)
+·
+[**Platform Repository**](https://github.com/lokeshLmp/MARSIGHT-Platform)
 
 </div>
-
 ---
 
 ## 01 — The Vision
