@@ -67,6 +67,8 @@ class RasterFixture(unittest.TestCase):
         self.assertAlmostEqual(result["slope_degrees"][1][1], 45, places=5)
         self.assertAlmostEqual(result["aspect_degrees_clockwise_from_north"][1][1], 270, places=5)
         self.assertAlmostEqual(result["hillshade_0_255"][1][1], 255, places=4)
+        self.assertEqual(result["slope_distribution"]["valid_cells"], 9)
+        self.assertEqual(result["slope_distribution"]["very_steep_gte_25_deg"], 9)
 
     def test_aspect_is_null_on_flat_surface(self):
         flat = np.full((7, 7), 12, dtype="float32")

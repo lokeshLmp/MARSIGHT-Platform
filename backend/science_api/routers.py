@@ -85,6 +85,7 @@ def list_datasets(
     collection: Annotated[CollectionChoice, Query(description="Which DTM collection(s) to search.")] = "all",
     limit: Annotated[int, Query(ge=1, le=50, description="Maximum items returned per collection.")] = 10,
     stac: StacClient = Depends(get_stac_client),
+    page: Annotated[int, Query(ge=1, le=20, description="1-based page number passed to STAC.")] = 1,
 ) -> DatasetsResponse:
     retrieved_at = now_utc()
     collections = _COLLECTION_BY_CHOICE[collection]
@@ -92,7 +93,7 @@ def list_datasets(
     items = []
     for cid in collections:
         try:
-            result = stac.search(cid, bbox, limit)
+            result = stac.search(cid, bbox, limit, page=page) if page > 1 else stac.search(cid, bbox, limit)
         except StacUnavailable as exc:
             statuses.append(CollectionStatus(collection=cid, status="unavailable", error=str(exc)))
             continue
@@ -137,7 +138,7 @@ def list_datasets(
         sources=[STAC_DOCS[c] for c in collections] + [f"{stac.base_url}/search"],
     )
     return DatasetsResponse(
-        query=DatasetQuery(bbox=bbox, collections=list(collections), limit_per_collection=limit),
+        query=DatasetQuery(bbox=bbox, collections=list(collections), limit_per_collection=limit, page=page),
         collections=statuses,
         items=items,
         coverage_note=note,

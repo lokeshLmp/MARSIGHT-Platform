@@ -137,11 +137,33 @@ def analyze_window(dataset: RasterDataset, col_off: int, row_off: int, width: in
             slope_r, aspect_r = np.radians(slope), np.radians(aspect)
             shade = 255.0 * np.maximum(0.0, np.cos(zenith)*np.cos(slope_r) + np.sin(zenith)*np.sin(slope_r)*np.cos(azimuth-aspect_r))
         derivative_valid &= inner_valid
+        valid_slopes = slope[derivative_valid]
+        if valid_slopes.size > 0:
+            slope_distribution = {
+                "valid_cells": int(valid_slopes.size),
+                "gentle_lt_5_deg": int(np.sum(valid_slopes < 5.0)),
+                "moderate_5_to_15_deg": int(np.sum((valid_slopes >= 5.0) & (valid_slopes < 15.0))),
+                "steep_15_to_25_deg": int(np.sum((valid_slopes >= 15.0) & (valid_slopes < 25.0))),
+                "very_steep_gte_25_deg": int(np.sum(valid_slopes >= 25.0)),
+                "mean_slope_deg": float(np.mean(valid_slopes)),
+                "max_slope_deg": float(np.max(valid_slopes)),
+            }
+        else:
+            slope_distribution = {
+                "valid_cells": 0,
+                "gentle_lt_5_deg": 0,
+                "moderate_5_to_15_deg": 0,
+                "steep_15_to_25_deg": 0,
+                "very_steep_gte_25_deg": 0,
+                "mean_slope_deg": None,
+                "max_slope_deg": None,
+            }
         return {
             "elevation": elevation.tolist(),
             "slope_degrees": np.where(derivative_valid, slope, None).tolist(),
             "aspect_degrees_clockwise_from_north": np.where(derivative_valid & (slope > 1e-12), aspect, None).tolist(),
             "hillshade_0_255": np.where(derivative_valid, shade, None).tolist(),
+            "slope_distribution": slope_distribution,
             "valid_pixels": int(inner_valid.sum()), "nodata_pixels": int(inner.size-inner_valid.sum()),
             "metadata": raster_metadata(src),
         }

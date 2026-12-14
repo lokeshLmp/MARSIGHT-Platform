@@ -76,6 +76,16 @@ class StatisticsResponse(StrictModel):
     provenance: Provenance
 
 
+class SlopeDistribution(StrictModel):
+    valid_cells: int
+    gentle_lt_5_deg: int
+    moderate_5_to_15_deg: int
+    steep_15_to_25_deg: int
+    very_steep_gte_25_deg: int
+    mean_slope_deg: float | None
+    max_slope_deg: float | None
+
+
 class WindowResponse(StrictModel):
     product: Product
     raster: Raster
@@ -89,6 +99,7 @@ class WindowResponse(StrictModel):
     slope_degrees: list[list[float | None]]
     aspect_degrees_clockwise_from_north: list[list[float | None]]
     hillshade_0_255: list[list[float | None]]
+    slope_distribution: SlopeDistribution
     valid_pixels: int
     nodata_pixels: int
     algorithm: str

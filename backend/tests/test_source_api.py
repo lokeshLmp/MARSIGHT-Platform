@@ -370,6 +370,9 @@ class StacClientHttp(unittest.TestCase):
         params = dict(seen["url"].params)
         self.assertEqual(params, {"collections": HIRISE_DTM_COLLECTION, "bbox": "76,17,79.5,20", "limit": "5"})
 
+        self.client(handler).search(HIRISE_DTM_COLLECTION, [76, 17, 79.5, 20], 5, page=2)
+        self.assertEqual(dict(seen["url"].params)["page"], "2")
+
     def test_failure_modes_become_unavailable(self):
         def timeout(request):
             raise httpx.ReadTimeout("slow", request=request)

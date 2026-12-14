@@ -87,6 +87,7 @@ class DatasetQuery(BaseModel):
     bbox: list[float]
     collections: list[str]
     limit_per_collection: int
+    page: int = 1
 
 
 class DatasetsResponse(BaseModel):

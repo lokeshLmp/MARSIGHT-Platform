@@ -52,12 +52,16 @@ class StacClient:
             raise StacUnavailable("STAC returned an unexpected JSON shape")
         return data
 
-    def search(self, collection: str, bbox: list[float], limit: int) -> dict[str, Any]:
+    def search(self, collection: str, bbox: list[float], limit: int, page: int = 1) -> dict[str, Any]:
         """Bounding-box search in one collection. Returns the STAC FeatureCollection."""
-        data = self._get_json(
-            f"{self.base_url}/search",
-            params={"collections": collection, "bbox": ",".join(f"{v:g}" for v in bbox), "limit": limit},
-        )
+        params: dict[str, Any] = {
+            "collections": collection,
+            "bbox": ",".join(f"{v:g}" for v in bbox),
+            "limit": limit,
+        }
+        if page > 1:
+            params["page"] = page
+        data = self._get_json(f"{self.base_url}/search", params=params)
         if data is None or "features" not in data:
             raise StacUnavailable("STAC search returned no feature list")
         if not isinstance(data["features"], list):
