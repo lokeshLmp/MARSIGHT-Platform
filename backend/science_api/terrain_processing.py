@@ -5,18 +5,25 @@ finite difference; edge cells and cells adjacent to NoData are returned invalid.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 import math
+import time
 from typing import Any
 
 import numpy as np
 import rasterio
 from rasterio.windows import Window
 
-from .dataset_registry import RasterDataset, validate_raster
+from .config import Settings
+from .dataset_registry import RasterDataset
+from .raster_meta import RasterUnavailable, check_asset_url
 
 MAX_WINDOW_CELLS = 65_536
 MAX_WINDOW_SIDE = 512
+MAX_COG_WINDOW_SIDE = 128
+MAX_COG_PROFILE_SAMPLES = 256
 
 
 def _open(dataset: RasterDataset):
@@ -103,114 +110,255 @@ def _derivatives(padded: np.ndarray, valid: np.ndarray, src: rasterio.io.Dataset
     return slope, aspect, good
 
 
-def analyze_window(dataset: RasterDataset, col_off: int, row_off: int, width: int, height: int,
-                   sun_azimuth_deg: float = 315.0, sun_altitude_deg: float = 45.0) -> dict[str, Any]:
-    if width <= 0 or height <= 0 or width > MAX_WINDOW_SIDE or height > MAX_WINDOW_SIDE or width * height > MAX_WINDOW_CELLS:
-        raise ValueError(f"Window dimensions must be positive, at most {MAX_WINDOW_SIDE} per side and {MAX_WINDOW_CELLS} cells total")
+def analyze_open_window(
+    src: rasterio.io.DatasetReader,
+    col_off: int,
+    row_off: int,
+    width: int,
+    height: int,
+    resolution_m_per_pixel: float,
+    sun_azimuth_deg: float = 315.0,
+    sun_altitude_deg: float = 45.0,
+    max_side: int = MAX_WINDOW_SIDE,
+) -> dict[str, Any]:
+    if width <= 0 or height <= 0 or width > max_side or height > max_side or width * height > MAX_WINDOW_CELLS:
+        raise ValueError(f"Window dimensions must be positive, at most {max_side} per side and {MAX_WINDOW_CELLS} cells total")
     if not (0 <= col_off and 0 <= row_off):
         raise ValueError("Window offsets must be non-negative")
     if not (0 <= sun_azimuth_deg < 360) or not (0 < sun_altitude_deg <= 90):
         raise ValueError("Sun azimuth must be in [0, 360) and altitude in (0, 90]")
-    with _open(dataset) as src:
-        if col_off + width > src.width or row_off + height > src.height:
-            raise ValueError("Window extends beyond raster bounds")
-        # Include a one-pixel halo for derivatives; no unbounded reads.
-        c0, r0 = max(0, col_off-1), max(0, row_off-1)
-        c1, r1 = min(src.width, col_off+width+1), min(src.height, row_off+height+1)
-        data = src.read(1, window=Window(c0, r0, c1-c0, r1-r0)).astype(np.float64)
-        valid = _valid(data, src.nodata)
-        inner = data[row_off-r0:row_off-r0+height, col_off-c0:col_off-c0+width]
-        inner_valid = valid[row_off-r0:row_off-r0+height, col_off-c0:col_off-c0+width]
-        elevation = np.where(inner_valid, inner, None)
-        # Pad missing outer halo with invalid sentinels so raster edges are masked.
-        pad = np.full((height+2, width+2), np.nan, dtype=np.float64)
-        pad_valid = np.zeros((height+2, width+2), dtype=bool)
-        # Align the clipped read into an invalid-padded one-pixel halo.
-        pr0, pc0 = 1 + r0 - row_off, 1 + c0 - col_off
-        pr1, pc1 = pr0 + data.shape[0], pc0 + data.shape[1]
-        pad[pr0:pr1, pc0:pc1] = data
-        pad_valid[pr0:pr1, pc0:pc1] = valid
-        slope, aspect, derivative_valid = _derivatives(pad, pad_valid, src, dataset.resolution_m_per_pixel)
-        zenith = math.radians(90.0-sun_altitude_deg)
-        azimuth = math.radians(sun_azimuth_deg)
-        with np.errstate(invalid="ignore"):
-            slope_r, aspect_r = np.radians(slope), np.radians(aspect)
-            shade = 255.0 * np.maximum(0.0, np.cos(zenith)*np.cos(slope_r) + np.sin(zenith)*np.sin(slope_r)*np.cos(azimuth-aspect_r))
-        derivative_valid &= inner_valid
-        valid_slopes = slope[derivative_valid]
-        if valid_slopes.size > 0:
-            slope_distribution = {
-                "valid_cells": int(valid_slopes.size),
-                "gentle_lt_5_deg": int(np.sum(valid_slopes < 5.0)),
-                "moderate_5_to_15_deg": int(np.sum((valid_slopes >= 5.0) & (valid_slopes < 15.0))),
-                "steep_15_to_25_deg": int(np.sum((valid_slopes >= 15.0) & (valid_slopes < 25.0))),
-                "very_steep_gte_25_deg": int(np.sum(valid_slopes >= 25.0)),
-                "mean_slope_deg": float(np.mean(valid_slopes)),
-                "max_slope_deg": float(np.max(valid_slopes)),
-            }
-        else:
-            slope_distribution = {
-                "valid_cells": 0,
-                "gentle_lt_5_deg": 0,
-                "moderate_5_to_15_deg": 0,
-                "steep_15_to_25_deg": 0,
-                "very_steep_gte_25_deg": 0,
-                "mean_slope_deg": None,
-                "max_slope_deg": None,
-            }
-        return {
-            "elevation": elevation.tolist(),
-            "slope_degrees": np.where(derivative_valid, slope, None).tolist(),
-            "aspect_degrees_clockwise_from_north": np.where(derivative_valid & (slope > 1e-12), aspect, None).tolist(),
-            "hillshade_0_255": np.where(derivative_valid, shade, None).tolist(),
-            "slope_distribution": slope_distribution,
-            "valid_pixels": int(inner_valid.sum()), "nodata_pixels": int(inner.size-inner_valid.sum()),
-            "metadata": raster_metadata(src),
+    if col_off + width > src.width or row_off + height > src.height:
+        raise ValueError("Window extends beyond raster bounds")
+
+    started = time.perf_counter()
+    # Include a one-pixel halo for derivatives; no unbounded reads.
+    c0, r0 = max(0, col_off - 1), max(0, row_off - 1)
+    c1, r1 = min(src.width, col_off + width + 1), min(src.height, row_off + height + 1)
+    data = src.read(1, window=Window(c0, r0, c1 - c0, r1 - r0)).astype(np.float64)
+    valid = _valid(data, src.nodata)
+    inner = data[row_off - r0:row_off - r0 + height, col_off - c0:col_off - c0 + width]
+    inner_valid = valid[row_off - r0:row_off - r0 + height, col_off - c0:col_off - c0 + width]
+    elevation = np.where(inner_valid, inner, None)
+    # Pad missing outer halo with invalid sentinels so raster edges are masked.
+    pad = np.full((height + 2, width + 2), np.nan, dtype=np.float64)
+    pad_valid = np.zeros((height + 2, width + 2), dtype=bool)
+    pr0, pc0 = 1 + r0 - row_off, 1 + c0 - col_off
+    pr1, pc1 = pr0 + data.shape[0], pc0 + data.shape[1]
+    pad[pr0:pr1, pc0:pc1] = data
+    pad_valid[pr0:pr1, pc0:pc1] = valid
+    slope, aspect, derivative_valid = _derivatives(pad, pad_valid, src, resolution_m_per_pixel)
+    zenith = math.radians(90.0 - sun_altitude_deg)
+    azimuth = math.radians(sun_azimuth_deg)
+    with np.errstate(invalid="ignore"):
+        slope_r, aspect_r = np.radians(slope), np.radians(aspect)
+        shade = 255.0 * np.maximum(0.0, np.cos(zenith) * np.cos(slope_r) + np.sin(zenith) * np.sin(slope_r) * np.cos(azimuth - aspect_r))
+    derivative_valid &= inner_valid
+    valid_slopes = slope[derivative_valid]
+    if valid_slopes.size > 0:
+        slope_distribution = {
+            "valid_cells": int(valid_slopes.size),
+            "gentle_lt_5_deg": int(np.sum(valid_slopes < 5.0)),
+            "moderate_5_to_15_deg": int(np.sum((valid_slopes >= 5.0) & (valid_slopes < 15.0))),
+            "steep_15_to_25_deg": int(np.sum((valid_slopes >= 15.0) & (valid_slopes < 25.0))),
+            "very_steep_gte_25_deg": int(np.sum(valid_slopes >= 25.0)),
+            "mean_slope_deg": float(np.mean(valid_slopes)),
+            "max_slope_deg": float(np.max(valid_slopes)),
         }
+    else:
+        slope_distribution = {
+            "valid_cells": 0,
+            "gentle_lt_5_deg": 0,
+            "moderate_5_to_15_deg": 0,
+            "steep_15_to_25_deg": 0,
+            "very_steep_gte_25_deg": 0,
+            "mean_slope_deg": None,
+            "max_slope_deg": None,
+        }
+    return {
+        "elevation": elevation.tolist(),
+        "slope_degrees": np.where(derivative_valid, slope, None).tolist(),
+        "aspect_degrees_clockwise_from_north": np.where(derivative_valid & (slope > 1e-12), aspect, None).tolist(),
+        "hillshade_0_255": np.where(derivative_valid, shade, None).tolist(),
+        "slope_distribution": slope_distribution,
+        "valid_pixels": int(inner_valid.sum()),
+        "nodata_pixels": int(inner.size - inner_valid.sum()),
+        "processing_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        "metadata": raster_metadata(src),
+    }
+
+
+def analyze_window(dataset: RasterDataset, col_off: int, row_off: int, width: int, height: int,
+                   sun_azimuth_deg: float = 315.0, sun_altitude_deg: float = 45.0) -> dict[str, Any]:
+    with _open(dataset) as src:
+        return analyze_open_window(
+            src,
+            col_off,
+            row_off,
+            width,
+            height,
+            dataset.resolution_m_per_pixel,
+            sun_azimuth_deg,
+            sun_altitude_deg,
+        )
+
+
+def sample_open_profile(
+    src: rasterio.io.DatasetReader,
+    start_col: int,
+    start_row: int,
+    end_col: int,
+    end_row: int,
+    samples: int = 256,
+    max_samples: int = 2048,
+) -> dict[str, Any]:
+    if samples < 2 or samples > max_samples:
+        raise ValueError(f"samples must be between 2 and {max_samples}")
+    started = time.perf_counter()
+    for col, row in ((start_col, start_row), (end_col, end_row)):
+        if not (0 <= col < src.width and 0 <= row < src.height):
+            raise ValueError("Profile endpoint is outside raster bounds")
+    cols = np.rint(np.linspace(start_col, end_col, samples)).astype(int)
+    rows = np.rint(np.linspace(start_row, end_row, samples)).astype(int)
+    coords = list(dict.fromkeys((int(c), int(r)) for c, r in zip(cols, rows)))
+    if len(coords) > max_samples:
+        raise ValueError("Profile request exceeds the sample limit")
+    min_c, max_c = min(c for c, _ in coords), max(c for c, _ in coords)
+    min_r, max_r = min(r for _, r in coords), max(r for _, r in coords)
+    box_w = max_c - min_c + 1
+    sampled_values: dict[tuple[int, int], float | None] = {}
+    strip_h = max(1, min(256, MAX_WINDOW_CELLS // max(1, box_w)))
+    for strip_r0 in range(min_r, max_r + 1, strip_h):
+        strip_r1 = min(max_r + 1, strip_r0 + strip_h)
+        in_strip = [(c, r) for c, r in coords if strip_r0 <= r < strip_r1]
+        if not in_strip:
+            continue
+        sc0 = min(c for c, _ in in_strip)
+        sc1 = max(c for c, _ in in_strip) + 1
+        sr0 = min(r for _, r in in_strip)
+        sr1 = max(r for _, r in in_strip) + 1
+        block = src.read(1, window=Window(sc0, sr0, sc1 - sc0, sr1 - sr0))
+        block_valid = _valid(block, src.nodata)
+        for c, r in in_strip:
+            is_ok = bool(block_valid[r - sr0, c - sc0])
+            sampled_values[(c, r)] = float(block[r - sr0, c - sc0]) if is_ok else None
+
+    values = []
+    distance = []
+    start_x, start_y = src.transform @ (start_col + 0.5, start_row + 0.5)
+    for col, row in coords:
+        x, y = src.transform @ (col + 0.5, row + 0.5)
+        distance.append(float(math.hypot(x - start_x, y - start_y)))
+        values.append(sampled_values[(col, row)])
+    return {
+        "samples": [
+            {"column": c, "row": r, "distance_crs_units": d, "elevation": v}
+            for (c, r), d, v in zip(coords, distance, values)
+        ],
+        "processing_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        "metadata": raster_metadata(src),
+    }
 
 
 def elevation_profile(dataset: RasterDataset, start_col: int, start_row: int, end_col: int, end_row: int,
                       samples: int = 256) -> dict[str, Any]:
-    if samples < 2 or samples > 2048:
-        raise ValueError("samples must be between 2 and 2048")
     with _open(dataset) as src:
-        for col, row in ((start_col,start_row),(end_col,end_row)):
-            if not (0 <= col < src.width and 0 <= row < src.height):
-                raise ValueError("Profile endpoint is outside raster bounds")
-        cols = np.rint(np.linspace(start_col, end_col, samples)).astype(int)
-        rows = np.rint(np.linspace(start_row, end_row, samples)).astype(int)
-        coords = list(dict.fromkeys((int(c), int(r)) for c, r in zip(cols, rows)))
-        if len(coords) > 2048:
-            raise ValueError("Profile request exceeds the sample limit")
-        min_c, max_c = min(c for c, _ in coords), max(c for c, _ in coords)
-        min_r, max_r = min(r for _, r in coords), max(r for _, r in coords)
-        box_w = max_c - min_c + 1
-        sampled_values: dict[tuple[int, int], float | None] = {}
-        strip_h = max(1, min(256, MAX_WINDOW_CELLS // max(1, box_w)))
-        for strip_r0 in range(min_r, max_r + 1, strip_h):
-            strip_r1 = min(max_r + 1, strip_r0 + strip_h)
-            in_strip = [(c, r) for c, r in coords if strip_r0 <= r < strip_r1]
-            if not in_strip:
-                continue
-            sc0 = min(c for c, _ in in_strip)
-            sc1 = max(c for c, _ in in_strip) + 1
-            sr0 = min(r for _, r in in_strip)
-            sr1 = max(r for _, r in in_strip) + 1
-            block = src.read(1, window=Window(sc0, sr0, sc1 - sc0, sr1 - sr0))
-            block_valid = _valid(block, src.nodata)
-            for c, r in in_strip:
-                is_ok = bool(block_valid[r - sr0, c - sc0])
-                sampled_values[(c, r)] = float(block[r - sr0, c - sc0]) if is_ok else None
+        return sample_open_profile(src, start_col, start_row, end_col, end_row, samples)
 
-        values = []
-        distance = []
-        start_x, start_y = src.transform @ (start_col + .5, start_row + .5)
-        for col, row in coords:
-            x, y = src.transform @ (col + .5, row + .5)
-            distance.append(float(math.hypot(x - start_x, y - start_y)))
-            values.append(sampled_values[(col, row)])
-        return {"samples": [{"column": c,"row": r,"distance_crs_units": d,"elevation": v} for (c,r),d,v in zip(coords,distance,values)],
-                "metadata": raster_metadata(src)}
+
+def _remote_cog_env(settings: Settings) -> dict[str, str]:
+    return {
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff",
+        "GDAL_HTTP_TIMEOUT": str(int(settings.raster_http_timeout)),
+        "GDAL_HTTP_CONNECTTIMEOUT": "10",
+        "GDAL_HTTP_MULTIRANGE": "NO",
+        "GDAL_HTTP_MAX_RETRY": "2",
+        "GDAL_HTTP_RETRY_DELAY": "1",
+    }
+
+
+def _open_remote_and_run(url: str, settings: Settings, callback):
+    check_asset_url(url, settings)
+
+    def task():
+        try:
+            with rasterio.Env(**_remote_cog_env(settings)):
+                with rasterio.open("/vsicurl/" + url) as src:
+                    if src.count < 1:
+                        raise ValueError("Remote COG contains no raster bands")
+                    return callback(src)
+        except ValueError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise RasterUnavailable(f"Remote COG range read failed ({type(exc).__name__})") from exc
+
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cog-range")
+    future = executor.submit(task)
+    try:
+        return future.result(timeout=settings.raster_total_timeout)
+    except FutureTimeout as exc:
+        raise RasterUnavailable("Remote COG range read timed out", timeout=True) from exc
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+def analyze_remote_cog_window(
+    url: str,
+    settings: Settings,
+    col_off: int,
+    row_off: int,
+    width: int,
+    height: int,
+    sun_azimuth_deg: float = 315.0,
+    sun_altitude_deg: float = 45.0,
+    fallback_resolution_m: float | None = None,
+) -> dict[str, Any]:
+    def runner(src: rasterio.io.DatasetReader) -> dict[str, Any]:
+        unit = (getattr(src.crs, "linear_units", None) or "").lower() if src.crs else ""
+        if src.crs and src.crs.is_projected and unit in {"metre", "meter", "m"}:
+            spacing = float(src.res[0])
+        elif fallback_resolution_m and fallback_resolution_m > 0:
+            spacing = float(fallback_resolution_m)
+        else:
+            spacing = float(src.res[0])
+        result = analyze_open_window(
+            src,
+            col_off,
+            row_off,
+            width,
+            height,
+            spacing,
+            sun_azimuth_deg,
+            sun_altitude_deg,
+            max_side=MAX_COG_WINDOW_SIDE,
+        )
+        result["spacing_m_used"] = spacing
+        return result
+
+    return _open_remote_and_run(url, settings, runner)
+
+
+def remote_cog_profile(
+    url: str,
+    settings: Settings,
+    start_col: int,
+    start_row: int,
+    end_col: int,
+    end_row: int,
+    samples: int = 128,
+) -> dict[str, Any]:
+    def runner(src: rasterio.io.DatasetReader) -> dict[str, Any]:
+        return sample_open_profile(
+            src,
+            start_col,
+            start_row,
+            end_col,
+            end_row,
+            samples,
+            max_samples=MAX_COG_PROFILE_SAMPLES,
+        )
+
+    return _open_remote_and_run(url, settings, runner)
 
 
 def timestamp() -> datetime:

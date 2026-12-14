@@ -184,6 +184,47 @@ class RasterFixture(unittest.TestCase):
         self.assertEqual([s.elevation for s in profile_result.samples], [0, 2, 4, 6, 8, 10, 12])
         self.assertEqual(outside.exception.status_code, 422)
 
+    def test_remote_cog_window_and_profile_endpoints(self):
+        from backend.science_api.config import HIRISE_DTM_COLLECTION, Settings
+        from backend.science_api.raster_meta import AssetHostNotAllowed
+        from backend.science_api.terrain_routes import remote_cog_profile_route, remote_cog_window
+        from backend.tests.test_source_api import ASSET_URL, FakeStac, make_feature
+        from fastapi import HTTPException
+        from backend.app.main import app
+
+        api_paths = app.openapi()["paths"]
+        self.assertIn("/api/v1/dtm/{item_id}/cog-window", api_paths)
+        self.assertIn("/api/v1/dtm/{item_id}/cog-profile", api_paths)
+
+        stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_A"): make_feature("DTM_A", gsd=2.0)})
+        settings = Settings()
+
+        def local_remote_runner(url, s, callback):
+            from backend.science_api.raster_meta import check_asset_url
+            check_asset_url(url, s)
+            with rasterio.open(self.path) as src:
+                return callback(src)
+
+        with patch("backend.science_api.terrain_processing._open_remote_and_run", side_effect=local_remote_runner):
+            win = remote_cog_window("DTM_A", "hirise_dtm", 1, 1, 3, 3, 270.0, 45.0, stac, settings)
+            prof = remote_cog_profile_route("DTM_A", "hirise_dtm", 0, 0, 6, 6, 7, stac, settings)
+            with self.assertRaises(HTTPException) as bad_bounds:
+                remote_cog_window("DTM_A", "hirise_dtm", 5, 5, 4, 4, 315.0, 45.0, stac, settings)
+        self.assertEqual(bad_bounds.exception.status_code, 422)
+        self.assertAlmostEqual(win.slope_degrees[1][1], 45.0, places=5)
+        self.assertEqual(win.slope_distribution.valid_cells, 9)
+        self.assertGreaterEqual(win.processing_ms, 0.0)
+        self.assertEqual(win.asset_url, ASSET_URL)
+        self.assertIsNone(prof.samples[5].elevation)
+        self.assertEqual(prof.samples[6].elevation, 12.0)
+
+        bad_feature = make_feature("DTM_BAD")
+        bad_feature["assets"]["dtm"]["href"] = "https://evil.example/dtm.tif"
+        bad_stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_BAD"): bad_feature})
+        with self.assertRaises(HTTPException) as untrusted:
+            remote_cog_window("DTM_BAD", "hirise_dtm", 0, 0, 3, 3, 315.0, 45.0, bad_stac, settings)
+        self.assertEqual(untrusted.exception.status_code, 502)
+
     @unittest.skipUnless(os.environ.get("MARSIGHT_DTM_PATH"), "Set MARSIGHT_DTM_PATH to verify the real HiRISE DTM")
     def test_real_hirise_statistics_match_verified_reference(self):
         from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID
