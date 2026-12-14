@@ -97,6 +97,13 @@ class RasterFixture(unittest.TestCase):
         self.assertEqual([p["elevation"] for p in result["samples"]], [0, 2, 4, 6, 8, 10, 12])
         self.assertEqual([p["distance_crs_units"] for p in result["samples"]], [0, 2, 4, 6, 8, 10, 12])
 
+    def test_diagonal_profile_preserves_nodata_and_strips(self):
+        with patch("backend.science_api.terrain_processing.MAX_WINDOW_CELLS", 9):
+            result = elevation_profile(self.dataset, 0, 0, 6, 6, 7)
+        self.assertEqual(len(result["samples"]), 7)
+        self.assertIsNone(result["samples"][5]["elevation"])
+        self.assertEqual(result["samples"][6]["elevation"], 12.0)
+
     def test_profile_invalid_inputs_rejected(self):
         with self.assertRaises(ValueError):
             elevation_profile(self.dataset, 0, 0, 7, 0, 4)
@@ -105,7 +112,14 @@ class RasterFixture(unittest.TestCase):
 
     def test_versioned_api_with_synthetic_raster_and_invalid_or_missing_data(self):
         from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID
-        from backend.science_api.terrain_routes import _dataset, product_statistics, terrain_window, profile
+        from backend.science_api.terrain_routes import (
+            _dataset,
+            list_registered_dtms,
+            product_provenance,
+            product_statistics,
+            profile,
+            terrain_window,
+        )
         from fastapi import HTTPException
         from backend.app.main import app
 
@@ -113,9 +127,11 @@ class RasterFixture(unittest.TestCase):
         self.assertIn("/health", api_paths)
         self.assertIn("/datasets", api_paths)
         self.assertIn("/dtm/{item_id}/metadata", api_paths)
+        self.assertIn("/api/v1/dtm", api_paths)
         self.assertIn("/api/v1/dtm/{item_id}/statistics", api_paths)
         self.assertIn("/api/v1/dtm/{item_id}/window", api_paths)
         self.assertIn("/api/v1/dtm/{item_id}/profile", api_paths)
+        self.assertIn("/api/v1/dtm/{item_id}/provenance", api_paths)
         from starlette.middleware.cors import CORSMiddleware
         cors = next(middleware for middleware in app.user_middleware if middleware.cls is CORSMiddleware)
         self.assertIn("http://localhost:5173", cors.kwargs["allow_origins"])
@@ -124,7 +140,16 @@ class RasterFixture(unittest.TestCase):
             os.environ.pop("MARSIGHT_DTM_PATH", None)
             with self.assertRaises(HTTPException) as missing:
                 _dataset(HIRISE_PRODUCT_ID)
+            unconfigured_prov = product_provenance(HIRISE_PRODUCT_ID)
+            self.assertEqual(unconfigured_prov.raster_status, "unconfigured")
+            self.assertIsNone(unconfigured_prov.raster)
+            listed = list_registered_dtms()
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0].raster_status, "unconfigured")
         self.assertEqual(missing.exception.status_code, 503)
+        with self.assertRaises(HTTPException) as unknown_prov:
+            product_provenance("NOT_REGISTERED")
+        self.assertEqual(unknown_prov.exception.status_code, 404)
         with patch.dict(os.environ, {"MARSIGHT_DTM_PATH": str(self.path) + ".absent"}):
             with self.assertRaises(HTTPException) as absent_file:
                 _dataset(HIRISE_PRODUCT_ID)

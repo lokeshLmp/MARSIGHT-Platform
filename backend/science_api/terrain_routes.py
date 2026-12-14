@@ -7,8 +7,18 @@ from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict
 import rasterio
 
-from .dataset_registry import RasterDataset, get_dataset, validate_raster
-from .terrain_processing import analyze_window, elevation_profile, statistics, timestamp
+from .dataset_registry import (
+    HIRISE_RASTER_HEIGHT,
+    HIRISE_RASTER_WIDTH,
+    NODATA,
+    RasterDataset,
+    get_dataset,
+    get_registered_product_info,
+    list_registered_products,
+    raster_status,
+    validate_raster,
+)
+from .terrain_processing import analyze_window, elevation_profile, raster_metadata, statistics, timestamp
 
 router = APIRouter(prefix="/api/v1/dtm", tags=["terrain processing"])
 
@@ -107,6 +117,21 @@ class ProfileResponse(StrictModel):
     provenance: Provenance
 
 
+class ProductProvenanceResponse(StrictModel):
+    product: Product
+    raster_status: str
+    raster_status_detail: str
+    expected_dimensions: dict[str, int | str | float]
+    raster: Raster | None
+    provenance: Provenance
+
+
+class RegisteredProductSummary(StrictModel):
+    product: Product
+    raster_status: str
+    raster_status_detail: str
+
+
 LIMITATIONS = [
     "Only the registered HiRISE product is supported; the configured file is checked against its published dimensions, type, NoData and pixel scale.",
     "Statistics describe this product only and are not a global Mars summary.",
@@ -201,3 +226,52 @@ def profile(
                            parameters={"start_col": start_col, "start_row": start_row, "end_col": end_col,
                                        "end_row": end_row, "requested_samples": samples},
                            provenance=provenance(ds, "Nearest-pixel samples along a straight segment between pixel centres; distance uses raster CRS units.", raster["nodata"]))
+
+
+@router.get("", response_model=list[RegisteredProductSummary], summary="List server-registered DTM products")
+def list_registered_dtms():
+    summaries = []
+    for ds in list_registered_products():
+        status, detail = raster_status(ds.item_id)
+        summaries.append(RegisteredProductSummary(
+            product=product_model(ds),
+            raster_status=status,
+            raster_status_detail=detail,
+        ))
+    return summaries
+
+
+@router.get("/{item_id}/provenance", response_model=ProductProvenanceResponse, summary="Product provenance and raster validation status")
+def product_provenance(item_id: str = Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$")):
+    try:
+        info = get_registered_product_info(item_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Dataset is not in the server-side registry") from exc
+    status, detail = raster_status(item_id)
+    live_raster: Raster | None = None
+    nodata_val: float | None = NODATA
+    if status == "ready":
+        ds = get_dataset(item_id)
+        with rasterio.open(ds.path) as src:
+            meta = raster_metadata(src)
+        live_raster = Raster(**meta)
+        nodata_val = meta["nodata"]
+    return ProductProvenanceResponse(
+        product=product_model(info),
+        raster_status=status,
+        raster_status_detail=detail,
+        expected_dimensions={
+            "width": HIRISE_RASTER_WIDTH,
+            "height": HIRISE_RASTER_HEIGHT,
+            "band_count": 1,
+            "dtype": "float32",
+            "pds_map_scale_m_per_pixel": info.resolution_m_per_pixel,
+            "nodata_sentinel": NODATA,
+        },
+        raster=live_raster,
+        provenance=provenance(
+            info,
+            "Server-side product registry provenance and header validation check (no pixel statistics computed).",
+            nodata_val,
+        ),
+    )

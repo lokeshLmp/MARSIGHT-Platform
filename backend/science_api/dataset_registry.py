@@ -30,15 +30,12 @@ class RasterDataset:
     provenance: tuple[str, ...]
 
 
-def get_dataset(item_id: str) -> RasterDataset:
+def get_registered_product_info(item_id: str) -> RasterDataset:
+    """Return registry metadata for an approved product without requiring the raster file."""
     if item_id != HIRISE_PRODUCT_ID:
         raise KeyError("Unknown registered dataset")
     configured = os.environ.get("MARSIGHT_DTM_PATH", "").strip()
-    if not configured:
-        raise FileNotFoundError("The approved HiRISE DTM is not configured")
-    path = Path(configured).expanduser()
-    if not path.is_file():
-        raise FileNotFoundError("The configured HiRISE DTM is unavailable")
+    path = Path(configured).expanduser() if configured else Path("")
     return RasterDataset(
         item_id=item_id, path=path, collection=HIRISE_COLLECTION,
         instrument="HiRISE", mission="Mars Reconnaissance Orbiter", producer="University of Arizona",
@@ -51,6 +48,44 @@ def get_dataset(item_id: str) -> RasterDataset:
             "https://www.uahirise.org/dtm/dtm.php?ID=ESP_076532_0920",
         ),
     )
+
+
+def list_registered_products() -> list[RasterDataset]:
+    return [get_registered_product_info(HIRISE_PRODUCT_ID)]
+
+
+def get_dataset(item_id: str) -> RasterDataset:
+    info = get_registered_product_info(item_id)
+    configured = os.environ.get("MARSIGHT_DTM_PATH", "").strip()
+    if not configured:
+        raise FileNotFoundError("The approved HiRISE DTM is not configured")
+    path = Path(configured).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError("The configured HiRISE DTM is unavailable")
+    return RasterDataset(
+        item_id=info.item_id, path=path, collection=info.collection,
+        instrument=info.instrument, mission=info.mission, producer=info.producer,
+        target=info.target, region=info.region, elevation_units=info.elevation_units,
+        vertical_datum=info.vertical_datum, resolution_m_per_pixel=info.resolution_m_per_pixel,
+        provenance=info.provenance,
+    )
+
+
+def raster_status(item_id: str = HIRISE_PRODUCT_ID) -> tuple[str, str]:
+    """Check raster configuration and header validity without exposing filesystem paths."""
+    try:
+        ds = get_dataset(item_id)
+        validate_raster(ds)
+        return "ready", "Approved HiRISE raster configured and validated."
+    except KeyError:
+        return "unknown", "Product is not registered."
+    except FileNotFoundError:
+        configured = bool(os.environ.get("MARSIGHT_DTM_PATH", "").strip())
+        if not configured:
+            return "unconfigured", "MARSIGHT_DTM_PATH is not set on this host."
+        return "unavailable", "Configured HiRISE raster file is not accessible on this host."
+    except (ValueError, rasterio.errors.RasterioError, OSError):
+        return "invalid", "Configured raster failed product validation checks."
 
 
 def validate_raster(dataset: RasterDataset) -> None:

@@ -97,8 +97,9 @@ def _derivatives(padded: np.ndarray, valid: np.ndarray, src: rasterio.io.Dataset
     metric_col, metric_row = dz_dc / resolution_m_per_pixel, dz_dr / resolution_m_per_pixel
     dz_dx = inverse_basis[0, 0]*metric_col + inverse_basis[0, 1]*metric_row
     dz_dy = inverse_basis[1, 0]*metric_col + inverse_basis[1, 1]*metric_row
-    slope = np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
-    aspect = (np.degrees(np.arctan2(-dz_dx, -dz_dy)) + 360.0) % 360.0
+    with np.errstate(invalid="ignore"):
+        slope = np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
+        aspect = (np.degrees(np.arctan2(-dz_dx, -dz_dy)) + 360.0) % 360.0
     return slope, aspect, good
 
 
@@ -132,8 +133,9 @@ def analyze_window(dataset: RasterDataset, col_off: int, row_off: int, width: in
         slope, aspect, derivative_valid = _derivatives(pad, pad_valid, src, dataset.resolution_m_per_pixel)
         zenith = math.radians(90.0-sun_altitude_deg)
         azimuth = math.radians(sun_azimuth_deg)
-        slope_r, aspect_r = np.radians(slope), np.radians(aspect)
-        shade = 255.0 * np.maximum(0.0, np.cos(zenith)*np.cos(slope_r) + np.sin(zenith)*np.sin(slope_r)*np.cos(azimuth-aspect_r))
+        with np.errstate(invalid="ignore"):
+            slope_r, aspect_r = np.radians(slope), np.radians(aspect)
+            shade = 255.0 * np.maximum(0.0, np.cos(zenith)*np.cos(slope_r) + np.sin(zenith)*np.sin(slope_r)*np.cos(azimuth-aspect_r))
         derivative_valid &= inner_valid
         return {
             "elevation": elevation.tolist(),
@@ -158,15 +160,33 @@ def elevation_profile(dataset: RasterDataset, start_col: int, start_row: int, en
         coords = list(dict.fromkeys((int(c), int(r)) for c, r in zip(cols, rows)))
         if len(coords) > 2048:
             raise ValueError("Profile request exceeds the sample limit")
+        min_c, max_c = min(c for c, _ in coords), max(c for c, _ in coords)
+        min_r, max_r = min(r for _, r in coords), max(r for _, r in coords)
+        box_w = max_c - min_c + 1
+        sampled_values: dict[tuple[int, int], float | None] = {}
+        strip_h = max(1, min(256, MAX_WINDOW_CELLS // max(1, box_w)))
+        for strip_r0 in range(min_r, max_r + 1, strip_h):
+            strip_r1 = min(max_r + 1, strip_r0 + strip_h)
+            in_strip = [(c, r) for c, r in coords if strip_r0 <= r < strip_r1]
+            if not in_strip:
+                continue
+            sc0 = min(c for c, _ in in_strip)
+            sc1 = max(c for c, _ in in_strip) + 1
+            sr0 = min(r for _, r in in_strip)
+            sr1 = max(r for _, r in in_strip) + 1
+            block = src.read(1, window=Window(sc0, sr0, sc1 - sc0, sr1 - sr0))
+            block_valid = _valid(block, src.nodata)
+            for c, r in in_strip:
+                is_ok = bool(block_valid[r - sr0, c - sc0])
+                sampled_values[(c, r)] = float(block[r - sr0, c - sc0]) if is_ok else None
+
         values = []
         distance = []
         start_x, start_y = src.transform @ (start_col + .5, start_row + .5)
         for col, row in coords:
-            arr = src.read(1, window=Window(col,row,1,1))[0,0]
-            valid = bool(_valid(np.asarray([arr]), src.nodata)[0])
-            x,y = src.transform @ (col + .5, row + .5)
-            distance.append(float(math.hypot(x-start_x, y-start_y)))
-            values.append(float(arr) if valid else None)
+            x, y = src.transform @ (col + .5, row + .5)
+            distance.append(float(math.hypot(x - start_x, y - start_y)))
+            values.append(sampled_values[(col, row)])
         return {"samples": [{"column": c,"row": r,"distance_crs_units": d,"elevation": v} for (c,r),d,v in zip(coords,distance,values)],
                 "metadata": raster_metadata(src)}
 
