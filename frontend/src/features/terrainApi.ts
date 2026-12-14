@@ -26,6 +26,16 @@ export type TerrainRasterInfo = {
   bounds: number[]
 }
 
+export type SlopeDistribution = {
+  valid_cells: number
+  gentle_lt_5_deg: number
+  moderate_5_to_15_deg: number
+  steep_15_to_25_deg: number
+  very_steep_gte_25_deg: number
+  mean_slope_deg: number | null
+  max_slope_deg: number | null
+}
+
 export type TerrainStatistics = {
   product: TerrainProductInfo
   raster: TerrainRasterInfo
@@ -40,18 +50,13 @@ export type TerrainStatistics = {
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
-export type SlopeDistribution = {
-  valid_cells: number
-  gentle_lt_5_deg: number
-  moderate_5_to_15_deg: number
-  steep_15_to_25_deg: number
-  very_steep_gte_25_deg: number
-  mean_slope_deg: number | null
-  max_slope_deg: number | null
-}
-
 export type TerrainWindowAnalysis = {
-  product: TerrainProductInfo
+  product?: TerrainProductInfo
+  item_id?: string
+  collection?: string
+  title?: string | null
+  stac_item_url?: string
+  asset_url?: string
   raster: TerrainRasterInfo
   col_off: number
   row_off: number
@@ -59,6 +64,10 @@ export type TerrainWindowAnalysis = {
   height: number
   sun_azimuth_deg: number
   sun_altitude_deg: number
+  spacing_m_used?: number
+  elevation_units?: string | null
+  elevation_units_confirmed?: boolean
+  stac_statistics?: { minimum?: number; maximum?: number; mean?: number; stddev?: number; valid_percent?: number } | null
   elevation: (number | null)[][]
   slope_degrees: (number | null)[][]
   aspect_degrees_clockwise_from_north: (number | null)[][]
@@ -66,19 +75,21 @@ export type TerrainWindowAnalysis = {
   slope_distribution?: SlopeDistribution
   valid_pixels: number
   nodata_pixels: number
+  processing_ms?: number | null
   algorithm: string
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
-export type RegisteredProductSummary = {
-  product: TerrainProductInfo
-  raster_status: string
-  raster_status_detail: string
-}
-
 export type ElevationProfile = {
-  product: TerrainProductInfo
+  product?: TerrainProductInfo
+  item_id?: string
+  collection?: string
+  stac_item_url?: string
+  asset_url?: string
+  elevation_units?: string | null
+  elevation_units_confirmed?: boolean
   samples: { column: number; row: number; distance_crs_units: number; elevation: number | null }[]
+  processing_ms?: number | null
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
@@ -98,27 +109,43 @@ export type ProductProvenance = {
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
+export type RegisteredProductSummary = {
+  product: TerrainProductInfo
+  raster_status: string
+  raster_status_detail: string
+}
+
 export const REGISTERED_PRODUCT_ID = 'DTEPD_076532_0920_076203_0920_A01'
 
-const TERRAIN_STATUS_MESSAGES: Record<number, string> = {
-  503: 'The approved raster is not configured or is unavailable on the backend.',
+const LOCAL_TERRAIN_MESSAGES: Record<number, string> = {
+  503: 'The API is online, but no local raster dataset (MARSIGHT_DTM_PATH) is configured for full-raster statistics.',
   404: 'This product is not registered by the backend.',
-  422: 'The processing request was rejected. Check the pixel coordinates and window size.',
+  422: 'The processing request was rejected. Check the pixel coordinates and window bounds.',
+}
+
+const REMOTE_COG_MESSAGES: Record<number, string> = {
+  404: 'This dataset or its elevation asset was not found in USGS STAC.',
+  422: 'The requested window or profile extends outside the GeoTIFF bounds or exceeds safe limits.',
+  502: 'The selected dataset was discovered, but its remote GeoTIFF asset could not be accessed.',
+  503: 'The USGS STAC metadata service is temporarily unavailable.',
+  504: 'The remote GeoTIFF range request timed out. Try a smaller window or retry.',
 }
 
 export function listRegisteredProducts(signal?: AbortSignal): Promise<RegisteredProductSummary[]> {
   return apiFetchJson<RegisteredProductSummary[]>('/api/v1/dtm', {
     signal,
-    statusMessages: TERRAIN_STATUS_MESSAGES,
-    networkErrorMessage: 'The MARSIGHT registry endpoint could not be reached.',
+    statusMessages: LOCAL_TERRAIN_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.',
   })
 }
 
 export function getTerrainStatistics(signal?: AbortSignal, itemId = REGISTERED_PRODUCT_ID): Promise<TerrainStatistics> {
   return apiFetchJson<TerrainStatistics>(`/api/v1/dtm/${encodeURIComponent(itemId)}/statistics`, {
     signal,
-    statusMessages: TERRAIN_STATUS_MESSAGES,
-    networkErrorMessage: 'The MARSIGHT processing service could not be reached.',
+    statusMessages: LOCAL_TERRAIN_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.',
   })
 }
 
@@ -144,9 +171,44 @@ export function getTerrainWindow(
   })
   return apiFetchJson<TerrainWindowAnalysis>(`/api/v1/dtm/${encodeURIComponent(itemId)}/window?${query.toString()}`, {
     signal,
-    statusMessages: TERRAIN_STATUS_MESSAGES,
-    networkErrorMessage: 'The MARSIGHT processing service could not be reached.',
+    statusMessages: LOCAL_TERRAIN_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.',
   })
+}
+
+export function getRemoteCogWindow(
+  params: {
+    itemId: string
+    collection: string
+    colOff: number
+    rowOff: number
+    width: number
+    height: number
+    sunAzimuthDeg?: number
+    sunAltitudeDeg?: number
+  },
+  signal?: AbortSignal,
+): Promise<TerrainWindowAnalysis> {
+  const query = new URLSearchParams({
+    collection: params.collection,
+    col_off: String(params.colOff),
+    row_off: String(params.rowOff),
+    width: String(params.width),
+    height: String(params.height),
+    sun_azimuth_deg: String(params.sunAzimuthDeg ?? 315),
+    sun_altitude_deg: String(params.sunAltitudeDeg ?? 45),
+  })
+  return apiFetchJson<TerrainWindowAnalysis>(
+    `/api/v1/dtm/${encodeURIComponent(params.itemId)}/cog-window?${query.toString()}`,
+    {
+      signal,
+      timeoutMs: 45_000,
+      statusMessages: REMOTE_COG_MESSAGES,
+      networkErrorMessage:
+        'The MARSIGHT API is currently unavailable. Remote GeoTIFF range analysis cannot be reached.',
+    },
+  )
 }
 
 export function getElevationProfile(
@@ -166,15 +228,49 @@ export function getElevationProfile(
   })
   return apiFetchJson<ElevationProfile>(`/api/v1/dtm/${encodeURIComponent(itemId)}/profile?${query.toString()}`, {
     signal,
-    statusMessages: TERRAIN_STATUS_MESSAGES,
-    networkErrorMessage: 'The MARSIGHT processing service could not be reached.',
+    statusMessages: LOCAL_TERRAIN_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.',
   })
+}
+
+export function getRemoteCogProfile(
+  params: {
+    itemId: string
+    collection: string
+    startCol: number
+    startRow: number
+    endCol: number
+    endRow: number
+    samples?: number
+  },
+  signal?: AbortSignal,
+): Promise<ElevationProfile> {
+  const query = new URLSearchParams({
+    collection: params.collection,
+    start_col: String(params.startCol),
+    start_row: String(params.startRow),
+    end_col: String(params.endCol),
+    end_row: String(params.endRow),
+    samples: String(params.samples ?? 128),
+  })
+  return apiFetchJson<ElevationProfile>(
+    `/api/v1/dtm/${encodeURIComponent(params.itemId)}/cog-profile?${query.toString()}`,
+    {
+      signal,
+      timeoutMs: 45_000,
+      statusMessages: REMOTE_COG_MESSAGES,
+      networkErrorMessage:
+        'The MARSIGHT API is currently unavailable. Remote GeoTIFF profile sampling cannot be reached.',
+    },
+  )
 }
 
 export function getProductProvenance(signal?: AbortSignal, itemId = REGISTERED_PRODUCT_ID): Promise<ProductProvenance> {
   return apiFetchJson<ProductProvenance>(`/api/v1/dtm/${encodeURIComponent(itemId)}/provenance`, {
     signal,
-    statusMessages: TERRAIN_STATUS_MESSAGES,
-    networkErrorMessage: 'The MARSIGHT provenance endpoint could not be reached.',
+    statusMessages: LOCAL_TERRAIN_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Provenance metadata cannot be reached.',
   })
 }

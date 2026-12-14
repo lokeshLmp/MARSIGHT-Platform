@@ -50,13 +50,13 @@ export async function requestTerrainExplanation(
     body,
     signal,
     timeoutMs: 35_000,
-    networkErrorMessage: 'The research assistant service could not be reached.',
+    networkErrorMessage: 'The MARSIGHT API is currently unavailable. AI terrain interpretation cannot be reached.',
     statusMessages: {
       402: 'The Claude workspace reached a billing or usage limit. Check its spending controls.',
       404: 'This dataset is not registered by the backend.',
       422: 'The terrain request was invalid. Check the selected window and profile coordinates.',
       429: 'The research assistant is rate-limited. Wait a minute before trying again.',
-      503: 'The assistant or its approved raster is unavailable. Check backend configuration and raster status.',
+      503: 'AI interpretation is disabled by the current project configuration or the local raster is unconfigured.',
       504: 'Claude did not respond before the request timed out. Try again later.',
     },
   })

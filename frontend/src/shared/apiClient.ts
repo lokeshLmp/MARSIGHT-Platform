@@ -1,13 +1,31 @@
 /** Shared API origin, typed fetch wrapper, timeout handling, and health contract. */
-const env = import.meta as ImportMeta & { env?: { VITE_MARSIGHT_API_URL?: string } }
 
-const configuredApiBase = env.env?.VITE_MARSIGHT_API_URL || 'http://localhost:8000'
-
-export function getApiBase(): string {
-  return configuredApiBase.replace(/\/+$/, '')
+function readViteApiUrl(): string | undefined {
+  try {
+    // Direct property access allows Vite to statically inline VITE_MARSIGHT_API_URL in production builds.
+    return import.meta.env?.VITE_MARSIGHT_API_URL
+  } catch {
+    return undefined
+  }
 }
 
-export function apiUrl(path: string, base = configuredApiBase): string {
+export function resolveApiBase(
+  envApiUrl = readViteApiUrl(),
+  hostname = typeof window !== 'undefined' ? window.location.hostname : '',
+): string {
+  const trimmed = envApiUrl?.trim()
+  if (trimmed) return trimmed.replace(/\/+$/, '')
+  if (hostname === 'marsight-platform-web.onrender.com') {
+    return 'https://marsight-platform-api.onrender.com'
+  }
+  return 'http://localhost:8000'
+}
+
+export function getApiBase(): string {
+  return resolveApiBase()
+}
+
+export function apiUrl(path: string, base = getApiBase()): string {
   return `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
 }
 
@@ -65,14 +83,28 @@ export type ApiRequestOptions = {
   networkErrorMessage?: string
 }
 
+type TransportObserver = (outcome: { ok: boolean; isNetworkFailure?: boolean }) => void
+const transportObservers = new Set<TransportObserver>()
+
+export function subscribeApiTransport(observer: TransportObserver): () => void {
+  transportObservers.add(observer)
+  return () => {
+    transportObservers.delete(observer)
+  }
+}
+
+function notifyTransport(outcome: { ok: boolean; isNetworkFailure?: boolean }): void {
+  for (const observer of transportObservers) observer(outcome)
+}
+
 export async function apiFetchJson<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const {
     method = 'GET',
     body,
-    timeoutMs = 25_000,
+    timeoutMs = 28_000,
     signal,
     statusMessages = {},
-    networkErrorMessage = 'The MARSIGHT API service could not be reached.',
+    networkErrorMessage = 'The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.',
   } = options
 
   const controller = new AbortController()
@@ -103,9 +135,10 @@ export async function apiFetchJson<T>(path: string, options: ApiRequestOptions =
     })
   } catch (error) {
     if (signal?.aborted) throw error
+    notifyTransport({ ok: false, isNetworkFailure: true })
     if (timedOut) {
       throw new ApiError(
-        'The MARSIGHT API request timed out. If the server is waking from idle, wait a moment and retry.',
+        'The MARSIGHT API request timed out while waiting for the server. Wait a moment and retry.',
         { isTimeout: true, isNetworkError: true },
       )
     }
@@ -114,6 +147,8 @@ export async function apiFetchJson<T>(path: string, options: ApiRequestOptions =
     globalThis.clearTimeout(timeoutId)
     signal?.removeEventListener('abort', onExternalAbort)
   }
+
+  notifyTransport({ ok: true })
 
   if (!response.ok) {
     let detail: string | null = null
@@ -130,10 +165,11 @@ export async function apiFetchJson<T>(path: string, options: ApiRequestOptions =
   return response.json() as Promise<T>
 }
 
-export function getBackendHealth(signal?: AbortSignal): Promise<BackendHealth> {
+export function getBackendHealth(signal?: AbortSignal, timeoutMs = 15_000): Promise<BackendHealth> {
   return apiFetchJson<BackendHealth>('/health', {
     signal,
-    timeoutMs: 28_000,
-    networkErrorMessage: 'The MARSIGHT backend API could not be reached.',
+    timeoutMs,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.',
   })
 }

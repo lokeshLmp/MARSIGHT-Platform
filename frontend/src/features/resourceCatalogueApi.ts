@@ -64,7 +64,7 @@ export type DatasetsResponse = {
 const CATALOGUE_STATUS_MESSAGES: Record<number, string> = {
   404: 'The requested dataset or DTM asset was not found.',
   422: 'The query was not accepted. Check the bounding box and selected collection.',
-  502: 'The source metadata could not be read safely.',
+  502: 'The selected dataset was discovered, but its raster asset is not accessible.',
   503: 'The USGS STAC source is temporarily unavailable.',
   504: 'The DTM header read timed out. Try again later.',
 }
@@ -82,7 +82,8 @@ export function discoverDatasets(
     signal,
     timeoutMs: 30_000,
     statusMessages: CATALOGUE_STATUS_MESSAGES,
-    networkErrorMessage: 'The metadata service could not be reached. Start the MARSIGHT research API and try again.',
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Dataset discovery and metadata services cannot be reached.',
   })
 }
 
@@ -100,7 +101,8 @@ export function getDtmMetadata(item: DatasetItem, signal?: AbortSignal): Promise
       signal,
       timeoutMs: 45_000,
       statusMessages: CATALOGUE_STATUS_MESSAGES,
-      networkErrorMessage: 'The metadata service could not be reached. Start the MARSIGHT research API and try again.',
+      networkErrorMessage:
+        'The MARSIGHT API is currently unavailable. Raster header inspection cannot be reached.',
     },
   )
 }
