@@ -25,8 +25,15 @@ from .stac_client import StacClient, StacUnavailable
 
 router = APIRouter()
 
-CollectionChoice = Literal["all", "hirise_dtm", "ctx_dtm"]
-_COLLECTION_BY_CHOICE = {"hirise_dtm": (HIRISE_DTM_COLLECTION,), "ctx_dtm": (CTX_DTM_COLLECTION,), "all": SUPPORTED_COLLECTIONS}
+CollectionChoice = Literal["all", "hirise_dtm", "ctx_dtm", "mro_hirise_socet_dtms", "mro_ctx_controlled_usgs_dtms"]
+DtmCollectionChoice = Literal["hirise_dtm", "ctx_dtm", "mro_hirise_socet_dtms", "mro_ctx_controlled_usgs_dtms"]
+_COLLECTION_BY_CHOICE = {
+    "hirise_dtm": (HIRISE_DTM_COLLECTION,),
+    "mro_hirise_socet_dtms": (HIRISE_DTM_COLLECTION,),
+    "ctx_dtm": (CTX_DTM_COLLECTION,),
+    "mro_ctx_controlled_usgs_dtms": (CTX_DTM_COLLECTION,),
+    "all": SUPPORTED_COLLECTIONS,
+}
 _ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,159}$")
 
 _stac_singleton: dict[str, StacClient] = {}
@@ -155,7 +162,7 @@ def list_datasets(
 )
 def dtm_metadata(
     item_id: Annotated[str, Path(description="STAC item ID, e.g. DTEPD_076532_0920_076203_0920_A01")],
-    collection: Annotated[Literal["hirise_dtm", "ctx_dtm"], Query(description="Collection containing the item.")] = "hirise_dtm",
+    collection: Annotated[DtmCollectionChoice, Query(description="Collection containing the item.")] = "hirise_dtm",
     stac: StacClient = Depends(get_stac_client),
     read_raster: RasterReader = Depends(get_raster_reader),
 ) -> DtmMetadataResponse:

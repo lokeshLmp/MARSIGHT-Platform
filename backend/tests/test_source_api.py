@@ -303,6 +303,12 @@ class DtmMetadata(Harness):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["collection"], CTX_DTM_COLLECTION)
 
+    def test_full_stac_collection_id_accepted_for_metadata(self):
+        from backend.science_api.routers import dtm_metadata
+        stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_A"): make_feature("DTM_A")})
+        res = dtm_metadata("DTM_A", HIRISE_DTM_COLLECTION, stac, lambda _u: dict(FACTS))
+        self.assertEqual(res.collection, HIRISE_DTM_COLLECTION)
+
     def test_not_found_is_404(self):
         self.assertEqual(self.client(FakeStac()).get("/dtm/NOPE/metadata").status_code, 404)
 

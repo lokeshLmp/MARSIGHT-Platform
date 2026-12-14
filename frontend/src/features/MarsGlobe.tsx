@@ -5,6 +5,7 @@ import {
   Cartographic,
   Color,
   DirectionalLight,
+  DistanceDisplayCondition,
   Ellipsoid,
   Entity,
   GeographicTilingScheme,
@@ -455,12 +456,13 @@ export function MarsGlobe({
           },
           label: wp.label
             ? {
-                text: `${index + 1}. ${wp.label}`,
+                text: `WP${index + 1}`,
                 font: '11px Inter, sans-serif',
                 fillColor: Color.fromCssColorString('#f2f0ec'),
                 showBackground: true,
-                backgroundColor: Color.fromCssColorString('#111317').withAlpha(0.78),
+                backgroundColor: Color.fromCssColorString('#111317').withAlpha(0.8),
                 pixelOffset: new Cartesian2(0, -16),
+                distanceDisplayCondition: new DistanceDisplayCondition(0, 3_200_000),
               }
             : undefined,
         })

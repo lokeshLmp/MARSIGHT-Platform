@@ -86,9 +86,16 @@ export function discoverDatasets(
   })
 }
 
+function normalizeCollectionParam(collection: string): string {
+  if (collection === 'mro_hirise_socet_dtms') return 'hirise_dtm'
+  if (collection === 'mro_ctx_controlled_usgs_dtms') return 'ctx_dtm'
+  return collection
+}
+
 export function getDtmMetadata(item: DatasetItem, signal?: AbortSignal): Promise<DtmMetadata> {
+  const collectionParam = normalizeCollectionParam(item.collection)
   return apiFetchJson<DtmMetadata>(
-    `/dtm/${encodeURIComponent(item.item_id)}/metadata?collection=${encodeURIComponent(item.collection)}`,
+    `/dtm/${encodeURIComponent(item.item_id)}/metadata?collection=${encodeURIComponent(collectionParam)}`,
     {
       signal,
       timeoutMs: 45_000,
