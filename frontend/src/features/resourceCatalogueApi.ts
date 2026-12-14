@@ -1,4 +1,4 @@
-import { apiUrl } from '../shared/apiClient'
+import { apiFetchJson } from '../shared/apiClient'
 
 type Provenance = {
   source_organisation: string
@@ -13,6 +13,8 @@ export type DatasetItem = {
   item_id: string
   collection: string
   title: string | null
+  footprint: GeoJSONPolygon | null
+  bbox: number[] | null
   acquisition_date: string | null
   acquisition_date_note: string
   mission: string | null
@@ -23,6 +25,11 @@ export type DatasetItem = {
   license: string | null
   limitations: string[]
   provenance: Provenance
+}
+
+export type GeoJSONPolygon = {
+  type: string
+  coordinates: unknown
 }
 
 export type DtmMetadata = {
@@ -54,32 +61,37 @@ export type DatasetsResponse = {
   provenance: Provenance
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(apiUrl(path), { headers: { Accept: 'application/json' } })
-  } catch {
-    throw new Error('The metadata service could not be reached. Start the MARSIGHT research API and try again.')
-  }
-  if (!response.ok) {
-    const messages: Record<number, string> = {
-      404: 'The requested dataset or DTM asset was not found.',
-      422: 'The query was not accepted. Check the bounding box and selected collection.',
-      502: 'The source metadata could not be read safely.',
-      503: 'The USGS STAC source is temporarily unavailable.',
-      504: 'The DTM header read timed out. Try again later.',
-    }
-    throw new Error(messages[response.status] || `The metadata service returned an error (${response.status}).`)
-  }
-  return response.json() as Promise<T>
+const CATALOGUE_STATUS_MESSAGES: Record<number, string> = {
+  404: 'The requested dataset or DTM asset was not found.',
+  422: 'The query was not accepted. Check the bounding box and selected collection.',
+  502: 'The source metadata could not be read safely.',
+  503: 'The USGS STAC source is temporarily unavailable.',
+  504: 'The DTM header read timed out. Try again later.',
 }
 
-export function discoverDatasets(bbox: string, collection: string): Promise<DatasetsResponse> {
-  const params = new URLSearchParams({ bbox, collection, limit: '10' })
-  return getJson(`/datasets?${params.toString()}`)
+export function discoverDatasets(
+  bbox: string,
+  collection: string,
+  limit = 10,
+  signal?: AbortSignal,
+): Promise<DatasetsResponse> {
+  const params = new URLSearchParams({ bbox, collection, limit: String(limit) })
+  return apiFetchJson<DatasetsResponse>(`/datasets?${params.toString()}`, {
+    signal,
+    timeoutMs: 30_000,
+    statusMessages: CATALOGUE_STATUS_MESSAGES,
+    networkErrorMessage: 'The metadata service could not be reached. Start the MARSIGHT research API and try again.',
+  })
 }
 
-export function getDtmMetadata(item: DatasetItem): Promise<DtmMetadata> {
-  return getJson(`/dtm/${encodeURIComponent(item.item_id)}/metadata?collection=${encodeURIComponent(item.collection)}`)
+export function getDtmMetadata(item: DatasetItem, signal?: AbortSignal): Promise<DtmMetadata> {
+  return apiFetchJson<DtmMetadata>(
+    `/dtm/${encodeURIComponent(item.item_id)}/metadata?collection=${encodeURIComponent(item.collection)}`,
+    {
+      signal,
+      timeoutMs: 45_000,
+      statusMessages: CATALOGUE_STATUS_MESSAGES,
+      networkErrorMessage: 'The metadata service could not be reached. Start the MARSIGHT research API and try again.',
+    },
+  )
 }
-

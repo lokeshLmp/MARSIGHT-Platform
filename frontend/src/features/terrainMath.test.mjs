@@ -3,6 +3,12 @@ import test from 'node:test'
 import { calculateTerrainStatistics, deriveTerrainProducts, sampleElevationProfile } from './terrainMath.ts'
 import { hiriseDtmReference } from './hiriseDtmReference.ts'
 import { apiUrl } from '../shared/apiClient.ts'
+import {
+  MARS_EQUATORIAL_RADIUS_M,
+  MARS_POLAR_RADIUS_M,
+  marsGeodesicDistance,
+  summarizeMarsRoute,
+} from '../shared/planetaryMath.ts'
 
 test('shared API URL builder handles root paths and configured base slashes', () => {
   assert.equal(apiUrl('/datasets', 'https://api.example/'), 'https://api.example/datasets')
@@ -124,4 +130,31 @@ test('canonical HiRISE record preserves product, PDS and header metadata provena
 test('invalid grids and profile sample counts fail explicitly', () => {
   assert.throws(() => deriveTerrainProducts({ width: 2, height: 2, values: [1], noData: null, pixelSizeX: 1, pixelSizeY: 1 }), /value count/)
   assert.throws(() => sampleElevationProfile({ width: 1, height: 1, values: [1], noData: null, pixelSizeX: 1, pixelSizeY: 1 }, { column: 0, row: 0 }, { column: 0, row: 0 }, 1), /sample count/)
+})
+
+test('Mars ellipsoid geodesic distance matches equatorial and polar geometry', () => {
+  const oneDegreeEquatorial = marsGeodesicDistance({ latDeg: 0, lonDeg: 0 }, { latDeg: 0, lonDeg: 1 })
+  const expectedEquatorial = (Math.PI * MARS_EQUATORIAL_RADIUS_M) / 180
+  assert.ok(Math.abs(oneDegreeEquatorial.distanceMeters - expectedEquatorial) < 1e-2)
+  assert.ok(Math.abs(oneDegreeEquatorial.initialBearingDeg - 90) < 1e-4)
+
+  const zero = marsGeodesicDistance({ latDeg: 18.4, lonDeg: 77.5 }, { latDeg: 18.4, lonDeg: 77.5 })
+  assert.equal(zero.distanceMeters, 0)
+
+  const meridian = marsGeodesicDistance({ latDeg: 0, lonDeg: 0 }, { latDeg: 90, lonDeg: 0 })
+  assert.ok(meridian.distanceMeters > 5_300_000 && meridian.distanceMeters < 5_350_000)
+  assert.ok(MARS_EQUATORIAL_RADIUS_M === 3_396_190 && MARS_POLAR_RADIUS_M === 3_376_200)
+})
+
+test('multi-waypoint Mars route summary computes legs, tortuosity, and STAC bbox', () => {
+  const route = summarizeMarsRoute([
+    { latDeg: 18.0, lonDeg: 77.0 },
+    { latDeg: 18.5, lonDeg: 77.5 },
+    { latDeg: 18.5, lonDeg: 78.0 },
+  ])
+  assert.equal(route.legs.length, 2)
+  assert.ok(route.totalDistanceMeters > route.directDistanceMeters)
+  assert.ok((route.tortuosityRatio ?? 0) > 1)
+  assert.deepEqual(route.bbox, [76.5, 17.5, 78.5, 19.0])
+  assert.equal(route.crossesAntimeridian, false)
 })

@@ -1,53 +1,155 @@
-import { apiUrl } from '../shared/apiClient'
+import { apiFetchJson } from '../shared/apiClient'
+
+export type TerrainProductInfo = {
+  item_id: string
+  collection: string
+  instrument: string
+  mission: string
+  producer: string
+  target: string
+  region: string
+  resolution_m_per_pixel: number
+  elevation_units: string
+  vertical_datum: string
+}
+
+export type TerrainRasterInfo = {
+  width: number
+  height: number
+  band_count: number
+  dtype: string
+  crs_wkt: string | null
+  crs_linear_unit: string | null
+  transform: number[]
+  resolution: number[]
+  nodata: number | null
+  bounds: number[]
+}
 
 export type TerrainStatistics = {
-  product: {
-    item_id: string
-    instrument: string
-    resolution_m_per_pixel: number
-    elevation_units: string
-    vertical_datum: string
-  }
+  product: TerrainProductInfo
+  raster: TerrainRasterInfo
   valid_pixels: number
   nodata_pixels: number
+  total_pixels: number
   minimum: number
   maximum: number
   mean: number
   population_standard_deviation: number
-  provenance: { processed_at: string; method: string; limitations: string[] }
+  algorithm: string
+  provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
+}
+
+export type TerrainWindowAnalysis = {
+  product: TerrainProductInfo
+  raster: TerrainRasterInfo
+  col_off: number
+  row_off: number
+  width: number
+  height: number
+  sun_azimuth_deg: number
+  sun_altitude_deg: number
+  elevation: (number | null)[][]
+  slope_degrees: (number | null)[][]
+  aspect_degrees_clockwise_from_north: (number | null)[][]
+  hillshade_0_255: (number | null)[][]
+  valid_pixels: number
+  nodata_pixels: number
+  algorithm: string
+  provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
 export type ElevationProfile = {
+  product: TerrainProductInfo
   samples: { column: number; row: number; distance_crs_units: number; elevation: number | null }[]
-  provenance: { processed_at: string; method: string; limitations: string[] }
+  provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
-const PRODUCT_ID = 'DTEPD_076532_0920_076203_0920_A01'
-
-async function get<T>(path: string): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(apiUrl(path), { headers: { Accept: 'application/json' } })
-  } catch {
-    throw new Error('The MARSIGHT processing service could not be reached.')
+export type ProductProvenance = {
+  product: TerrainProductInfo
+  raster_status: string
+  raster_status_detail: string
+  expected_dimensions: {
+    width: number
+    height: number
+    band_count: number
+    dtype: string
+    pds_map_scale_m_per_pixel: number
+    nodata_sentinel: number
   }
-  if (!response.ok) {
-    if (response.status === 503) throw new Error('The approved raster is not configured or is unavailable on the backend.')
-    if (response.status === 404) throw new Error('This product is not registered by the backend.')
-    if (response.status === 422) throw new Error('The processing request was rejected. Check the pixel coordinates.')
-    throw new Error(`The processing service returned an error (${response.status}).`)
-  }
-  return response.json() as Promise<T>
+  raster: TerrainRasterInfo | null
+  provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
-export function getTerrainStatistics(): Promise<TerrainStatistics> {
-  return get(`/api/v1/dtm/${PRODUCT_ID}/statistics`)
+export const REGISTERED_PRODUCT_ID = 'DTEPD_076532_0920_076203_0920_A01'
+
+const TERRAIN_STATUS_MESSAGES: Record<number, string> = {
+  503: 'The approved raster is not configured or is unavailable on the backend.',
+  404: 'This product is not registered by the backend.',
+  422: 'The processing request was rejected. Check the pixel coordinates and window size.',
 }
 
-export function getElevationProfile(startCol: number, startRow: number, endCol: number, endRow: number): Promise<ElevationProfile> {
-  const query = new URLSearchParams({
-    start_col: String(startCol), start_row: String(startRow), end_col: String(endCol), end_row: String(endRow), samples: '128',
+export function getTerrainStatistics(signal?: AbortSignal, itemId = REGISTERED_PRODUCT_ID): Promise<TerrainStatistics> {
+  return apiFetchJson<TerrainStatistics>(`/api/v1/dtm/${encodeURIComponent(itemId)}/statistics`, {
+    signal,
+    statusMessages: TERRAIN_STATUS_MESSAGES,
+    networkErrorMessage: 'The MARSIGHT processing service could not be reached.',
   })
-  return get(`/api/v1/dtm/${PRODUCT_ID}/profile?${query.toString()}`)
 }
 
+export function getTerrainWindow(
+  params: {
+    colOff: number
+    rowOff: number
+    width: number
+    height: number
+    sunAzimuthDeg?: number
+    sunAltitudeDeg?: number
+  },
+  signal?: AbortSignal,
+  itemId = REGISTERED_PRODUCT_ID,
+): Promise<TerrainWindowAnalysis> {
+  const query = new URLSearchParams({
+    col_off: String(params.colOff),
+    row_off: String(params.rowOff),
+    width: String(params.width),
+    height: String(params.height),
+    sun_azimuth_deg: String(params.sunAzimuthDeg ?? 315),
+    sun_altitude_deg: String(params.sunAltitudeDeg ?? 45),
+  })
+  return apiFetchJson<TerrainWindowAnalysis>(`/api/v1/dtm/${encodeURIComponent(itemId)}/window?${query.toString()}`, {
+    signal,
+    statusMessages: TERRAIN_STATUS_MESSAGES,
+    networkErrorMessage: 'The MARSIGHT processing service could not be reached.',
+  })
+}
+
+export function getElevationProfile(
+  startCol: number,
+  startRow: number,
+  endCol: number,
+  endRow: number,
+  signal?: AbortSignal,
+  itemId = REGISTERED_PRODUCT_ID,
+): Promise<ElevationProfile> {
+  const query = new URLSearchParams({
+    start_col: String(startCol),
+    start_row: String(startRow),
+    end_col: String(endCol),
+    end_row: String(endRow),
+    samples: '128',
+  })
+  return apiFetchJson<ElevationProfile>(`/api/v1/dtm/${encodeURIComponent(itemId)}/profile?${query.toString()}`, {
+    signal,
+    statusMessages: TERRAIN_STATUS_MESSAGES,
+    networkErrorMessage: 'The MARSIGHT processing service could not be reached.',
+  })
+}
+
+export function getProductProvenance(signal?: AbortSignal, itemId = REGISTERED_PRODUCT_ID): Promise<ProductProvenance> {
+  return apiFetchJson<ProductProvenance>(`/api/v1/dtm/${encodeURIComponent(itemId)}/provenance`, {
+    signal,
+    statusMessages: TERRAIN_STATUS_MESSAGES,
+    networkErrorMessage: 'The MARSIGHT provenance endpoint could not be reached.',
+  })
+}
