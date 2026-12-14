@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import type { BackendHealth } from '../shared/apiClient'
+import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
 import {
   MARS_EQUATORIAL_RADIUS_M,
   MARS_POLAR_RADIUS_M,
@@ -7,6 +7,7 @@ import {
   type MarsCoordinate,
 } from '../shared/planetaryMath'
 import { discoverDatasets, type DatasetsResponse } from './resourceCatalogueApi'
+import type { TerrainWindowAnalysis } from './terrainApi'
 import './mission-planner.css'
 
 export type RouteWaypoint = MarsCoordinate & {
@@ -62,22 +63,36 @@ const ENVIRONMENT_FACTORS = [
     factor: 'Surface gravity',
     value: '3.72076 m/s² (~0.379 g)',
     classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet (IAU/JPL nominal mean)',
+    source: 'NASA Mars Fact Sheet (static planetary constant)',
     implication: 'Governs rover traction margins, slope stability limits, and EVA metabolic load baselines.',
   },
   {
     factor: 'Mean surface pressure',
     value: '~610 Pa (6.1 mbar; < 1% Earth sea level)',
     classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet',
+    source: 'NASA Mars Fact Sheet (nominal annual mean; seasonally variable)',
     implication: 'Requires full pressurized EVA suits and habitats; prevents liquid water stability at surface.',
+  },
+  {
+    factor: 'Diurnal & seasonal temperature range',
+    value: '≈ 130 K to 308 K (-143 °C to +35 °C extreme range)',
+    classification: 'DOCUMENTED REFERENCE',
+    source: 'NASA Mars Fact Sheet / Viking–MSL climatology range (time/latitude dependent)',
+    implication: 'Severe thermal cycling stresses batteries, actuators, seals, and EVA suit thermal control.',
   },
   {
     factor: 'Mean solar irradiance',
     value: '~586 W/m² at 1.524 AU (vs 1,361 W/m² at Earth)',
     classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet',
+    source: 'NASA Mars Fact Sheet (top-of-atmosphere orbital mean)',
     implication: 'Reduces photovoltaic baseline before atmospheric dust optical depth attenuation.',
+  },
+  {
+    factor: 'Galactic cosmic & solar radiation',
+    value: '~0.67 mSv/day cruise/surface baseline (quiet solar period)',
+    classification: 'DOCUMENTED REFERENCE',
+    source: 'MSL Curiosity RAD measurements (Science 2013/2014; solar-cycle dependent)',
+    implication: 'Thin CO₂ atmosphere & lack of global dipole field necessitate shielding and solar particle alerts.',
   },
   {
     factor: 'Earth–Mars one-way light time',
@@ -90,7 +105,7 @@ const ENVIRONMENT_FACTORS = [
     factor: 'Planetary shape model',
     value: `${(MARS_EQUATORIAL_RADIUS_M / 1000).toFixed(2)} × ${(MARS_POLAR_RADIUS_M / 1000).toFixed(2)} km`,
     classification: 'DOCUMENTED REFERENCE',
-    source: 'Mars 2000 IAU Ellipsoid',
+    source: 'Mars 2000 IAU Ellipsoid (static)',
     implication: 'Used directly in Vincenty geodesic traverse distance calculations above.',
   },
   {
@@ -112,13 +127,15 @@ export function MissionPlanner({
   waypoints,
   onChangeWaypoints,
   onViewRouteOnGlobe,
-  backendHealth,
+  connectivity,
+  latestTerrainWindow,
 }: {
   onBack: () => void
   waypoints: RouteWaypoint[]
   onChangeWaypoints: (waypoints: RouteWaypoint[]) => void
   onViewRouteOnGlobe: (datasets: DatasetsResponse | null) => void
-  backendHealth: BackendHealth | null
+  connectivity: ConnectivitySnapshot & { retry: () => void }
+  latestTerrainWindow?: TerrainWindowAnalysis | null
 }) {
   const [latInput, setLatInput] = useState('18.45')
   const [lonInput, setLonInput] = useState('77.45')
@@ -132,6 +149,7 @@ export function MissionPlanner({
   const [evaSpeedKmh, setEvaSpeedKmh] = useState('1.8')
   const [evaShiftHours, setEvaShiftHours] = useState('6.0')
   const [powerMarginPct, setPowerMarginPct] = useState('25')
+  const [briefingCopied, setBriefingCopied] = useState(false)
 
   const summary = useMemo(() => summarizeMarsRoute(waypoints), [waypoints])
 
@@ -211,6 +229,53 @@ export function MissionPlanner({
         ? 'Regional CTX metadata discovered only'
         : 'No HiRISE/CTX DTMs discovered in STAC'
 
+  const briefingText = useMemo(() => {
+    const lines = [
+      '# MARSIGHT MISSION PLANNING BRIEFING (EXPERIMENTAL)',
+      `Generated: ${new Date().toISOString()}`,
+      `API Status: ${connectivity.phase.toUpperCase()} (${connectivity.targetApiBase})`,
+      '',
+      '## 1. Proposed Traverse (Mars 2000 IAU Ellipsoid · 3,396.19 x 3,376.20 km)',
+      waypoints.length === 0
+        ? '- No waypoints defined yet.'
+        : waypoints
+            .map((w, i) => `- WP ${i + 1} (${w.label}): ${w.latDeg.toFixed(4)}° N, ${w.lonDeg.toFixed(4)}° E`)
+            .join('\n'),
+      summary.legs.length > 0
+        ? `- Total Vincenty Geodesic Distance: ${formatDistance(summary.totalDistanceMeters)}\n- Direct Geodesic: ${formatDistance(summary.directDistanceMeters)}\n- Tortuosity: ${summary.tortuosityRatio?.toFixed(3) ?? '—'}`
+        : '- Add at least 2 waypoints to compute traverse legs.',
+      '',
+      '## 2. Dataset Discovery & Terrain Evidence',
+      coverage
+        ? `- STAC Corridor Check: ${coverage.items.length} catalogued DTMs (${hiriseCount} HiRISE, ${ctxCount} CTX) — ${dataConfidenceLabel}`
+        : '- STAC Corridor Check: Not yet queried for current waypoints.',
+      latestTerrainWindow
+        ? `- Active Terrain Window (${latestTerrainWindow.item_id ?? latestTerrainWindow.product?.item_id ?? 'DTM'}): ${latestTerrainWindow.width}x${latestTerrainWindow.height} px, ${latestTerrainWindow.valid_pixels} valid cells, mean slope ${latestTerrainWindow.slope_distribution?.mean_slope_deg?.toFixed(2) ?? 'N/A'}°, max slope ${latestTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°`
+        : '- Active Terrain Window: Not sampled yet in Terrain Explorer.',
+      '',
+      '## 3. Illustrative EVA Traverse Estimate (Non-Validated Model)',
+      `- Assumptions: ${evaSimulation.speed} km/h nominal speed, ${evaSimulation.reserve}% contingency, ${evaSimulation.shift} h/sol EVA shift.`,
+      evaSimulation.distanceKm > 0
+        ? `- Estimated Traverse Time: ${evaSimulation.effectiveHours.toFixed(2)} h (${evaSimulation.solsRequired} EVA sol(s)).`
+        : '- Add >=2 waypoints to compute illustrative EVA timing.',
+      '',
+      '## 4. Scientific & Safety Limitations',
+      '- Geodesic calculations and STAC footprint metadata do not establish surface slope safety, boulder hazard, or regolith bearing capacity.',
+      '- Not an operational NASA navigation or astronaut life-support clearance tool.',
+    ]
+    return lines.join('\n')
+  }, [connectivity.phase, connectivity.targetApiBase, waypoints, summary, coverage, hiriseCount, ctxCount, dataConfidenceLabel, latestTerrainWindow, evaSimulation])
+
+  async function copyBriefing() {
+    try {
+      await navigator.clipboard.writeText(briefingText)
+      setBriefingCopied(true)
+      window.setTimeout(() => setBriefingCopied(false), 2000)
+    } catch {
+      /* Clipboard optional. */
+    }
+  }
+
   return (
     <div className="planner-page">
       <div className="planner-titlebar">
@@ -230,8 +295,8 @@ export function MissionPlanner({
             Plan planetary traverses<span className="title-period">.</span>
           </h1>
           <p>
-            Computes Vincenty geodesic distances on the Mars 2000 ellipsoid, checks USGS STAC DTM coverage across your
-            route corridor, and frames documented environmental constraints honestly.
+            Computes Vincenty geodesic distances on the Mars 2000 ellipsoid, checks live USGS STAC DTM coverage across
+            your corridor, and compiles an evidence-traceable mission briefing.
           </p>
         </div>
         <div className="planner-top-actions">
@@ -408,7 +473,8 @@ export function MissionPlanner({
             </button>
             {summary.bbox && (
               <small>
-                Query corridor bbox: [{summary.bbox.map((v) => v.toFixed(2)).join(', ')}]
+                Query corridor bbox: [{summary.bbox.map((v) => v.toFixed(2)).join(', ')}] · API status:{' '}
+                {connectivity.phase}
               </small>
             )}
           </div>
@@ -437,22 +503,23 @@ export function MissionPlanner({
         </section>
       </div>
 
-      {/* Human Mission & Surface Constraints */}
+      {/* Astronaut Survival & EVA Traverse Simulation */}
       <section className="survival-section" aria-labelledby="survival-title">
         <div className="control-head">
           <div>
             <span className="eyebrow" id="survival-title">
-              HUMAN MISSION &amp; SURFACE PLANNING CONSTRAINTS
+              ASTRONAUT SURVIVAL SYSTEM &amp; SURFACE CONSTRAINTS
             </span>
             <h2>Environmental baselines &amp; terrain dependency status</h2>
           </div>
           <span className="status-pill-warn">
-            RASTER STATUS: {backendHealth?.raster?.status?.toUpperCase() ?? 'UNKNOWN'}
+            HOST RASTER: {connectivity.health?.raster?.status?.toUpperCase() ?? 'CHECKING / OFFLINE'}
           </span>
         </div>
         <p className="survival-intro">
-          Separates documented Mars planetary constants from illustrative mission-planning models. MARSIGHT does not
-          simulate astronaut life-support telemetry or issue crew safety clearances.
+          Distinguishes static planetary reference constants and time-dependent climatology ranges from illustrative
+          planning assumptions. MARSIGHT does not simulate astronaut life-support telemetry or issue crew safety
+          clearances.
         </p>
 
         <div className="survival-grid">
@@ -460,11 +527,7 @@ export function MissionPlanner({
             <article className="survival-card" key={item.factor}>
               <div className="survival-card-top">
                 <strong>{item.factor}</strong>
-                <span
-                  className={
-                    item.classification === 'DOCUMENTED REFERENCE' ? 'tag-doc' : 'tag-illustrative'
-                  }
-                >
+                <span className={item.classification === 'DOCUMENTED REFERENCE' ? 'tag-doc' : 'tag-illustrative'}>
                   {item.classification}
                 </span>
               </div>
@@ -535,13 +598,35 @@ export function MissionPlanner({
             </div>
             <div>
               <span>Estimated EVA sols ({evaSimulation.shift} h/sol)</span>
-              <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.solsRequired} sol${evaSimulation.solsRequired === 1 ? '' : 's'}` : '—'}</strong>
+              <strong>
+                {evaSimulation.distanceKm > 0
+                  ? `${evaSimulation.solsRequired} sol${evaSimulation.solsRequired === 1 ? '' : 's'}`
+                  : '—'}
+              </strong>
             </div>
             <div>
-              <span>Terrain impedance factor</span>
-              <strong>Unavailable (no corridor DTM loaded)</strong>
+              <span>Active terrain window max slope</span>
+              <strong>
+                {latestTerrainWindow?.slope_distribution?.max_slope_deg != null
+                  ? `${latestTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (sampled window)`
+                  : 'Sample window in Terrain Explorer'}
+              </strong>
             </div>
           </div>
+        </div>
+
+        {/* Mission Briefing Export */}
+        <div className="briefing-box">
+          <div className="control-head">
+            <div>
+              <span className="eyebrow">MISSION BRIEFING OUTPUT</span>
+              <h3>Structured planning summary</h3>
+            </div>
+            <button type="button" className="secondary-action" onClick={copyBriefing}>
+              {briefingCopied ? 'Copied briefing ✓' : 'Copy Markdown briefing'}
+            </button>
+          </div>
+          <pre className="briefing-pre">{briefingText}</pre>
         </div>
       </section>
     </div>

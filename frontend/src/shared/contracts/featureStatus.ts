@@ -1,4 +1,4 @@
-import type { BackendHealth } from '../apiClient'
+import type { ConnectivitySnapshot } from '../apiConnectivity'
 
 export type FeatureState = 'IMPLEMENTED' | 'EXPERIMENTAL' | 'MOCK' | 'PLANNED'
 export type DataState = 'connected' | 'sample' | 'not_connected' | 'unknown'
@@ -13,10 +13,11 @@ export interface FeatureStatus {
   limitations: string[]
 }
 
-export function buildFeatureStatuses(health: BackendHealth | null): FeatureStatus[] {
-  const apiReachable = Boolean(health)
-  const rasterReady = health?.raster?.status === 'ready'
+export function buildFeatureStatuses(connectivity: ConnectivitySnapshot): FeatureStatus[] {
+  const health = connectivity.health
+  const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'
   const stacConfigured = Boolean(health?.datasets?.stac_configured)
+  const rasterReady = health?.raster?.status === 'ready'
   const aiEnabled = Boolean(health?.ai?.enabled)
 
   return [
@@ -26,63 +27,61 @@ export function buildFeatureStatuses(health: BackendHealth | null): FeatureStatu
       state: 'IMPLEMENTED',
       dataState: 'connected',
       description:
-        'Interactive 3D Mars globe on the Mars 2000 ellipsoid streaming NASA Mars Trek Viking VIS imagery with coordinate picking and STAC footprint overlays.',
+        'Interactive 3D Mars 2000 ellipsoid globe with NASA Mars Trek Viking VIS & MOLA Shaded Relief layers, rover sites, and STAC footprint overlays.',
       source: { label: 'NASA Mars Trek', url: 'https://trek.nasa.gov/mars/' },
       limitations: [
-        'Streams a global visual mosaic (232 m/px), not an elevation raster.',
-        'Individual DTM terrain pixels require a registered backend raster.',
+        'Basemaps provide visual optical & shaded relief tiles, not raw pixel elevation values.',
       ],
     },
     {
       id: 'dataset-discovery',
-      label: 'Dataset discovery',
+      label: 'Scientific data catalogue',
       state: 'IMPLEMENTED',
-      dataState: apiReachable && stacConfigured ? 'connected' : 'unknown',
+      dataState: apiOnline && stacConfigured ? 'connected' : apiOnline ? 'not_connected' : 'unknown',
       description:
-        'Searches USGS Astrogeology STAC collections (HiRISE & CTX DTMs) by bounding box and inspects remote GeoTIFF header metadata on demand.',
+        'Paginated USGS Astrogeology STAC discovery (HiRISE & CTX DTMs) and on-demand remote GeoTIFF header verification.',
       source: { label: 'USGS Astrogeology STAC', url: 'https://stac.astrogeology.usgs.gov/' },
       limitations: [
-        'Catalogue queries depend on USGS STAC uptime.',
-        'Discovered footprints are metadata only until a raster is processed.',
+        'Catalogue discovery depends on USGS STAC availability.',
       ],
     },
     {
       id: 'terrain-analysis',
-      label: 'Terrain & geology',
+      label: 'Terrain & geology intelligence',
       state: 'IMPLEMENTED',
-      dataState: rasterReady ? 'connected' : apiReachable ? 'not_connected' : 'unknown',
+      dataState: apiOnline ? 'connected' : 'unknown',
       description:
-        'Computes NoData-aware elevation statistics, Horn 3×3 slope/aspect/hillshade windows, elevation profiles, and product provenance for the approved HiRISE DTM.',
+        rasterReady
+          ? 'Full-raster HiRISE statistics, Horn 3×3 slope/aspect/hillshade windows, slope-class morphology, and transects active.'
+          : 'Live bounded Horn 3×3 terrain windows, slope morphology, and elevation transects via validated remote USGS COG range requests.',
       source: { label: 'USGS Mars HiRISE DTM', url: 'https://stac.astrogeology.usgs.gov/docs/data/mars/hirise_dtms/' },
       limitations: [
         rasterReady
-          ? 'Live pixel analysis active for DTEPD_076532_0920_076203_0920_A01.'
-          : 'Live raster endpoints await MARSIGHT_DTM_PATH configuration on the API host.',
+          ? 'Host raster configured.'
+          : 'Full-raster statistics await MARSIGHT_DTM_PATH; bounded windows & profiles use live remote COG range reads.',
       ],
     },
     {
       id: 'route-planning',
-      label: 'Mission route planner',
+      label: 'Mission planner & EVA simulation',
       state: 'EXPERIMENTAL',
-      dataState: apiReachable ? 'connected' : 'sample',
+      dataState: apiOnline ? 'connected' : 'sample',
       description:
-        'Computes Mars 2000 ellipsoid Vincenty geodesic distances, leg bearings, and STAC dataset coverage checks alongside documented surface planning baselines.',
+        'Mars 2000 ellipsoid Vincenty geodesic traverses, STAC corridor coverage checks, documented environmental baselines, EVA timing model, and mission briefings.',
       limitations: [
-        'Geodesic distances are exact on the Mars ellipsoid; arbitrary routes do not compute pixel-level slope hazards without local DTMs.',
-        'Human mission baselines are documented reference constants or illustrative models, not crew safety certifications.',
+        'Geodesic distances are exact; EVA duration models are illustrative and never certify crew safety.',
       ],
     },
     {
       id: 'mission-assistant',
-      label: 'AI research assistant',
+      label: 'AI science assistant',
       state: aiEnabled ? 'IMPLEMENTED' : 'EXPERIMENTAL',
       dataState: aiEnabled && rasterReady ? 'connected' : 'not_connected',
-      description:
-        'Backend-only Claude interpretation grounded exclusively in measured backend raster statistics, derivative windows, and profile samples.',
+      description: aiEnabled
+        ? 'Optional backend-only Claude interpretation grounded in measured backend terrain metrics.'
+        : 'Disabled by project configuration (MARSIGHT_CLAUDE_ENABLED=false) to preserve strict cost controls.',
       limitations: [
-        aiEnabled
-          ? 'Interpretations require independent scientific verification.'
-          : 'Requires backend ANTHROPIC_API_KEY, MARSIGHT_CLAUDE_ENABLED=true, and a configured HiRISE raster.',
+        'AI interpretations require independent scientific verification.',
       ],
     },
   ]

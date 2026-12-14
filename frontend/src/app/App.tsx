@@ -1,14 +1,15 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { getBackendHealth, type BackendHealth } from '../shared/apiClient'
+import { useApiConnectivity } from '../shared/apiConnectivity'
 import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
-import type { GlobeFocusTarget, GlobeFootprint } from '../features/MarsGlobe'
+import type { GlobeFocusTarget, GlobeFootprint, MarsBasemapLayerId } from '../features/marsBasemaps'
 import { MarsIntelligencePanel } from '../features/MarsIntelligencePanel'
 import { MissionPlanner, type RouteWaypoint } from '../features/MissionPlanner'
 import { ResourceCatalogue } from '../features/ResourceCatalogue'
 import type { DatasetItem, DatasetsResponse } from '../features/resourceCatalogueApi'
-import { TerrainExplorer } from '../features/TerrainExplorer'
+import type { TerrainWindowAnalysis } from '../features/terrainApi'
+import { TerrainExplorer, type CogAnalysisTarget } from '../features/TerrainExplorer'
 
 type Theme = 'dark' | 'light'
 type AppView = 'overview' | 'map' | 'terrain' | 'planner' | 'resources'
@@ -26,7 +27,7 @@ const stateLabel: Record<FeatureState, string> = {
 const VIEW_TITLES: Record<AppView, string> = {
   overview: 'OVERVIEW',
   map: 'MARS INTELLIGENCE MAP',
-  terrain: 'TERRAIN EXPLORER',
+  terrain: 'TERRAIN & GEOLOGY',
   planner: 'MISSION PLANNER',
   resources: 'DATA CATALOGUE',
 }
@@ -120,14 +121,16 @@ function Icon({ name }: { name: 'globe' | 'route' | 'spark' }) {
 export function App() {
   const [theme, setTheme] = useState<Theme>(getSavedTheme)
   const [view, setView] = useState<AppView>('overview')
-  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null)
-  const [healthChecked, setHealthChecked] = useState(false)
+  const connectivity = useApiConnectivity()
 
+  const [basemapLayer, setBasemapLayer] = useState<MarsBasemapLayerId>('viking_vis')
   const [selectedCoord, setSelectedCoord] = useState<MarsCoordinate | null>(null)
   const [focusTarget, setFocusTarget] = useState<GlobeFocusTarget | null>(null)
   const [globeFootprints, setGlobeFootprints] = useState<GlobeFootprint[]>([])
   const [routeWaypoints, setRouteWaypoints] = useState<RouteWaypoint[]>([])
   const [catalogueBbox, setCatalogueBbox] = useState<string | null>(null)
+  const [selectedCogTarget, setSelectedCogTarget] = useState<CogAnalysisTarget | null>(null)
+  const [latestTerrainWindow, setLatestTerrainWindow] = useState<TerrainWindowAnalysis | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -140,16 +143,7 @@ export function App() {
     }
   }, [theme])
 
-  useEffect(() => {
-    const controller = new AbortController()
-    getBackendHealth(controller.signal)
-      .then((health) => setBackendHealth(health))
-      .catch(() => setBackendHealth(null))
-      .finally(() => setHealthChecked(true))
-    return () => controller.abort()
-  }, [])
-
-  const featureStatuses = useMemo(() => buildFeatureStatuses(backendHealth), [backendHealth])
+  const featureStatuses = useMemo(() => buildFeatureStatuses(connectivity), [connectivity])
 
   const handleGlobeCoordSelect = useCallback((coord: MarsCoordinate) => {
     setSelectedCoord(coord)
@@ -167,30 +161,33 @@ export function App() {
     ])
   }, [])
 
-  const handleViewRouteOnGlobe = useCallback((coverage: DatasetsResponse | null) => {
-    if (coverage) {
-      const fps: GlobeFootprint[] = coverage.items
-        .filter((item): item is DatasetItem & { bbox: [number, number, number, number] } =>
-          Array.isArray(item.bbox) && item.bbox.length === 4,
-        )
-        .map((item) => ({
-          id: `${item.collection}:${item.item_id}`,
-          label: item.item_id,
-          collection: item.collection,
-          bbox: [item.bbox[0], item.bbox[1], item.bbox[2], item.bbox[3]],
-        }))
-      setGlobeFootprints(fps)
-    }
-    if (routeWaypoints.length > 0) {
-      setFocusTarget({
-        latDeg: routeWaypoints[0].latDeg,
-        lonDeg: routeWaypoints[0].lonDeg,
-        heightMeters: 1_550_000,
-        seq: Date.now(),
-      })
-    }
-    setView('map')
-  }, [routeWaypoints])
+  const handleViewRouteOnGlobe = useCallback(
+    (coverage: DatasetsResponse | null) => {
+      if (coverage) {
+        const fps: GlobeFootprint[] = coverage.items
+          .filter((item): item is DatasetItem & { bbox: [number, number, number, number] } =>
+            Array.isArray(item.bbox) && item.bbox.length === 4,
+          )
+          .map((item) => ({
+            id: `${item.collection}:${item.item_id}`,
+            label: item.item_id,
+            collection: item.collection,
+            bbox: [item.bbox[0], item.bbox[1], item.bbox[2], item.bbox[3]],
+          }))
+        setGlobeFootprints(fps)
+      }
+      if (routeWaypoints.length > 0) {
+        setFocusTarget({
+          latDeg: routeWaypoints[0].latDeg,
+          lonDeg: routeWaypoints[0].lonDeg,
+          heightMeters: 1_550_000,
+          seq: Date.now(),
+        })
+      }
+      setView('map')
+    },
+    [routeWaypoints],
+  )
 
   const handleShowDatasetOnGlobe = useCallback((item: DatasetItem) => {
     if (!item.bbox || item.bbox.length !== 4) return
@@ -214,6 +211,15 @@ export function App() {
     setView('map')
   }, [])
 
+  const handleAnalyzeCogInTerrain = useCallback((target: { itemId: string; collection: string }) => {
+    setSelectedCogTarget({
+      itemId: target.itemId,
+      collection: target.collection,
+      label: `${target.itemId} (${target.collection})`,
+    })
+    setView('terrain')
+  }, [])
+
   const openFeature = useCallback((id: string) => {
     if (id === 'planetary-map') setView('map')
     else if (id === 'dataset-discovery') setView('resources')
@@ -222,6 +228,9 @@ export function App() {
   }, [])
 
   const globeActive = view === 'overview' || view === 'map'
+  const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'
+  const health = connectivity.health
+
   const navItems: Array<{ id: AppView; label: string; icon: string; badge?: string }> = [
     { id: 'overview', label: 'Overview', icon: '⌂' },
     { id: 'map', label: 'Mars map', icon: '◉', badge: '3D' },
@@ -232,9 +241,20 @@ export function App() {
 
   const readySubsystemCount =
     1 + // Mars globe
-    (backendHealth?.datasets?.stac_configured ? 1 : 0) +
-    (backendHealth?.raster?.status === 'ready' ? 1 : 0) +
-    (backendHealth?.ai?.enabled ? 1 : 0)
+    (health?.datasets?.stac_configured ? 1 : 0) +
+    (apiOnline ? 1 : 0) + // Live COG / registry endpoint online
+    (health?.ai?.enabled ? 1 : 0)
+
+  const pillText =
+    connectivity.phase === 'online'
+      ? `API online (${connectivity.latencyMs ?? 0} ms) · STAC ready`
+      : connectivity.phase === 'starting'
+        ? 'Waking API service…'
+        : connectivity.phase === 'checking'
+          ? 'Checking API…'
+          : connectivity.phase === 'degraded'
+            ? 'API degraded · Partial readiness'
+            : 'API offline · Basemap only'
 
   return (
     <div className="app-shell">
@@ -283,13 +303,13 @@ export function App() {
         <div className="mission-card">
           <span className="eyebrow">SYSTEM READINESS</span>
           <strong>
-            {backendHealth
-              ? backendHealth.raster?.status === 'ready'
-                ? 'Full terrain & STAC pipeline online'
-                : 'Basemap & STAC online · raster unconfigured'
-              : healthChecked
-                ? 'Basemap active · API unreachable'
-                : 'Checking backend readiness…'}
+            {apiOnline
+              ? health?.raster?.status === 'ready'
+                ? 'Host raster & STAC pipeline online'
+                : 'API, STAC & Remote COG online'
+              : connectivity.phase === 'starting' || connectivity.phase === 'checking'
+                ? 'Connecting to backend API…'
+                : 'Basemap active · API offline'}
           </strong>
           <span className="mission-track">
             <i style={{ width: `${(readySubsystemCount / 4) * 100}%` }} />
@@ -300,9 +320,9 @@ export function App() {
         </div>
 
         <div className="sidebar-foot">
-          <span className={`status-dot ${backendHealth ? '' : 'offline'}`} />
-          {backendHealth ? 'API connected' : 'Client standalone'}
-          <span className="version">v0.2</span>
+          <span className={`status-dot ${apiOnline ? '' : 'offline'}`} />
+          {apiOnline ? 'API connected' : connectivity.phase === 'starting' ? 'Waking API' : 'API offline'}
+          <span className="version">v0.3</span>
         </div>
       </aside>
 
@@ -312,13 +332,14 @@ export function App() {
             MARSIGHT <span>/</span> <b>{VIEW_TITLES[view]}</b>
           </div>
           <div className="top-actions">
-            <span className={`connection-pill ${backendHealth ? 'connected' : 'offline'}`}>
+            <span className={`connection-pill ${apiOnline ? 'connected' : 'offline'}`} title={connectivity.targetApiBase}>
               <i />
-              {backendHealth
-                ? `API online · STAC ${backendHealth.datasets?.stac_configured ? 'ready' : 'unset'}`
-                : healthChecked
-                  ? 'API offline · Basemap streaming'
-                  : 'Checking API…'}
+              <span>{pillText}</span>
+              {connectivity.phase === 'offline' && (
+                <button type="button" className="inline-retry-link" onClick={connectivity.retry}>
+                  Reconnect
+                </button>
+              )}
             </span>
             <ThemeControl theme={theme} onChange={setTheme} />
           </div>
@@ -335,39 +356,35 @@ export function App() {
               <div className="welcome-message">
                 <div className="eyebrow warm">
                   <span className="eyebrow-line" />
-                  PLANETARY EXPLORATION <span className="eyebrow-muted">· MARS 2000</span>
+                  INTEGRATED MARS EXPLORATION SYSTEM
                 </div>
                 <h1>
-                  Explore the Red Planet<span className="title-period">.</span>
+                  Beyond the horizon<span className="title-period">.</span>
                 </h1>
                 <p className="welcome-copy">
-                  An integrated Mars exploration planning environment combining 3D ellipsoid visualization, USGS STAC
-                  dataset discovery, NoData-aware HiRISE terrain analysis, and geodesic traverse planning.
+                  An integrated planetary intelligence environment for exploring Mars, understanding its surface and
+                  planning the next generation of human exploration.
                 </p>
                 <div className="hero-actions">
                   <button type="button" className="primary-action" onClick={() => setView('map')}>
-                    Open Mars Intelligence Map
+                    Begin Mars Exploration
                   </button>
                   <button type="button" className="secondary-action" onClick={() => setView('terrain')}>
-                    Terrain &amp; Geology
+                    Open Terrain &amp; Geology
                   </button>
                 </div>
                 <div className="hero-telemetry-strip">
                   <div>
-                    <span>ELLIPSOID RADII</span>
+                    <span>BACKEND &amp; STAC</span>
+                    <strong>{apiOnline ? 'Connected · USGS Ready' : connectivity.phase === 'starting' ? 'Waking API…' : 'Offline'}</strong>
+                  </div>
+                  <div>
+                    <span>GLOBAL LAYERS</span>
+                    <strong>Viking VIS + MOLA Relief</strong>
+                  </div>
+                  <div>
+                    <span>MARS 2000 ELLIPSOID</span>
                     <strong>3,396.19 × 3,376.20 km</strong>
-                  </div>
-                  <div>
-                    <span>SURFACE BASEMAP</span>
-                    <strong>Viking VIS 232 m/px</strong>
-                  </div>
-                  <div>
-                    <span>SELECTED COORD</span>
-                    <strong>
-                      {selectedCoord
-                        ? `${selectedCoord.latDeg.toFixed(2)}°, ${selectedCoord.lonDeg.toFixed(2)}°`
-                        : 'Click globe to sample'}
-                    </strong>
                   </div>
                 </div>
               </div>
@@ -384,6 +401,8 @@ export function App() {
               <MarsGlobe
                 mode={view === 'map' ? 'map' : 'overview'}
                 active={globeActive}
+                basemapLayer={basemapLayer}
+                onBasemapLayerChange={setBasemapLayer}
                 footprints={globeFootprints}
                 routeWaypoints={routeWaypoints}
                 focusTarget={focusTarget}
@@ -396,6 +415,9 @@ export function App() {
             {view === 'map' && (
               <MarsIntelligencePanel
                 selectedCoord={selectedCoord}
+                basemapLayer={basemapLayer}
+                onBasemapLayerChange={setBasemapLayer}
+                connectivity={connectivity}
                 onSelectPreset={(target) => {
                   setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
                   setFocusTarget(target)
@@ -406,6 +428,7 @@ export function App() {
                   setCatalogueBbox(bbox)
                   setView('resources')
                 }}
+                onAnalyzeCogInTerrain={handleAnalyzeCogInTerrain}
               />
             )}
           </div>
@@ -421,16 +444,16 @@ export function App() {
                 <div className="banner-copy">
                   <div>
                     <span className="live-tag">
-                      <i /> GLOBAL MARS BASEMAP
+                      <i /> PLANETARY EXPLORATION WORKFLOW
                     </span>
                     <span className="banner-divider">/</span>
-                    <span className="banner-meta">VIKING VIS GLOBAL COLOR MOSAIC · MARS 2000 ELLIPSOID</span>
+                    <span className="banner-meta">NASA MARS TREK · USGS STAC · HIRISE &amp; CTX COG</span>
                   </div>
-                  <h2>Evidence-first planetary exploration workspace.</h2>
+                  <h2>Connected surface intelligence from orbit to traverse.</h2>
                   <p>
-                    {backendHealth
-                      ? `FastAPI backend is online (${backendHealth.service} v${backendHealth.version}). USGS STAC discovery is ready; HiRISE pixel analysis is ${backendHealth.raster?.status ?? 'unconfigured'}.`
-                      : 'The 3D Mars globe streams NASA Mars Trek tiles directly. Connect the MARSIGHT FastAPI backend for STAC discovery, HiRISE DTM processing, and optional AI terrain summaries.'}
+                    {apiOnline
+                      ? `Connected to ${health?.service} v${health?.version}. Query USGS STAC footprints on the 3D Mars globe, inspect real HiRISE/CTX COG terrain windows and elevation profiles, and compile Mars 2000 ellipsoid mission briefings.`
+                      : 'The 3D Mars globe streams NASA Mars Trek tiles directly. Reconnect the backend API in the top bar for live USGS STAC discovery and remote COG terrain processing.'}
                   </p>
                 </div>
                 <div className="banner-progress">
@@ -442,6 +465,30 @@ export function App() {
                     <i style={{ width: `${(readySubsystemCount / 4) * 100}%` }} />
                   </div>
                 </div>
+              </section>
+
+              {/* Integrated 4-step exploration pipeline */}
+              <section className="workflow-pipeline" aria-label="Planetary exploration workflow">
+                <button type="button" className="pipeline-step" onClick={() => setView('map')}>
+                  <span>01 · LOCATE</span>
+                  <strong>Select region &amp; basemap</strong>
+                  <small>Switch Viking VIS / MOLA Relief and discover STAC footprints</small>
+                </button>
+                <button type="button" className="pipeline-step" onClick={() => setView('resources')}>
+                  <span>02 · VERIFY</span>
+                  <strong>Inspect dataset provenance</strong>
+                  <small>Check GeoTIFF headers, CRS, resolution &amp; coverage gaps</small>
+                </button>
+                <button type="button" className="pipeline-step" onClick={() => setView('terrain')}>
+                  <span>03 · ANALYZE</span>
+                  <strong>Sample terrain &amp; geology</strong>
+                  <small>Compute Horn 3×3 slope, hillshade, morphology &amp; transects</small>
+                </button>
+                <button type="button" className="pipeline-step" onClick={() => setView('planner')}>
+                  <span>04 · PLAN</span>
+                  <strong>Route &amp; mission briefing</strong>
+                  <small>Vincenty Mars 2000 traverse, constraints &amp; EVA briefing</small>
+                </button>
               </section>
 
               <div className="section-heading">
@@ -476,10 +523,10 @@ export function App() {
                           {feature.dataState === 'connected'
                             ? 'Source connected'
                             : feature.dataState === 'not_connected'
-                              ? 'Not configured'
+                              ? 'Disabled / unconfigured'
                               : feature.dataState === 'sample'
                                 ? 'Client geodesy'
-                                : 'Status unknown'}
+                                : 'API offline'}
                         </span>
                         <button
                           type="button"
@@ -499,8 +546,8 @@ export function App() {
                 <span className="provenance-icon">ⓘ</span>
                 <p>
                   <strong>Independent planetary science software.</strong> MARSIGHT is not affiliated with NASA or
-                  USGS. Ellipsoid geodesy and STAC discovery are distinguished from local DTM pixel processing and
-                  illustrative mission-planning baselines. No output certifies landing or astronaut safety.
+                  USGS. Ellipsoid geodesy, STAC metadata, and remote COG terrain reads are strictly separated from
+                  illustrative EVA planning baselines. No output certifies landing or astronaut safety.
                 </p>
                 <span className="provenance-mark">M·</span>
               </section>
@@ -515,7 +562,12 @@ export function App() {
           )}
 
           {view === 'terrain' && (
-            <TerrainExplorer onBack={() => setView('overview')} backendHealth={backendHealth} />
+            <TerrainExplorer
+              onBack={() => setView('overview')}
+              connectivity={connectivity}
+              selectedCogTarget={selectedCogTarget}
+              onWindowComputed={setLatestTerrainWindow}
+            />
           )}
 
           {view === 'planner' && (
@@ -524,7 +576,8 @@ export function App() {
               waypoints={routeWaypoints}
               onChangeWaypoints={setRouteWaypoints}
               onViewRouteOnGlobe={handleViewRouteOnGlobe}
-              backendHealth={backendHealth}
+              connectivity={connectivity}
+              latestTerrainWindow={latestTerrainWindow}
             />
           )}
 
@@ -533,6 +586,7 @@ export function App() {
               onBack={() => setView('overview')}
               initialBbox={catalogueBbox}
               onShowOnGlobe={handleShowDatasetOnGlobe}
+              onAnalyzeCogInTerrain={handleAnalyzeCogInTerrain}
             />
           )}
         </ErrorBoundary>

@@ -88,10 +88,12 @@ export function ResourceCatalogue({
   onBack,
   initialBbox,
   onShowOnGlobe,
+  onAnalyzeCogInTerrain,
 }: {
   onBack: () => void
   initialBbox?: string | null
   onShowOnGlobe?: (item: DatasetItem) => void
+  onAnalyzeCogInTerrain?: (item: { itemId: string; collection: string }) => void
 }) {
   const [bbox, setBbox] = useState(initialBbox || '76,17,79,20')
   const [collection, setCollection] = useState('all')
@@ -168,7 +170,7 @@ export function ResourceCatalogue({
         {discovery.collections.some((entry) => entry.status === 'unavailable') && <p className="dataset-state error" role="status">Some collections are temporarily unavailable; the results below may be partial.</p>}
         {discovery.items.length > 0 && <div className="dataset-results">{discovery.items.map((item) => <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
           <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
-          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a><button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button></div>
+          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a><button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button></div>
         </article>)}</div>}
         {selected && metadata && <section className="header-metadata" aria-label={`Raster header metadata for ${metadata.item_id}`}>
           <div className="header-metadata-title"><div><span className="eyebrow">HEADER ONLY · NO PIXEL VALUES</span><h3>{metadata.title || metadata.item_id}</h3></div><span>{metadata.provenance.experimental ? 'Experimental research metadata' : 'Metadata'}</span></div>

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { BackendHealth } from '../shared/apiClient'
+import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
 import { hiriseDtmReference } from './hiriseDtmReference'
 import {
   getElevationProfile,
   getProductProvenance,
+  getRemoteCogProfile,
+  getRemoteCogWindow,
   getTerrainStatistics,
   getTerrainWindow,
   listRegisteredProducts,
@@ -23,6 +25,25 @@ type WindowLayerKey =
   | 'aspect_degrees_clockwise_from_north'
   | 'hillshade_0_255'
 
+export type CogAnalysisTarget = {
+  itemId: string
+  collection: string
+  label?: string
+}
+
+const PRESET_COG_TARGETS: CogAnalysisTarget[] = [
+  {
+    itemId: REGISTERED_PRODUCT_ID,
+    collection: 'mro_hirise_socet_dtms',
+    label: 'South Polar Residual Cap · HiRISE (2 m/px)',
+  },
+  {
+    itemId: 'DTEED_042328_1985_033150_1985_A01',
+    collection: 'mro_hirise_socet_dtms',
+    label: 'Jezero Crater · HiRISE (2 m/px)',
+  },
+]
+
 const LAYER_LABELS: Record<WindowLayerKey, { label: string; unit: string }> = {
   elevation: { label: 'Elevation', unit: 'm' },
   slope_degrees: { label: 'Slope (Horn 3×3)', unit: '°' },
@@ -37,7 +58,6 @@ function colorForLayer(layer: WindowLayerKey, norm: number): [number, number, nu
     return [v, Math.round(v * 0.96), Math.round(v * 0.92)]
   }
   if (layer === 'slope_degrees') {
-    // Low slope: cool slate-teal -> medium amber -> steep coral-red
     if (t < 0.5) {
       const k = t * 2
       return [Math.round(38 + k * 190), Math.round(92 + k * 76), Math.round(118 - k * 34)]
@@ -61,7 +81,6 @@ function colorForLayer(layer: WindowLayerKey, norm: number): [number, number, nu
     else [r, g, b] = [c, 0, x]
     return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]
   }
-  // Elevation: deep charcoal-rust -> terracotta -> sunlit ochre-sand
   if (t < 0.5) {
     const k = t * 2
     return [Math.round(52 + k * 130), Math.round(35 + k * 55), Math.round(36 + k * 32)]
@@ -121,7 +140,6 @@ function TerrainWindowCanvas({
         const idx = (r * width + c) * 4
         const val = matrix[r]?.[c] ?? null
         if (val === null || !Number.isFinite(val)) {
-          // Checkerboard dark slate for NoData / masked edge cells
           const checker = (r + c) % 2 === 0 ? 22 : 30
           img.data[idx] = checker
           img.data[idx + 1] = checker + 3
@@ -148,8 +166,14 @@ function TerrainWindowCanvas({
           aria-label={`${LAYER_LABELS[layer].label} preview for ${windowData.width} by ${windowData.height} pixel window`}
           onMouseMove={(event) => {
             const rect = event.currentTarget.getBoundingClientRect()
-            const c = Math.min(windowData.width - 1, Math.max(0, Math.floor(((event.clientX - rect.left) / rect.width) * windowData.width)))
-            const r = Math.min(windowData.height - 1, Math.max(0, Math.floor(((event.clientY - rect.top) / rect.height) * windowData.height)))
+            const c = Math.min(
+              windowData.width - 1,
+              Math.max(0, Math.floor(((event.clientX - rect.left) / rect.width) * windowData.width)),
+            )
+            const r = Math.min(
+              windowData.height - 1,
+              Math.max(0, Math.floor(((event.clientY - rect.top) / rect.height) * windowData.height)),
+            )
             setHoveredCell({
               col: windowData.col_off + c,
               row: windowData.row_off + r,
@@ -168,12 +192,17 @@ function TerrainWindowCanvas({
           <strong>
             {stats.min !== null && stats.max !== null
               ? `${stats.min.toFixed(2)} to ${stats.max.toFixed(2)} ${LAYER_LABELS[layer].unit}`
-              : 'All cells NoData / masked'}
+              : 'All cells NoData / masked (try shifting window toward raster center)'}
           </strong>
         </span>
         <span>
           Valid pixels: <strong>{windowData.valid_pixels.toLocaleString()}</strong> · NoData:{' '}
           <strong>{windowData.nodata_pixels.toLocaleString()}</strong>
+        </span>
+        <span>
+          Raster: <strong>{windowData.raster.width} × {windowData.raster.height}</strong> · Spacing:{' '}
+          <strong>{(windowData.spacing_m_used ?? windowData.raster.resolution[0] ?? 2).toFixed(2)} m</strong>
+          {windowData.processing_ms != null ? ` · Processed in ${windowData.processing_ms.toFixed(0)} ms` : ''}
         </span>
         {hoveredCell ? (
           <span className="window-pixel-readout">
@@ -196,7 +225,12 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
     .filter((v): v is number => v !== null && Number.isFinite(v))
 
   if (validValues.length === 0) {
-    return <p className="dataset-help">All sampled pixels along this transect are NoData.</p>
+    return (
+      <p className="dataset-help">
+        All {profile.samples.length} sampled pixels along this transect are NoData. Shift coordinates toward the center
+        of the DTM footprint.
+      </p>
+    )
   }
 
   const minE = Math.min(...validValues)
@@ -233,11 +267,22 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
         <text x="44" y="166" fill="var(--faint)" fontSize="10">0 CRS</text>
         <text x="515" y="166" fill="var(--faint)" fontSize="10">{maxD.toFixed(1)} CRS</text>
         {segments.map((pts, idx) => (
-          <polyline key={idx} points={pts} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          <polyline
+            key={idx}
+            points={pts}
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         ))}
       </svg>
       <p className="live-profile-meta">
-        LIVE · {validValues.length}/{profile.samples.length} valid samples · {minE.toFixed(2)} m to {maxE.toFixed(2)} m · distances in raw raster CRS units (breaks indicate NoData gaps) · {new Date(profile.provenance.processed_at).toLocaleString()}
+        LIVE · {validValues.length}/{profile.samples.length} valid samples · {minE.toFixed(2)} m to {maxE.toFixed(2)} m
+        · distances in raw raster CRS units (breaks indicate NoData gaps)
+        {profile.processing_ms != null ? ` · ${profile.processing_ms.toFixed(0)} ms` : ''} ·{' '}
+        {new Date(profile.provenance.processed_at).toLocaleString()}
       </p>
     </div>
   )
@@ -245,11 +290,26 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
 
 export function TerrainExplorer({
   onBack,
-  backendHealth,
+  connectivity,
+  selectedCogTarget,
+  onWindowComputed,
 }: {
   onBack: () => void
-  backendHealth: BackendHealth | null
+  connectivity: ConnectivitySnapshot & { retry: () => void }
+  selectedCogTarget?: CogAnalysisTarget | null
+  onWindowComputed?: (windowData: TerrainWindowAnalysis) => void
 }) {
+  const [activeTarget, setActiveTarget] = useState<CogAnalysisTarget>(
+    () => selectedCogTarget ?? PRESET_COG_TARGETS[0],
+  )
+  useEffect(() => {
+    if (selectedCogTarget) {
+      setActiveTarget(selectedCogTarget)
+      setWindowData(null)
+      setProfile(null)
+    }
+  }, [selectedCogTarget])
+
   const [liveStatistics, setLiveStatistics] = useState<TerrainStatistics | null>(null)
   const [statisticsError, setStatisticsError] = useState<string | null>(null)
   const [statisticsLoading, setStatisticsLoading] = useState(true)
@@ -258,7 +318,14 @@ export function TerrainExplorer({
   const [provenance, setProvenance] = useState<ProductProvenance | null>(null)
   const [provenanceError, setProvenanceError] = useState<string | null>(null)
 
-  const [windowInput, setWindowInput] = useState({ colOff: '960', rowOff: '960', width: '64', height: '64', azimuth: '315', altitude: '45' })
+  const [windowInput, setWindowInput] = useState({
+    colOff: '960',
+    rowOff: '960',
+    width: '64',
+    height: '64',
+    azimuth: '315',
+    altitude: '45',
+  })
   const [windowData, setWindowData] = useState<TerrainWindowAnalysis | null>(null)
   const [windowLayer, setWindowLayer] = useState<WindowLayerKey>('slope_degrees')
   const [windowLoading, setWindowLoading] = useState(false)
@@ -267,7 +334,12 @@ export function TerrainExplorer({
   const [profile, setProfile] = useState<ElevationProfile | null>(null)
   const [profileError, setProfileError] = useState<string | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
-  const [profilePixels, setProfilePixels] = useState({ startCol: '960', startRow: '960', endCol: '1080', endRow: '1040' })
+  const [profilePixels, setProfilePixels] = useState({
+    startCol: '960',
+    startRow: '960',
+    endCol: '1080',
+    endRow: '1040',
+  })
 
   const [focusQuestion, setFocusQuestion] = useState('')
   const [assistantResult, setAssistantResult] = useState<TerrainAssistantResponse | null>(null)
@@ -282,13 +354,14 @@ export function TerrainExplorer({
     listRegisteredProducts(signal)
       .then((products) => setRegisteredProducts(products))
       .catch(() => {
-        /* Fallback gracefully to known registered ID if registry list call fails. */
+        /* Handled cleanly by connectivity & provenance checks. */
       })
 
     getTerrainStatistics(signal)
       .then((result) => setLiveStatistics(result))
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return
+        setLiveStatistics(null)
         setStatisticsError(error instanceof Error ? error.message : 'Live statistics are unavailable.')
       })
       .finally(() => setStatisticsLoading(false))
@@ -307,6 +380,9 @@ export function TerrainExplorer({
     return () => controller.abort()
   }, [loadBaseline])
 
+  const useLocalHostRaster =
+    Boolean(liveStatistics) && activeTarget.itemId === REGISTERED_PRODUCT_ID
+
   async function requestWindow(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setWindowLoading(true)
@@ -318,15 +394,44 @@ export function TerrainExplorer({
       const height = Number(windowInput.height)
       const azimuth = Number(windowInput.azimuth)
       const altitude = Number(windowInput.altitude)
-      if (![colOff, rowOff, width, height].every(Number.isInteger) || colOff < 0 || rowOff < 0 || width < 3 || height < 3 || width > 128 || height > 128) {
+      if (
+        ![colOff, rowOff, width, height].every(Number.isInteger) ||
+        colOff < 0 ||
+        rowOff < 0 ||
+        width < 3 ||
+        height < 3 ||
+        width > 128 ||
+        height > 128
+      ) {
         throw new Error('Window offset must be >= 0 and dimensions must be integers between 3 and 128 pixels.')
       }
-      if (!Number.isFinite(azimuth) || azimuth < 0 || azimuth >= 360 || !Number.isFinite(altitude) || altitude <= 0 || altitude > 90) {
+      if (
+        !Number.isFinite(azimuth) ||
+        azimuth < 0 ||
+        azimuth >= 360 ||
+        !Number.isFinite(altitude) ||
+        altitude <= 0 ||
+        altitude > 90
+      ) {
         throw new Error('Sun azimuth must be in [0, 360) and altitude in (0, 90] degrees.')
       }
-      setWindowData(await getTerrainWindow({ colOff, rowOff, width, height, sunAzimuthDeg: azimuth, sunAltitudeDeg: altitude }))
+
+      const result = useLocalHostRaster
+        ? await getTerrainWindow({ colOff, rowOff, width, height, sunAzimuthDeg: azimuth, sunAltitudeDeg: altitude })
+        : await getRemoteCogWindow({
+            itemId: activeTarget.itemId,
+            collection: activeTarget.collection,
+            colOff,
+            rowOff,
+            width,
+            height,
+            sunAzimuthDeg: azimuth,
+            sunAltitudeDeg: altitude,
+          })
+      setWindowData(result)
+      onWindowComputed?.(result)
     } catch (error) {
-      setWindowError(error instanceof Error ? error.message : 'Terrain window request failed.')
+      setWindowError(error instanceof Error ? error.message : 'Terrain processing failed.')
     } finally {
       setWindowLoading(false)
     }
@@ -342,7 +447,17 @@ export function TerrainExplorer({
       if (coordinates.some((value) => !Number.isInteger(value) || value < 0)) {
         throw new Error('Enter non-negative integer pixel coordinates.')
       }
-      setProfile(await getElevationProfile(coordinates[0], coordinates[1], coordinates[2], coordinates[3]))
+      const result = useLocalHostRaster
+        ? await getElevationProfile(coordinates[0], coordinates[1], coordinates[2], coordinates[3])
+        : await getRemoteCogProfile({
+            itemId: activeTarget.itemId,
+            collection: activeTarget.collection,
+            startCol: coordinates[0],
+            startRow: coordinates[1],
+            endCol: coordinates[2],
+            endRow: coordinates[3],
+          })
+      setProfile(result)
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : 'The profile request failed.')
     } finally {
@@ -351,6 +466,10 @@ export function TerrainExplorer({
   }
 
   async function explainTerrain() {
+    if (!connectivity.health?.ai?.enabled) {
+      setAssistantError('AI interpretation is disabled by current project configuration (MARSIGHT_CLAUDE_ENABLED=false).')
+      return
+    }
     setAssistantLoading(true)
     setAssistantError(null)
     setAssistantResult(null)
@@ -385,7 +504,13 @@ export function TerrainExplorer({
   const reference = hiriseDtmReference
   const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
   const referencePercent = (count: number) => `${number.format((count / reference.raster.totalPixels) * 100)}%`
-  const aiConfigured = Boolean(backendHealth?.ai?.enabled)
+  const aiConfigured = Boolean(connectivity.health?.ai?.enabled)
+  const apiOffline = connectivity.phase === 'offline'
+
+  const targetChoices = useMemo(() => {
+    const exists = PRESET_COG_TARGETS.some((t) => t.itemId === activeTarget.itemId)
+    return exists ? PRESET_COG_TARGETS : [activeTarget, ...PRESET_COG_TARGETS]
+  }, [activeTarget])
 
   return (
     <div className="explorer-page">
@@ -393,8 +518,12 @@ export function TerrainExplorer({
         <button type="button" className="back-link" onClick={onBack}>
           ← <span>Mission overview</span>
         </button>
-        <span className={liveStatistics ? 'live-pill' : 'status-pill-warn'}>
-          {liveStatistics ? 'LIVE RASTER PROCESSING' : 'AWAITING HOST RASTER · PROVENANCE ACTIVE'}
+        <span className={apiOffline ? 'status-pill-warn' : 'live-pill'}>
+          {apiOffline
+            ? 'API OFFLINE'
+            : liveStatistics
+              ? 'LOCAL RASTER + REMOTE COG READY'
+              : 'API ONLINE · REMOTE COG RANGE MODE'}
         </span>
       </div>
 
@@ -408,11 +537,18 @@ export function TerrainExplorer({
             Analyze the measured surface<span className="title-period">.</span>
           </h1>
           <p>
-            NoData-aware HiRISE DTM statistics, bounded Horn 3×3 terrain derivatives, nearest-pixel transects, and
-            provenance-verified scientific context.
+            NoData-aware HiRISE &amp; CTX terrain analysis combining registered local DTM statistics (when configured on
+            the host) with live bounded USGS Cloud Optimized GeoTIFF range requests.
           </p>
         </div>
-        <button type="button" className="reset-route" onClick={() => loadBaseline()}>
+        <button
+          type="button"
+          className="reset-route"
+          onClick={() => {
+            connectivity.retry()
+            loadBaseline()
+          }}
+        >
           Refresh backend status
         </button>
       </div>
@@ -421,20 +557,32 @@ export function TerrainExplorer({
       <section className="live-processing" aria-live="polite" aria-labelledby="live-processing-title">
         <div className="control-head">
           <span className="eyebrow" id="live-processing-title">
-            BACKEND PROCESSING · {REGISTERED_PRODUCT_ID}
+            BACKEND REGISTRY &amp; HOST RASTER · {REGISTERED_PRODUCT_ID}
           </span>
           <span className={liveStatistics ? 'live-pill' : 'mock-label'}>
-            {liveStatistics ? 'LIVE · RASTER VALIDATED' : statisticsLoading ? 'CHECKING' : 'RASTER UNCONFIGURED'}
+            {apiOffline
+              ? 'API OFFLINE'
+              : liveStatistics
+                ? 'LIVE · HOST RASTER'
+                : statisticsLoading
+                  ? 'CHECKING'
+                  : 'HOST RASTER UNCONFIGURED'}
           </span>
         </div>
-        {statisticsLoading && <p>Checking approved HiRISE raster availability and reading statistics…</p>}
-        {statisticsError && (
-          <p className="dataset-help" role="status">
-            {statisticsError} {provenance ? `(${provenance.raster_status_detail})` : ''} Supplied historical reference
-            figures below are preserved separately and are not substituted for live calculations.
+        {statisticsLoading && <p>Checking backend registry and approved raster availability…</p>}
+        {!statisticsLoading && apiOffline && (
+          <p className="assistant-error" role="alert">
+            The MARSIGHT API is currently unavailable. Terrain processing and metadata services cannot be reached.
           </p>
         )}
-        {provenanceError && !provenance && <p className="dataset-help">{provenanceError}</p>}
+        {!statisticsLoading && !apiOffline && statisticsError && (
+          <p className="dataset-help" role="status">
+            {statisticsError} {provenance ? `(${provenance.raster_status_detail})` : ''} Full-raster scans await{' '}
+            <code>MARSIGHT_DTM_PATH</code> on the host; bounded terrain windows and profiles below execute live via
+            Remote USGS COG Range Requests.
+          </p>
+        )}
+        {provenanceError && !provenance && !apiOffline && <p className="dataset-help">{provenanceError}</p>}
         {liveStatistics && (
           <>
             <p>
@@ -473,10 +621,11 @@ export function TerrainExplorer({
         {provenance && (
           <div className="provenance-strip">
             <span>
-              Registered products: <strong>{registeredProducts.length || 1}</strong> ({registeredProducts[0]?.product.item_id ?? REGISTERED_PRODUCT_ID})
+              Registered products: <strong>{registeredProducts.length || 1}</strong> (
+              {registeredProducts[0]?.product.item_id ?? REGISTERED_PRODUCT_ID})
             </span>
             <span>
-              Registry status: <strong>{provenance.raster_status}</strong>
+              Host raster status: <strong>{provenance.raster_status}</strong>
             </span>
             <span>
               Expected raster:{' '}
@@ -488,6 +637,181 @@ export function TerrainExplorer({
             <span>
               CRS linear unit: <strong>{provenance.raster?.crs_linear_unit ?? 'unknown (raw CRS)'}</strong>
             </span>
+          </div>
+        )}
+      </section>
+
+      {/* Active Dataset Target Selector */}
+      <section className="live-processing" aria-labelledby="cog-target-title">
+        <div className="control-head">
+          <div>
+            <span className="eyebrow" id="cog-target-title">
+              ACTIVE TERRAIN PRODUCT TARGET
+            </span>
+            <h2 className="panel-subtitle">{activeTarget.label || activeTarget.itemId}</h2>
+          </div>
+          <span className="live-pill">
+            {useLocalHostRaster ? 'MODE: LOCAL RASTER' : 'MODE: REMOTE USGS COG (/vsicurl/)'}
+          </span>
+        </div>
+        <div className="target-selector-row">
+          <label className="target-select-label">
+            Select HiRISE / CTX product
+            <select
+              value={activeTarget.itemId}
+              onChange={(e) => {
+                const picked = targetChoices.find((t) => t.itemId === e.target.value)
+                if (picked) {
+                  setActiveTarget(picked)
+                  setWindowData(null)
+                  setProfile(null)
+                  setWindowError(null)
+                  setProfileError(null)
+                }
+              }}
+            >
+              {targetChoices.map((t) => (
+                <option key={t.itemId} value={t.itemId}>
+                  {t.label || `${t.itemId} (${t.collection})`}
+                </option>
+              ))}
+            </select>
+          </label>
+          {windowData?.raster && (
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => {
+                const cx = Math.max(0, Math.floor(windowData.raster.width / 2) - 32)
+                const cy = Math.max(0, Math.floor(windowData.raster.height / 2) - 32)
+                setWindowInput((curr) => ({ ...curr, colOff: String(cx), rowOff: String(cy) }))
+                setProfilePixels({
+                  startCol: String(cx),
+                  startRow: String(cy),
+                  endCol: String(Math.min(windowData.raster.width - 1, cx + 100)),
+                  endRow: String(Math.min(windowData.raster.height - 1, cy + 80)),
+                })
+              }}
+            >
+              Center coordinates on raster
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Bounded Terrain Window Analyzer */}
+      <section className="live-processing" aria-labelledby="window-analyzer-title">
+        <div className="control-head">
+          <div>
+            <span className="eyebrow" id="window-analyzer-title">
+              BOUNDED TERRAIN WINDOW · HORN 3×3 DERIVATIVES
+            </span>
+            <h2 className="panel-subtitle">Elevation, slope, aspect, and hillshade matrix</h2>
+          </div>
+          <span className="live-pill">
+            {useLocalHostRaster ? 'GET /api/v1/dtm/…/window' : 'GET /api/v1/dtm/…/cog-window'}
+          </span>
+        </div>
+        <p>
+          Samples up to 128 × 128 real DTM pixels with a 1-pixel halo for Horn 3×3 derivatives. Edge cells and
+          neighborhoods containing NoData are masked explicitly.
+        </p>
+        <form onSubmit={requestWindow} className="profile-form">
+          <label>
+            col off
+            <input
+              type="number"
+              min="0"
+              value={windowInput.colOff}
+              onChange={(e) => setWindowInput((c) => ({ ...c, colOff: e.target.value }))}
+            />
+          </label>
+          <label>
+            row off
+            <input
+              type="number"
+              min="0"
+              value={windowInput.rowOff}
+              onChange={(e) => setWindowInput((c) => ({ ...c, rowOff: e.target.value }))}
+            />
+          </label>
+          <label>
+            width
+            <input
+              type="number"
+              min="3"
+              max="128"
+              value={windowInput.width}
+              onChange={(e) => setWindowInput((c) => ({ ...c, width: e.target.value }))}
+            />
+          </label>
+          <label>
+            height
+            <input
+              type="number"
+              min="3"
+              max="128"
+              value={windowInput.height}
+              onChange={(e) => setWindowInput((c) => ({ ...c, height: e.target.value }))}
+            />
+          </label>
+          <label>
+            sun az (°)
+            <input
+              type="number"
+              min="0"
+              max="359"
+              value={windowInput.azimuth}
+              onChange={(e) => setWindowInput((c) => ({ ...c, azimuth: e.target.value }))}
+            />
+          </label>
+          <label>
+            sun alt (°)
+            <input
+              type="number"
+              min="1"
+              max="90"
+              value={windowInput.altitude}
+              onChange={(e) => setWindowInput((c) => ({ ...c, altitude: e.target.value }))}
+            />
+          </label>
+          <button type="submit" disabled={windowLoading}>
+            {windowLoading ? 'Fetching & computing…' : 'Compute terrain window'}
+          </button>
+        </form>
+        {windowError && (
+          <p className="assistant-error" role="alert">
+            {windowError}
+          </p>
+        )}
+        {windowData && (
+          <div className="window-results">
+            <div className="layer-switch" role="group" aria-label="Terrain derivative layer">
+              {(Object.keys(LAYER_LABELS) as WindowLayerKey[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={windowLayer === key ? 'selected' : ''}
+                  aria-pressed={windowLayer === key}
+                  onClick={() => setWindowLayer(key)}
+                >
+                  {LAYER_LABELS[key].label}
+                </button>
+              ))}
+            </div>
+            <TerrainWindowCanvas windowData={windowData} layer={windowLayer} />
+            {windowData.stac_statistics && (
+              <p className="dataset-help">
+                <strong>STAC-published product summary (metadata only):</strong> min{' '}
+                {windowData.stac_statistics.minimum?.toFixed(2) ?? '—'} m · max{' '}
+                {windowData.stac_statistics.maximum?.toFixed(2) ?? '—'} m · mean{' '}
+                {windowData.stac_statistics.mean?.toFixed(2) ?? '—'} m · valid{' '}
+                {windowData.stac_statistics.valid_percent?.toFixed(1) ?? '—'}%
+              </p>
+            )}
+            <small>
+              Method: {windowData.provenance.method} · Source: {windowData.provenance.sources[0]}
+            </small>
           </div>
         )}
       </section>
@@ -536,33 +860,37 @@ export function TerrainExplorer({
           </div>
         ) : (
           <p>
-            Compute a terrain window below to derive live Horn 3×3 slope-class morphology histograms when a host raster
-            is active. No mineral composition or automated rock classification is fabricated from imagery alone.
+            Click <strong>Compute terrain window</strong> above to derive live Horn 3×3 slope-class morphology
+            histograms from real USGS DTM pixels. No mineral composition or rock classification is fabricated.
           </p>
         )}
         <div className="geology-ref-grid">
           <article>
             <strong>South Polar Residual Cap (DTEPD_076532_0920)</strong>
-            <span>DOCUMENTED REFERENCE · USGS / HiRISE</span>
+            <span>PUBLISHED USGS / HiRISE REFERENCE</span>
             <p>
-              Planum Australe CO₂/H₂O ice-layered residual cap morphology (`lAp` / polar layered deposits in USGS
-              geologic maps); steep scarps and sublimation pits occur locally.
+              Planum Australe CO₂/H₂O ice-layered residual cap morphology (polar layered deposits in USGS geologic maps);
+              steep scarps and sublimation pits occur locally.
             </p>
           </article>
           <article>
-            <strong>Jezero Crater Delta &amp; Rim</strong>
-            <span>DOCUMENTED REFERENCE · USGS / MARS 2020</span>
+            <strong>Jezero Crater Delta &amp; Rim (DTEED_042328_1985)</strong>
+            <span>PUBLISHED USGS / MARS 2020 REFERENCE</span>
             <p>
-              Noachian–Hesperian lacustrine delta fan and crater floor units; regional HiRISE &amp; CTX DTMs are
-              discoverable via the Mars Intelligence Map and Data Catalogue.
+              Noachian–Hesperian lacustrine delta fan and crater floor units; regional HiRISE &amp; CTX DTMs can be
+              sampled directly via Remote COG Range Mode above.
             </p>
           </article>
           <article>
             <strong>USGS Planetary Geologic Maps</strong>
             <span>EXTERNAL SOURCE · NOT PIXEL-INGESTED</span>
             <p>
-              Standardized global and regional Mars geologic units are maintained by{' '}
-              <a href="https://astrogeology-usgs.hub.arcgis.com/pages/interactive-maps-mars" target="_blank" rel="noreferrer">
+              Standardized global and regional Mars geologic units are published by{' '}
+              <a
+                href="https://astrogeology-usgs.hub.arcgis.com/pages/interactive-maps-mars"
+                target="_blank"
+                rel="noreferrer"
+              >
                 USGS Astrogeology Mars Geologic Maps ↗
               </a>
               .
@@ -571,120 +899,17 @@ export function TerrainExplorer({
         </div>
       </section>
 
-      {/* Bounded Terrain Window Analyzer */}
-      <section className="live-processing" aria-labelledby="window-analyzer-title">
-        <div className="control-head">
-          <div>
-            <span className="eyebrow" id="window-analyzer-title">
-              BOUNDED TERRAIN WINDOW · HORN 3×3 DERIVATIVES
-            </span>
-            <h2 className="panel-subtitle">Elevation, slope, aspect, and hillshade matrix</h2>
-          </div>
-          <span className="live-pill">GET /api/v1/dtm/…/window</span>
-        </div>
-        <p>
-          Requests up to 128 × 128 pixels with a 1-pixel halo for Horn 3×3 derivatives. Edge cells and neighborhoods
-          containing NoData are masked explicitly.
-        </p>
-        <form onSubmit={requestWindow} className="profile-form">
-          <label>
-            col off
-            <input
-              type="number"
-              min="0"
-              max={reference.raster.columns - 3}
-              value={windowInput.colOff}
-              onChange={(e) => setWindowInput((c) => ({ ...c, colOff: e.target.value }))}
-            />
-          </label>
-          <label>
-            row off
-            <input
-              type="number"
-              min="0"
-              max={reference.raster.rows - 3}
-              value={windowInput.rowOff}
-              onChange={(e) => setWindowInput((c) => ({ ...c, rowOff: e.target.value }))}
-            />
-          </label>
-          <label>
-            width
-            <input
-              type="number"
-              min="3"
-              max="128"
-              value={windowInput.width}
-              onChange={(e) => setWindowInput((c) => ({ ...c, width: e.target.value }))}
-            />
-          </label>
-          <label>
-            height
-            <input
-              type="number"
-              min="3"
-              max="128"
-              value={windowInput.height}
-              onChange={(e) => setWindowInput((c) => ({ ...c, height: e.target.value }))}
-            />
-          </label>
-          <label>
-            sun az (°)
-            <input
-              type="number"
-              min="0"
-              max="359"
-              value={windowInput.azimuth}
-              onChange={(e) => setWindowInput((c) => ({ ...c, azimuth: e.target.value }))}
-            />
-          </label>
-          <label>
-            sun alt (°)
-            <input
-              type="number"
-              min="1"
-              max="90"
-              value={windowInput.altitude}
-              onChange={(e) => setWindowInput((c) => ({ ...c, altitude: e.target.value }))}
-            />
-          </label>
-          <button type="submit" disabled={windowLoading}>
-            {windowLoading ? 'Computing…' : 'Compute terrain window'}
-          </button>
-        </form>
-        {windowError && (
-          <p className="assistant-error" role="status">
-            {windowError}
-          </p>
-        )}
-        {windowData && (
-          <div className="window-results">
-            <div className="layer-switch" role="group" aria-label="Terrain derivative layer">
-              {(Object.keys(LAYER_LABELS) as WindowLayerKey[]).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={windowLayer === key ? 'selected' : ''}
-                  aria-pressed={windowLayer === key}
-                  onClick={() => setWindowLayer(key)}
-                >
-                  {LAYER_LABELS[key].label}
-                </button>
-              ))}
-            </div>
-            <TerrainWindowCanvas windowData={windowData} layer={windowLayer} />
-          </div>
-        )}
-      </section>
-
       {/* Elevation Profile */}
       <section className="profile-request" aria-labelledby="profile-request-title">
         <div className="control-head">
           <span className="eyebrow" id="profile-request-title">
             ELEVATION PROFILE · NEAREST-PIXEL TRANSECT
           </span>
-          <span className="live-pill">GET /api/v1/dtm/…/profile</span>
+          <span className="live-pill">
+            {useLocalHostRaster ? 'GET /api/v1/dtm/…/profile' : 'GET /api/v1/dtm/…/cog-profile'}
+          </span>
         </div>
-        <p>Sample elevation values between two pixel coordinates. NoData cells remain explicit gaps.</p>
+        <p>Sample real elevation values between two pixel coordinates. NoData cells remain explicit gaps.</p>
         <form onSubmit={requestProfile} className="profile-form">
           {(['startCol', 'startRow', 'endCol', 'endRow'] as const).map((key) => (
             <label key={key}>
@@ -703,7 +928,7 @@ export function TerrainExplorer({
           </button>
         </form>
         {profileError && (
-          <p className="assistant-error" role="status">
+          <p className="assistant-error" role="alert">
             {profileError}
           </p>
         )}
@@ -722,41 +947,53 @@ export function TerrainExplorer({
           </div>
           <span className="assistant-pill">
             {aiConfigured
-              ? `BACKEND ENABLED · ${backendHealth?.ai?.model}`
-              : 'BACKEND AI DISABLED / UNCONFIGURED'}
+              ? `BACKEND ENABLED · ${connectivity.health?.ai?.model}`
+              : 'DISABLED BY PROJECT CONFIGURATION'}
           </span>
         </div>
-        <p className="assistant-intro">
-          Submits only verified backend statistics, your selected analysis window (capped at 64×64 for summary context),
-          and optional active profile to Claude on the server. Supplied static reference figures are never sent as live
-          measurements.
-        </p>
-        <div className="assistant-controls">
-          <label className="assistant-question-label">
-            Optional research focus
-            <input
-              type="text"
-              maxLength={280}
-              value={focusQuestion}
-              onChange={(e) => setFocusQuestion(e.target.value)}
-              placeholder="e.g., Summarize slope distribution and NoData uncertainty in this window"
-            />
-          </label>
-          <button
-            type="button"
-            className={aiConfigured && liveStatistics ? 'assistant-button' : 'secondary-action'}
-            onClick={explainTerrain}
-            disabled={assistantLoading}
-          >
-            {assistantLoading ? 'Preparing scientific context…' : 'Explain measured terrain'}
-          </button>
-        </div>
+        {!aiConfigured ? (
+          <div className="ai-disabled-notice" role="status">
+            <strong>AI interpretation is disabled by current project configuration.</strong>
+            <p>
+              <code>MARSIGHT_CLAUDE_ENABLED</code> is <code>false</code> on the backend so no Anthropic API calls or
+              charges occur. When explicitly enabled with an approved backend key and local raster, this assistant
+              interprets server-measured terrain statistics, derivative windows, and profiles without fabricating values.
+            </p>
+          </div>
+        ) : (
+          <>
+            <p className="assistant-intro">
+              Submits only verified backend statistics, your selected analysis window (capped at 64×64 for summary
+              context), and optional active profile to Claude on the server.
+            </p>
+            <div className="assistant-controls">
+              <label className="assistant-question-label">
+                Optional research focus
+                <input
+                  type="text"
+                  maxLength={280}
+                  value={focusQuestion}
+                  onChange={(e) => setFocusQuestion(e.target.value)}
+                  placeholder="e.g., Summarize slope distribution and NoData uncertainty in this window"
+                />
+              </label>
+              <button
+                type="button"
+                className={liveStatistics ? 'assistant-button' : 'secondary-action'}
+                onClick={explainTerrain}
+                disabled={assistantLoading}
+              >
+                {assistantLoading ? 'Preparing scientific context…' : 'Explain measured terrain'}
+              </button>
+            </div>
+          </>
+        )}
         <p className="assistant-verification">
           AI-generated interpretations require independent scientific verification and never constitute a route-safety or
           landing-site certification.
         </p>
         {assistantError && (
-          <p className="assistant-error" role="status">
+          <p className="assistant-error" role="alert">
             {assistantError}
           </p>
         )}
@@ -813,16 +1050,6 @@ export function TerrainExplorer({
                   </strong>
                 </span>
               </div>
-              {assistantResult.measured.profile && (
-                <p>
-                  Profile · {assistantResult.measured.profile.valid_sample_count}/
-                  {assistantResult.measured.profile.sample_count} valid samples · elevation range{' '}
-                  {assistantResult.measured.profile.elevation_range
-                    ?.map((value) => `${value.toFixed(2)} ${assistantResult.measured.product.elevation_units}`)
-                    .join(' to ') ?? 'NoData'}{' '}
-                  · distances are raw raster CRS units, not asserted metres.
-                </p>
-              )}
             </section>
             <section aria-labelledby="assistant-summary-title">
               <h3 id="assistant-summary-title">AI interpretation · {assistantResult.model}</h3>

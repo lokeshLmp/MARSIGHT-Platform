@@ -20,40 +20,39 @@ import {
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import type { MarsCoordinate } from '../shared/planetaryMath'
+import {
+  MARS_BASEMAP_LAYERS,
+  type GlobeFocusTarget,
+  type GlobeFootprint,
+  type GlobeRouteWaypoint,
+  type MarsBasemapLayerId,
+} from './marsBasemaps'
 import './mars-globe.css'
+
+export {
+  MARS_BASEMAP_LAYERS,
+  type GlobeFocusTarget,
+  type GlobeFootprint,
+  type GlobeRouteWaypoint,
+  type MarsBasemapLayerId,
+}
 
 export const MARS_ELLIPSOID = new Ellipsoid(3_396_190, 3_396_190, 3_376_200)
 const DEFAULT_CAMERA_LON_DEG = 18
 const DEFAULT_CAMERA_LAT_DEG = 8
-const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.28
-const AUTO_ROTATE_RAD_PER_SEC = 0.105
+const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.44
+const AUTO_ROTATE_RAD_PER_SEC = 0.085
 const RESUME_ROTATION_DELAY_MS = 1600
 const IMAGERY_TIMEOUT_MS = 18_000
 
 const reducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-export type GlobeFootprint = {
-  id: string
-  label: string
-  collection: string
-  bbox: [number, number, number, number]
-  selected?: boolean
-}
-
-export type GlobeRouteWaypoint = MarsCoordinate & {
-  label?: string
-}
-
-export type GlobeFocusTarget = MarsCoordinate & {
-  heightMeters?: number
-  label?: string
-  seq: number
-}
-
 export type MarsGlobeProps = {
   mode: 'overview' | 'map'
   active: boolean
+  basemapLayer?: MarsBasemapLayerId
+  onBasemapLayerChange?: (layer: MarsBasemapLayerId) => void
   footprints?: GlobeFootprint[]
   routeWaypoints?: GlobeRouteWaypoint[]
   focusTarget?: GlobeFocusTarget | null
@@ -77,6 +76,8 @@ function formatLon(lonDeg: number): string {
 export function MarsGlobe({
   mode,
   active,
+  basemapLayer = 'viking_vis',
+  onBasemapLayerChange,
   footprints = [],
   routeWaypoints = [],
   focusTarget = null,
@@ -218,11 +219,12 @@ export function MarsGlobe({
       controller.enableTilt = true
       controller.enableLook = false
 
+      const initialDef = MARS_BASEMAP_LAYERS.viking_vis
       const provider = new UrlTemplateImageryProvider({
-        url: 'https://trek.nasa.gov/tiles/Mars/EQ/Mars_Viking_MDIM21_ClrMosaic_global_232m/1.0.0/default/default028mm/{z}/{y}/{x}.jpg',
+        url: initialDef.url,
         tilingScheme: new GeographicTilingScheme({ ellipsoid: MARS_ELLIPSOID }),
-        maximumLevel: 8,
-        credit: 'Viking VIS Global Color Mosaic · NASA / JPL / USGS via Mars Trek',
+        maximumLevel: initialDef.maxLevel,
+        credit: initialDef.credit,
       })
 
       provider.errorEvent.addEventListener(() => {
@@ -374,6 +376,33 @@ export function MarsGlobe({
       return undefined
     }
   }, [retryToken])
+
+  // Switch Mars Trek WMTS basemap layer cleanly without destroying Viewer
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed()) return
+    const layerDef = MARS_BASEMAP_LAYERS[basemapLayer]
+    if (!layerDef) return
+
+    const existing = imageryLayerRef.current
+    const currentUrl = (existing?.imageryProvider as { url?: string } | undefined)?.url
+    if (currentUrl === layerDef.url) return
+
+    const nextProvider = new UrlTemplateImageryProvider({
+      url: layerDef.url,
+      tilingScheme: new GeographicTilingScheme({ ellipsoid: MARS_ELLIPSOID }),
+      maximumLevel: layerDef.maxLevel,
+      credit: layerDef.credit,
+    })
+    const nextLayer = viewer.imageryLayers.addImageryProvider(nextProvider)
+    nextLayer.brightness = basemapLayer === 'mola_shade' ? 1.12 : 1.24
+    nextLayer.contrast = basemapLayer === 'mola_shade' ? 1.04 : 1.06
+    nextLayer.gamma = 1.06
+    if (existing) {
+      viewer.imageryLayers.remove(existing, true)
+    }
+    imageryLayerRef.current = nextLayer
+  }, [basemapLayer])
 
   // Render STAC dataset footprints, selected marker, and route waypoints on the 3D Mars globe
   useEffect(() => {
@@ -562,6 +591,8 @@ export function MarsGlobe({
     setRetryToken((n) => n + 1)
   }, [])
 
+  const activeLayerMeta = MARS_BASEMAP_LAYERS[basemapLayer]
+
   return (
     <section
       className={`mars-globe mode-${mode} ${active ? 'is-active' : 'is-hidden'}`}
@@ -573,7 +604,7 @@ export function MarsGlobe({
         <span className={`globe-status ${status}`}>
           <i aria-hidden="true" />
           {status === 'ready'
-            ? 'VIKING VIS GLOBAL COLOR MOSAIC'
+            ? activeLayerMeta.label.toUpperCase()
             : status === 'fallback'
               ? 'IMAGERY UNAVAILABLE'
               : 'INITIALIZING PLANETARY VISUALIZATION'}
@@ -616,6 +647,22 @@ export function MarsGlobe({
           </div>
 
           <div className="globe-controls" role="toolbar" aria-label="Mars globe camera controls">
+            {onBasemapLayerChange && (
+              <div className="globe-layer-pills" role="group" aria-label="Basemap layer">
+                {(Object.keys(MARS_BASEMAP_LAYERS) as MarsBasemapLayerId[]).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`globe-layer-pill ${basemapLayer === id ? 'selected' : ''}`}
+                    aria-pressed={basemapLayer === id}
+                    onClick={() => onBasemapLayerChange(id)}
+                    title={MARS_BASEMAP_LAYERS[id].description}
+                  >
+                    {MARS_BASEMAP_LAYERS[id].shortLabel}
+                  </button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setAutoRotate((prev) => !prev)}
@@ -653,7 +700,8 @@ export function MarsGlobe({
       </div>
 
       <p className="globe-credit">
-        Viking VIS Global Color Mosaic (232 m/px) · NASA / JPL / USGS via{' '}
+        {activeLayerMeta.label} ({activeLayerMeta.resolutionLabel}) · NASA / JPL /{' '}
+        {basemapLayer === 'mola_shade' ? 'GSFC' : 'USGS'} via{' '}
         <a href="https://trek.nasa.gov/tiles/apidoc/trekAPI.html?body=mars" target="_blank" rel="noreferrer">
           Mars Trek
         </a>

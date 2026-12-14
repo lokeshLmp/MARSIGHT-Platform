@@ -7,8 +7,8 @@
 }
 
 .mars-globe.mode-overview {
-  flex: 1 1 63%;
-  max-width: 860px;
+  flex: 0 1 56%;
+  max-width: 680px;
 }
 
 .mars-globe.mode-map {
@@ -75,11 +75,11 @@
 }
 
 .mars-globe.mode-overview .globe-stage {
-  height: clamp(470px, 64vh, 660px);
+  height: clamp(410px, 54vh, 560px);
 }
 
 .mars-globe.mode-map .globe-stage {
-  height: clamp(500px, 66vh, 700px);
+  height: clamp(490px, 64vh, 680px);
 }
 
 .cesium-host {
@@ -247,6 +247,27 @@
   background: rgba(242, 117, 84, 0.14);
 }
 
+.globe-layer-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  margin-right: 2px;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.globe-controls .globe-layer-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 7px;
+  letter-spacing: 0.03em;
+}
+
+.globe-controls .globe-layer-pill.selected {
+  background: rgba(242, 117, 84, 0.18);
+  color: #ffd5c8;
+}
+
 .globe-controls .globe-expand-btn {
   padding: 0 9px;
   border-left: 1px solid rgba(255, 255, 255, 0.1);
@@ -331,6 +352,7 @@
   .globe-hud-top-left,
   .globe-controls {
     background: var(--panel);
+    flex-wrap: wrap;
   }
 
   .globe-stage {
