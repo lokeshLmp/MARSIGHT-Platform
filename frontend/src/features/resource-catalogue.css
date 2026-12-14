@@ -1,5 +1,5 @@
-.catalogue-page { max-width:1440px;margin:0 auto;padding:24px 5.2% 32px; }
-.catalogue-titlebar { display:flex;align-items:center;justify-content:space-between;margin-bottom:26px; }
+.catalogue-page { max-width:1320px;margin:0 auto;padding:24px 4.5% 36px; }
+.catalogue-titlebar { display:flex;align-items:center;justify-content:space-between;margin-bottom:22px; }
 .catalogue-pill { padding:5px 8px;border:1px solid #74a9c840;border-radius:4px;background:#74a9c812;color:#74a9c8;font-size:7px;font-weight:700;letter-spacing:.1em; }
 .catalogue-heading { margin-bottom:22px; }
 .catalogue-heading h1 { margin:11px 0 8px;font-size:35px; }

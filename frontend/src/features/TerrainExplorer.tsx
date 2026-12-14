@@ -1,45 +1,327 @@
-import { useEffect, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import './terrain-explorer.css'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import type { BackendHealth } from '../shared/apiClient'
 import { hiriseDtmReference } from './hiriseDtmReference'
-import { getElevationProfile, getTerrainStatistics, type ElevationProfile, type TerrainStatistics } from './terrainApi'
+import {
+  getElevationProfile,
+  getProductProvenance,
+  getTerrainStatistics,
+  getTerrainWindow,
+  REGISTERED_PRODUCT_ID,
+  type ElevationProfile,
+  type ProductProvenance,
+  type TerrainStatistics,
+  type TerrainWindowAnalysis,
+} from './terrainApi'
 import { requestTerrainExplanation, type TerrainAssistantResponse } from './terrainAssistantApi'
+import './terrain-explorer.css'
 
-type Area = { id: string; name: string; subtitle: string; center: string; accent: string }
-type Point = { x: number; y: number }
+type WindowLayerKey =
+  | 'elevation'
+  | 'slope_degrees'
+  | 'aspect_degrees_clockwise_from_north'
+  | 'hillshade_0_255'
 
-const areas: Area[] = [
-  { id: 'crater', name: 'Crater Highlands', subtitle: 'Illustrative study area · Mars', center: 'LOCAL GRID · 0 KM', accent: '#e88460' },
-  { id: 'basin', name: 'Western Basin', subtitle: 'Illustrative study area · Mars', center: 'LOCAL GRID · 0 KM', accent: '#80a9bd' },
-  { id: 'delta', name: 'Northern Rise', subtitle: 'Illustrative study area · Mars', center: 'LOCAL GRID · 0 KM', accent: '#b59ac8' },
-]
+const LAYER_LABELS: Record<WindowLayerKey, { label: string; unit: string }> = {
+  elevation: { label: 'Elevation', unit: 'm' },
+  slope_degrees: { label: 'Slope (Horn 3×3)', unit: '°' },
+  aspect_degrees_clockwise_from_north: { label: 'Aspect (CW from N)', unit: '°' },
+  hillshade_0_255: { label: 'Analytical Hillshade', unit: '/ 255' },
+}
 
-export function TerrainExplorer({ onBack }: { onBack: () => void }) {
+function colorForLayer(layer: WindowLayerKey, norm: number): [number, number, number] {
+  const t = Math.max(0, Math.min(1, norm))
+  if (layer === 'hillshade_0_255') {
+    const v = Math.round(28 + t * 218)
+    return [v, Math.round(v * 0.96), Math.round(v * 0.92)]
+  }
+  if (layer === 'slope_degrees') {
+    // Low slope: cool slate-teal -> medium amber -> steep coral-red
+    if (t < 0.5) {
+      const k = t * 2
+      return [Math.round(38 + k * 190), Math.round(92 + k * 76), Math.round(118 - k * 34)]
+    }
+    const k = (t - 0.5) * 2
+    return [Math.round(228 + k * 18), Math.round(168 - k * 84), Math.round(84 - k * 24)]
+  }
+  if (layer === 'aspect_degrees_clockwise_from_north') {
+    const hue = t * 360
+    const s = 0.58
+    const l = 0.52
+    const c = (1 - Math.abs(2 * l - 1)) * s
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1))
+    const m = l - c / 2
+    let r = 0, g = 0, b = 0
+    if (hue < 60) [r, g, b] = [c, x, 0]
+    else if (hue < 120) [r, g, b] = [x, c, 0]
+    else if (hue < 180) [r, g, b] = [0, c, x]
+    else if (hue < 240) [r, g, b] = [0, x, c]
+    else if (hue < 300) [r, g, b] = [x, 0, c]
+    else [r, g, b] = [c, 0, x]
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]
+  }
+  // Elevation: deep charcoal-rust -> terracotta -> sunlit ochre-sand
+  if (t < 0.5) {
+    const k = t * 2
+    return [Math.round(52 + k * 130), Math.round(35 + k * 55), Math.round(36 + k * 32)]
+  }
+  const k = (t - 0.5) * 2
+  return [Math.round(182 + k * 64), Math.round(90 + k * 108), Math.round(68 + k * 96)]
+}
+
+function TerrainWindowCanvas({
+  windowData,
+  layer,
+}: {
+  windowData: TerrainWindowAnalysis
+  layer: WindowLayerKey
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [hoveredCell, setHoveredCell] = useState<{
+    col: number
+    row: number
+    elev: number | null
+    slope: number | null
+    aspect: number | null
+    shade: number | null
+  } | null>(null)
+
+  const matrix = windowData[layer]
+  const stats = useMemo(() => {
+    let min = Infinity
+    let max = -Infinity
+    let valid = 0
+    for (const row of matrix) {
+      for (const value of row) {
+        if (value === null || !Number.isFinite(value)) continue
+        valid += 1
+        if (value < min) min = value
+        if (value > max) max = value
+      }
+    }
+    return { valid, min: valid ? min : null, max: valid ? max : null }
+  }, [matrix])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const { width, height } = windowData
+    canvas.width = width
+    canvas.height = height
+    const img = ctx.createImageData(width, height)
+    const min = layer === 'hillshade_0_255' ? 0 : layer === 'aspect_degrees_clockwise_from_north' ? 0 : (stats.min ?? 0)
+    const max = layer === 'hillshade_0_255' ? 255 : layer === 'aspect_degrees_clockwise_from_north' ? 360 : (stats.max ?? 1)
+    const span = max - min || 1
+
+    for (let r = 0; r < height; r += 1) {
+      for (let c = 0; c < width; c += 1) {
+        const idx = (r * width + c) * 4
+        const val = matrix[r]?.[c] ?? null
+        if (val === null || !Number.isFinite(val)) {
+          // Checkerboard dark slate for NoData / masked edge cells
+          const checker = (r + c) % 2 === 0 ? 22 : 30
+          img.data[idx] = checker
+          img.data[idx + 1] = checker + 3
+          img.data[idx + 2] = checker + 8
+          img.data[idx + 3] = 255
+        } else {
+          const [cr, cg, cb] = colorForLayer(layer, (val - min) / span)
+          img.data[idx] = cr
+          img.data[idx + 1] = cg
+          img.data[idx + 2] = cb
+          img.data[idx + 3] = 255
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+  }, [windowData, layer, matrix, stats.min, stats.max])
+
+  return (
+    <div className="window-canvas-wrap">
+      <div className="window-canvas-frame">
+        <canvas
+          ref={canvasRef}
+          className="window-canvas"
+          aria-label={`${LAYER_LABELS[layer].label} preview for ${windowData.width} by ${windowData.height} pixel window`}
+          onMouseMove={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect()
+            const c = Math.min(windowData.width - 1, Math.max(0, Math.floor(((event.clientX - rect.left) / rect.width) * windowData.width)))
+            const r = Math.min(windowData.height - 1, Math.max(0, Math.floor(((event.clientY - rect.top) / rect.height) * windowData.height)))
+            setHoveredCell({
+              col: windowData.col_off + c,
+              row: windowData.row_off + r,
+              elev: windowData.elevation[r]?.[c] ?? null,
+              slope: windowData.slope_degrees[r]?.[c] ?? null,
+              aspect: windowData.aspect_degrees_clockwise_from_north[r]?.[c] ?? null,
+              shade: windowData.hillshade_0_255[r]?.[c] ?? null,
+            })
+          }}
+          onMouseLeave={() => setHoveredCell(null)}
+        />
+      </div>
+      <div className="window-canvas-meta">
+        <span>
+          Range:{' '}
+          <strong>
+            {stats.min !== null && stats.max !== null
+              ? `${stats.min.toFixed(2)} to ${stats.max.toFixed(2)} ${LAYER_LABELS[layer].unit}`
+              : 'All cells NoData / masked'}
+          </strong>
+        </span>
+        <span>
+          Valid pixels: <strong>{windowData.valid_pixels.toLocaleString()}</strong> · NoData:{' '}
+          <strong>{windowData.nodata_pixels.toLocaleString()}</strong>
+        </span>
+        {hoveredCell ? (
+          <span className="window-pixel-readout">
+            Pixel ({hoveredCell.col}, {hoveredCell.row}) · Elev:{' '}
+            {hoveredCell.elev !== null ? `${hoveredCell.elev.toFixed(2)} m` : 'NoData'} · Slope:{' '}
+            {hoveredCell.slope !== null ? `${hoveredCell.slope.toFixed(2)}°` : 'N/A'} · Aspect:{' '}
+            {hoveredCell.aspect !== null ? `${hoveredCell.aspect.toFixed(1)}°` : 'N/A'}
+          </span>
+        ) : (
+          <span className="window-pixel-readout">Hover cells to inspect measured pixel values</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
+  const validValues = profile.samples
+    .map((s) => s.elevation)
+    .filter((v): v is number => v !== null && Number.isFinite(v))
+
+  if (validValues.length === 0) {
+    return <p className="dataset-help">All sampled pixels along this transect are NoData.</p>
+  }
+
+  const minE = Math.min(...validValues)
+  const maxE = Math.max(...validValues)
+  const maxD = Math.max(...profile.samples.map((s) => s.distance_crs_units), 1)
+  const spanE = maxE - minE || 1
+
+  const segments: string[] = []
+  let current: string[] = []
+  profile.samples.forEach((sample) => {
+    if (sample.elevation === null || !Number.isFinite(sample.elevation)) {
+      if (current.length > 0) {
+        segments.push(current.join(' '))
+        current = []
+      }
+      return
+    }
+    const x = 44 + (sample.distance_crs_units / maxD) * 536
+    const y = 148 - ((sample.elevation - minE) / spanE) * 124
+    current.push(`${x.toFixed(1)},${y.toFixed(1)}`)
+  })
+  if (current.length > 0) segments.push(current.join(' '))
+
+  return (
+    <div className="profile-chart-box">
+      <svg viewBox="0 0 600 176" className="profile-svg" role="img" aria-label="Elevation profile transect chart">
+        <line x1="44" y1="24" x2="580" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
+        <line x1="44" y1="86" x2="580" y2="86" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
+        <line x1="44" y1="148" x2="580" y2="148" stroke="rgba(255,255,255,0.14)" />
+        <line x1="44" y1="24" x2="44" y2="148" stroke="rgba(255,255,255,0.14)" />
+        <text x="6" y="28" fill="var(--faint)" fontSize="10">{maxE.toFixed(1)}m</text>
+        <text x="6" y="90" fill="var(--faint)" fontSize="10">{((minE + maxE) / 2).toFixed(1)}m</text>
+        <text x="6" y="150" fill="var(--faint)" fontSize="10">{minE.toFixed(1)}m</text>
+        <text x="44" y="166" fill="var(--faint)" fontSize="10">0 CRS</text>
+        <text x="515" y="166" fill="var(--faint)" fontSize="10">{maxD.toFixed(1)} CRS</text>
+        {segments.map((pts, idx) => (
+          <polyline key={idx} points={pts} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        ))}
+      </svg>
+      <p className="live-profile-meta">
+        LIVE · {validValues.length}/{profile.samples.length} valid samples · {minE.toFixed(2)} m to {maxE.toFixed(2)} m · distances in raw raster CRS units (breaks indicate NoData gaps) · {new Date(profile.provenance.processed_at).toLocaleString()}
+      </p>
+    </div>
+  )
+}
+
+export function TerrainExplorer({
+  onBack,
+  backendHealth,
+}: {
+  onBack: () => void
+  backendHealth: BackendHealth | null
+}) {
   const [liveStatistics, setLiveStatistics] = useState<TerrainStatistics | null>(null)
   const [statisticsError, setStatisticsError] = useState<string | null>(null)
   const [statisticsLoading, setStatisticsLoading] = useState(true)
+
+  const [provenance, setProvenance] = useState<ProductProvenance | null>(null)
+  const [provenanceError, setProvenanceError] = useState<string | null>(null)
+
+  const [windowInput, setWindowInput] = useState({ colOff: '960', rowOff: '960', width: '64', height: '64', azimuth: '315', altitude: '45' })
+  const [windowData, setWindowData] = useState<TerrainWindowAnalysis | null>(null)
+  const [windowLayer, setWindowLayer] = useState<WindowLayerKey>('slope_degrees')
+  const [windowLoading, setWindowLoading] = useState(false)
+  const [windowError, setWindowError] = useState<string | null>(null)
+
   const [profile, setProfile] = useState<ElevationProfile | null>(null)
   const [profileError, setProfileError] = useState<string | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
-  const [profilePixels, setProfilePixels] = useState({ startCol: '0', startRow: '0', endCol: '100', endRow: '100' })
+  const [profilePixels, setProfilePixels] = useState({ startCol: '960', startRow: '960', endCol: '1080', endRow: '1040' })
+
+  const [focusQuestion, setFocusQuestion] = useState('')
   const [assistantResult, setAssistantResult] = useState<TerrainAssistantResponse | null>(null)
   const [assistantError, setAssistantError] = useState<string | null>(null)
   const [assistantLoading, setAssistantLoading] = useState(false)
-  const [areaId, setAreaId] = useState(areas[0].id)
-  const [layer, setLayer] = useState<'relief' | 'contours'>('relief')
-  const [waypoints, setWaypoints] = useState<Point[]>([])
-  const [showWaypoints, setShowWaypoints] = useState(true)
-  const [zoom, setZoom] = useState(1)
-  const area = areas.find((item) => item.id === areaId) ?? areas[0]
+
+  const loadBaseline = useCallback((signal?: AbortSignal) => {
+    setStatisticsLoading(true)
+    setStatisticsError(null)
+    setProvenanceError(null)
+
+    getTerrainStatistics(signal)
+      .then((result) => setLiveStatistics(result))
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setStatisticsError(error instanceof Error ? error.message : 'Live statistics are unavailable.')
+      })
+      .finally(() => setStatisticsLoading(false))
+
+    getProductProvenance(signal)
+      .then((result) => setProvenance(result))
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setProvenanceError(error instanceof Error ? error.message : 'Product provenance unavailable.')
+      })
+  }, [])
 
   useEffect(() => {
-    let active = true
-    getTerrainStatistics().then((result) => {
-      if (active) setLiveStatistics(result)
-    }).catch((error: unknown) => {
-      if (active) setStatisticsError(error instanceof Error ? error.message : 'Live statistics are unavailable.')
-    }).finally(() => { if (active) setStatisticsLoading(false) })
-    return () => { active = false }
-  }, [])
+    const controller = new AbortController()
+    loadBaseline(controller.signal)
+    return () => controller.abort()
+  }, [loadBaseline])
+
+  async function requestWindow(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setWindowLoading(true)
+    setWindowError(null)
+    try {
+      const colOff = Number(windowInput.colOff)
+      const rowOff = Number(windowInput.rowOff)
+      const width = Number(windowInput.width)
+      const height = Number(windowInput.height)
+      const azimuth = Number(windowInput.azimuth)
+      const altitude = Number(windowInput.altitude)
+      if (![colOff, rowOff, width, height].every(Number.isInteger) || colOff < 0 || rowOff < 0 || width < 3 || height < 3 || width > 128 || height > 128) {
+        throw new Error('Window offset must be >= 0 and dimensions must be integers between 3 and 128 pixels.')
+      }
+      if (!Number.isFinite(azimuth) || azimuth < 0 || azimuth >= 360 || !Number.isFinite(altitude) || altitude <= 0 || altitude > 90) {
+        throw new Error('Sun azimuth must be in [0, 360) and altitude in (0, 90] degrees.')
+      }
+      setWindowData(await getTerrainWindow({ colOff, rowOff, width, height, sunAzimuthDeg: azimuth, sunAltitudeDeg: altitude }))
+    } catch (error) {
+      setWindowError(error instanceof Error ? error.message : 'Terrain window request failed.')
+    } finally {
+      setWindowLoading(false)
+    }
+  }
 
   async function requestProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -48,7 +330,9 @@ export function TerrainExplorer({ onBack }: { onBack: () => void }) {
     setProfile(null)
     try {
       const coordinates = Object.values(profilePixels).map((value) => Number(value))
-      if (coordinates.some((value) => !Number.isInteger(value) || value < 0)) throw new Error('Enter non-negative integer pixel coordinates.')
+      if (coordinates.some((value) => !Number.isInteger(value) || value < 0)) {
+        throw new Error('Enter non-negative integer pixel coordinates.')
+      }
       setProfile(await getElevationProfile(coordinates[0], coordinates[1], coordinates[2], coordinates[3]))
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : 'The profile request failed.')
@@ -63,10 +347,25 @@ export function TerrainExplorer({ onBack }: { onBack: () => void }) {
     setAssistantResult(null)
     try {
       const coordinates = profile ? Object.values(profilePixels).map(Number) : null
-      setAssistantResult(await requestTerrainExplanation({
-        item_id: reference.product.productId,
-        profile: coordinates ? { startCol: coordinates[0], startRow: coordinates[1], endCol: coordinates[2], endRow: coordinates[3] } : undefined,
-      }))
+      const winCol = Number(windowInput.colOff)
+      const winRow = Number(windowInput.rowOff)
+      const winW = Math.min(64, Math.max(3, Number(windowInput.width) || 32))
+      const winH = Math.min(64, Math.max(3, Number(windowInput.height) || 32))
+      setAssistantResult(
+        await requestTerrainExplanation({
+          item_id: REGISTERED_PRODUCT_ID,
+          window: {
+            colOff: Number.isInteger(winCol) && winCol >= 0 ? winCol : 0,
+            rowOff: Number.isInteger(winRow) && winRow >= 0 ? winRow : 0,
+            width: winW,
+            height: winH,
+          },
+          profile: coordinates
+            ? { startCol: coordinates[0], startRow: coordinates[1], endCol: coordinates[2], endRow: coordinates[3] }
+            : undefined,
+          focusQuestion: focusQuestion.trim() || undefined,
+        }),
+      )
     } catch (error) {
       setAssistantError(error instanceof Error ? error.message : 'The terrain explanation could not be generated.')
     } finally {
@@ -74,124 +373,465 @@ export function TerrainExplorer({ onBack }: { onBack: () => void }) {
     }
   }
 
-  function addWaypoint(event: MouseEvent<SVGSVGElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect()
-    const x = Math.max(8, Math.min(92, ((event.clientX - bounds.left) / bounds.width) * 100))
-    const y = Math.max(8, Math.min(92, ((event.clientY - bounds.top) / bounds.height) * 100))
-    setWaypoints((points) => [...points, { x, y }])
-  }
-
-  function addWaypointFromKeyboard(event: KeyboardEvent<SVGSVGElement>) {
-    if (event.key !== 'Enter' && event.key !== ' ') return
-    event.preventDefault()
-    setWaypoints((points) => [...points, { x: 50, y: 50 }])
-  }
-
-  const line = waypoints.map((point) => `${point.x},${point.y}`).join(' ')
-
   const reference = hiriseDtmReference
   const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
-  const referencePercent = (count: number) => `${number.format(count / reference.raster.totalPixels * 100)}%`
+  const referencePercent = (count: number) => `${number.format((count / reference.raster.totalPixels) * 100)}%`
+  const aiConfigured = Boolean(backendHealth?.ai?.enabled)
 
-  return <div className="explorer-page">
-    <div className="explorer-titlebar"><button type="button" className="back-link" onClick={onBack}>← <span>Mission overview</span></button><span className="mock-pill">MOCK · ILLUSTRATIVE SURFACE</span></div>
-    <div className="explorer-heading"><div><span className="eyebrow warm"><span className="eyebrow-line"/>TERRAIN EXPLORER</span><h1>Explore the surface<span className="title-period">.</span></h1><p>Supplied reference statistics are separate from live backend calculations. Raster-derived values can be requested below; the illustrative surface is not pixel-rendered.</p></div><button type="button" className="reset-route" onClick={() => setWaypoints([])} disabled={waypoints.length === 0}>Reset route</button></div>
-
-    <section className="live-processing" aria-live="polite" aria-labelledby="live-processing-title">
-      <div className="control-head"><span className="eyebrow" id="live-processing-title">BACKEND PROCESSING</span><span className={liveStatistics ? 'live-pill' : 'mock-label'}>{liveStatistics ? 'LIVE' : statisticsLoading ? 'LOADING' : 'UNAVAILABLE'}</span></div>
-      {statisticsLoading && <p>Reading the registered raster in bounded windows…</p>}
-      {statisticsError && <p role="status">{statisticsError} Supplied reference values below are not a substitute for a live result.</p>}
-      {liveStatistics && <><p>{liveStatistics.product.item_id} · {liveStatistics.product.instrument} · {liveStatistics.product.resolution_m_per_pixel} m/pixel · {liveStatistics.product.vertical_datum}</p>
-        <div className="live-stats-grid"><span>Minimum <strong>{liveStatistics.minimum.toFixed(3)} {liveStatistics.product.elevation_units}</strong></span><span>Maximum <strong>{liveStatistics.maximum.toFixed(3)} {liveStatistics.product.elevation_units}</strong></span><span>Mean <strong>{liveStatistics.mean.toFixed(3)} {liveStatistics.product.elevation_units}</strong></span><span>Population σ <strong>{liveStatistics.population_standard_deviation.toFixed(3)} {liveStatistics.product.elevation_units}</strong></span><span>Valid pixels <strong>{liveStatistics.valid_pixels.toLocaleString()}</strong></span><span>NoData pixels <strong>{liveStatistics.nodata_pixels.toLocaleString()}</strong></span></div>
-        <small>Processed {new Date(liveStatistics.provenance.processed_at).toLocaleString()} · {liveStatistics.provenance.method}</small></>}
-    </section>
-
-    <section className="verified-dtm" aria-labelledby="verified-dtm-title">
-      <div className="verified-dtm-heading"><div><span className="eyebrow">SUPPLIED REFERENCE · NOT LIVE</span><h2 id="verified-dtm-title">{reference.product.region}</h2><p>{reference.product.productId} · {reference.product.instrument} · {reference.product.mission} · {reference.product.producer}</p><p>{reference.product.stereoProductId} · {reference.product.collection} · {reference.product.productType}</p></div><span className="verified-pill">{reference.raster.columns} × {reference.raster.rows} · {reference.raster.bands} band · {reference.raster.dataType}</span></div>
-      <div className="dtm-stats" aria-label="Supplied reference elevation statistics; not calculated by this application">
-        <div><span>Minimum · reference</span><strong>{number.format(reference.statistics.minimumMeters)} m</strong></div><div><span>Maximum · reference</span><strong>{number.format(reference.statistics.maximumMeters)} m</strong></div><div><span>Mean · approximate reference</span><strong>{number.format(reference.statistics.meanMetersApprox)} m</strong></div><div><span>Std. deviation · approximate reference</span><strong>{number.format(reference.statistics.standardDeviationMetersApprox)} m</strong></div><div><span>Valid pixels · {referencePercent(reference.raster.validPixels)}</span><strong>{number.format(reference.raster.validPixels)}</strong></div><div><span>NoData pixels · {referencePercent(reference.raster.noDataPixels)}</span><strong>{number.format(reference.raster.noDataPixels)}</strong></div>
+  return (
+    <div className="explorer-page">
+      <div className="explorer-titlebar">
+        <button type="button" className="back-link" onClick={onBack}>
+          ← <span>Mission overview</span>
+        </button>
+        <span className={liveStatistics ? 'live-pill' : 'status-pill-warn'}>
+          {liveStatistics ? 'LIVE RASTER PROCESSING' : 'AWAITING HOST RASTER · PROVENANCE ACTIVE'}
+        </span>
       </div>
-      <div className="dtm-reference-details">
-        <span>PDS map scale: <strong>{reference.raster.pdsMapScaleMetersPerPixel} m/pixel</strong> · PDS label</span>
-        <span>Header pixel size: <strong>~{reference.raster.headerPixelSizeMetersApprox} m/pixel</strong> · {reference.raster.headerPixelSizeSource}</span>
-        <span>Projection: <strong>Mars {reference.projection.name}</strong>; {reference.projection.latitudeType}, east-positive longitude; centre {reference.projection.centerLatitudeDegrees}° lat, {reference.projection.centerLongitudeDegrees}° lon.</span>
-        <span>Mars radii: A {reference.projection.marsRadiiKilometers.a} km; B {reference.projection.marsRadiiKilometers.b} km; C {reference.projection.marsRadiiKilometers.c} km. No EPSG identifier asserted.</span>
-        <span>Header CRS: {reference.projection.headerCrsWktStatus}</span>
-        <span>Elevation: <strong>metres</strong>; vertical datum <strong>{reference.elevation.verticalDatum}</strong>. {reference.elevation.verticalReference}</span>
-        <span>NoData: PDS bits <strong>{reference.noData.pdsBitPattern}</strong> (float32 ≈ {reference.noData.float32ValueApprox}). Valid-data counts exclude this sentinel.</span>
-        <span>Reference statistics: {reference.statistics.sourceAndMethod}</span>
-        <span>Retrieved at: {reference.provenance.retrievedAt ?? 'Unavailable'}.</span>
-        <span>Sources: <a href={reference.provenance.pdsProductDirectory} target="_blank" rel="noreferrer">PDS product directory</a> · <a href={reference.provenance.hiriseProductPage} target="_blank" rel="noreferrer">HiRISE product page</a></span>
-      </div>
-      <div className="terrain-layer-status" aria-label="Terrain analysis layer availability">
-        <span><b>Elevation</b><i>IMPLEMENTED · BOUNDED API</i></span><span><b>Slope · degrees</b><i>IMPLEMENTED · HORN API</i></span><span><b>Aspect</b><i>IMPLEMENTED · HORN API</i></span><span><b>Hillshade</b><i>IMPLEMENTED · ANALYTICAL API</i></span><span><b>Elevation profile</b><i>{profile ? 'LIVE · REAL SAMPLES' : 'IMPLEMENTED · REQUEST REQUIRED'}</i></span><span><b>Summary statistics</b><i className={liveStatistics ? 'verified-status' : ''}>{liveStatistics ? 'LIVE · BACKEND' : 'SUPPLIED REFERENCE · NOT LIVE'}</i></span>
-      </div>
-      <p className="dtm-limitations"><strong>Limitations:</strong> {reference.limitations.join(' ')}</p>
-      <div className="profile-request"><div className="control-head"><span className="eyebrow">ELEVATION PROFILE</span><span className="live-pill">IMPLEMENTED · API</span></div><p>Request real nearest-pixel samples using raster column and row coordinates.</p>
-        <form onSubmit={requestProfile} className="profile-form">{(['startCol', 'startRow', 'endCol', 'endRow'] as const).map((key) => <label key={key}>{key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}<input type="number" min="0" step="1" value={profilePixels[key]} onChange={(event) => setProfilePixels((current) => ({ ...current, [key]: event.target.value }))}/></label>)}<button type="submit" disabled={profileLoading}>{profileLoading ? 'Sampling…' : 'Load live profile'}</button></form>
-        {profileError && <p role="status">{profileError}</p>}{profile && <><p className="live-profile-meta">LIVE · {profile.samples.length} samples · distances are raw CRS units, not asserted metres · {new Date(profile.provenance.processed_at).toLocaleString()}</p><div className="live-profile-values">{profile.samples.map((sample, index) => <span key={`${sample.column}-${sample.row}-${index}`}>{sample.distance_crs_units.toFixed(1)} CRS units: {sample.elevation === null ? 'NoData' : `${sample.elevation.toFixed(2)} m`}</span>)}</div></>}
-      </div>
-    </section>
 
-    <section className="terrain-assistant" aria-labelledby="terrain-assistant-title" aria-live="polite">
-      <div className="control-head"><div><span className="eyebrow warm"><span className="eyebrow-line"/>OPTIONAL CLAUDE RESEARCH ASSISTANT</span><h2 id="terrain-assistant-title">Read the measured terrain</h2></div><span className="assistant-pill">USER REQUESTED · BACKEND ONLY</span></div>
-      <p className="assistant-intro">Claude can explain the registered HiRISE raster’s measured statistics and a small elevation, slope, aspect and hillshade window. The illustrative surface and supplied reference figures are never sent as live measurements.</p>
-      <button type="button" className="assistant-button" onClick={explainTerrain} disabled={assistantLoading}>{assistantLoading ? 'Preparing scientific context…' : 'Explain this terrain'}</button>
-      <p className="assistant-verification">AI-generated interpretations require scientific verification. This is not a route-safety assessment. A real approved raster and backend Claude configuration are required.</p>
-      {assistantError && <p className="assistant-error" role="status">{assistantError}</p>}
-      {assistantResult && <div className="assistant-result">
-        <section aria-labelledby="assistant-measured-title"><h3 id="assistant-measured-title">Measured inputs · {assistantResult.measured.product.instrument}</h3>
-          <p>{assistantResult.item_id} · {assistantResult.measured.product.region} · {assistantResult.measured.product.elevation_units} · {assistantResult.measured.product.vertical_datum}</p>
-          <div className="assistant-metrics"><span>Full raster mean <strong>{assistantResult.measured.statistics.mean.toFixed(2)} {assistantResult.measured.product.elevation_units}</strong></span><span>Window slope range <strong>{assistantResult.measured.window.slope_degrees.minimum?.toFixed(2) ?? 'NoData'}–{assistantResult.measured.window.slope_degrees.maximum?.toFixed(2) ?? 'NoData'}°</strong></span><span>Aspect range <strong>{assistantResult.measured.window.aspect_degrees_clockwise_from_north.minimum?.toFixed(2) ?? 'NoData'}–{assistantResult.measured.window.aspect_degrees_clockwise_from_north.maximum?.toFixed(2) ?? 'NoData'}°</strong></span><span>Hillshade range <strong>{assistantResult.measured.window.hillshade_0_255.minimum?.toFixed(0) ?? 'NoData'}–{assistantResult.measured.window.hillshade_0_255.maximum?.toFixed(0) ?? 'NoData'} / 255</strong></span><span>NoData pixels <strong>{assistantResult.measured.statistics.nodata_pixels.toLocaleString()}</strong></span><span>Analysis window <strong>{assistantResult.measured.window.pixel_bounds.width}×{assistantResult.measured.window.pixel_bounds.height} · col {assistantResult.measured.window.pixel_bounds.col_off}, row {assistantResult.measured.window.pixel_bounds.row_off}</strong></span></div>
-          {assistantResult.measured.profile && <p>Profile · {assistantResult.measured.profile.valid_sample_count}/{assistantResult.measured.profile.sample_count} valid samples · elevation range {assistantResult.measured.profile.elevation_range?.map((value) => `${value.toFixed(2)} ${assistantResult.measured.product.elevation_units}`).join(' to ') ?? 'NoData'} · distances are raw raster CRS units, not asserted metres.</p>}
-        </section>
-        <section aria-labelledby="assistant-summary-title"><h3 id="assistant-summary-title">AI interpretation · {assistantResult.model}</h3><p>{assistantResult.interpretation.summary}</p><h4>Observations</h4><ul>{assistantResult.interpretation.observations.map((item, index) => <li key={`observation-${index}`}>{item}</li>)}</ul><h4>Limitations</h4><ul>{assistantResult.interpretation.limitations.map((item, index) => <li key={`limitation-${index}`}>{item}</li>)}</ul>
-          <p className="assistant-verification">{assistantResult.verification_notice}</p><p className="assistant-sources">Sources: {assistantResult.measured.provenance.sources.join(' · ')}</p>
-        </section>
-      </div>}
-    </section>
-
-    <div className="mock-section-label"><span className="mock-label">MOCK</span><strong>Illustrative route-sketch prototype</strong><span>This panel is not derived from the HiRISE DTM.</span></div>
-
-    <div className="explorer-layout">
-      <section className="terrain-panel" aria-label="Illustrative Mars terrain map">
-        <div className="map-toolbar"><div className="map-location"><span className="map-pin" aria-hidden="true">⌖</span><span><strong>{area.name}</strong><small>{area.subtitle}</small></span></div><div className="layer-switch" role="group" aria-label="Surface visualization"><button type="button" aria-pressed={layer === 'relief'} className={layer === 'relief' ? 'selected' : ''} onClick={() => setLayer('relief')}>Relief</button><button type="button" aria-pressed={layer === 'contours'} className={layer === 'contours' ? 'selected' : ''} onClick={() => setLayer('contours')}>Contours</button></div></div>
-        <div className={`terrain-canvas ${area.id} ${layer}`} style={{ '--terrain-zoom': zoom } as CSSProperties}>
-          <svg className="terrain-map" viewBox="0 0 100 100" preserveAspectRatio="none" role="button" tabIndex={0} aria-label={`Stylized mock terrain of ${area.name}. Click or press Enter to add a route waypoint.`} onClick={addWaypoint} onKeyDown={addWaypointFromKeyboard}>
-              <defs>
-              <radialGradient id="terrainBase"><stop offset="0" stopColor={area.accent} stopOpacity=".28"/><stop offset=".55" stopColor="#b9684b" stopOpacity=".14"/><stop offset="1" stopColor="#32221f" stopOpacity=".62"/></radialGradient>
-              <pattern id="terrainGrid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M10 0H0V10" fill="none" stroke="currentColor" strokeOpacity=".12" strokeWidth=".16"/></pattern>
-              <filter id="soft"><feGaussianBlur stdDeviation="1.3"/></filter>
-            </defs>
-            <rect width="100" height="100" fill="url(#terrainBase)"/>
-            <g className="landforms" filter="url(#soft)">
-              <path d="M-5 20C9 8 20 18 28 12S47 5 55 18s18 14 26 5 16-8 24 0v17c-11-9-18 2-28 1s-17-12-26-6-17 16-30 8S5 39-5 43Z" fill="#e9a174" fillOpacity=".19"/>
-              <path d="M-5 62c13-14 23-11 33-2s15 4 22-8 18-16 28-7 17 6 27-2v29c-10 5-17-2-27 2s-15 17-29 15S28 76 18 83 0 91-5 97Z" fill="#392725" fillOpacity=".57"/>
-              <path d="M27 31c8-7 20-8 28-2s11 17 5 24-16 8-26 4-15-17-7-26Z" fill="#171b1b" fillOpacity=".28"/>
-              <path d="M68 52c7-10 17-11 24-4s7 16 0 22-18 8-24 1-5-13 0-19Z" fill="#e68c65" fillOpacity=".22"/>
-            </g>
-            <g className="contour-lines" fill="none" stroke="#f6c9a3" strokeOpacity=".42" strokeWidth=".22">
-              <path d="M-5 26C12 9 22 27 35 15S53 11 59 25s18 8 25-1 15-5 22 2"/><path d="M-5 31C12 14 23 32 36 20s17-4 23 10 18 8 25-1 15-5 22 2"/>
-              <path d="M-5 70c12-15 23-8 34 1s17 3 23-10 18-11 27-3 15 4 26-2"/><path d="M-5 77c12-15 23-8 34 1s17 3 23-10 18-11 27-3 15 4 26-2"/>
-              <path d="M28 33c8-9 19-10 29-4s13 18 5 27-20 9-30 3-12-17-4-26Z"/><path d="M33 36c6-6 15-7 22-2s10 13 4 19-15 7-22 2-10-13-4-19Z"/>
-            </g>
-            <rect width="100" height="100" fill="url(#terrainGrid)"/>
-            {showWaypoints && waypoints.length > 1 && <polyline points={line} fill="none" stroke="#ffd0a7" strokeWidth=".55" strokeDasharray="1.1 1.1" vectorEffect="non-scaling-stroke"/>}
-            {showWaypoints && waypoints.map((point, index) => <g key={`${point.x}-${point.y}`} transform={`translate(${point.x} ${point.y})`}><circle r="2.1" fill="#f27554" fillOpacity=".22"/><circle r=".75" fill="#fff1df" stroke="#d76b4c" strokeWidth=".45"/><text x="1.4" y="-1.2" fill="#fff1df" fontSize="2.1" fontFamily="sans-serif">{String(index + 1).padStart(2, '0')}</text></g>)}
-            <g className="map-labels" fill="#f2d2b9" fontFamily="sans-serif" fontSize="2.1" letterSpacing=".45"><text x="10" y="18">NORTH RIDGE</text><text x="67" y="83">BASALT FIELD</text><text x="40" y="56">LOWLAND</text></g>
-          </svg>
-          <div className="map-corner-label"><i/> SIMULATED RELIEF <span>·</span> NO DATA SOURCE</div>
-          <div className="map-scale"><i/><span>LOCAL GRID · ILLUSTRATIVE</span></div>
-          <div className="map-zoom"><button type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2} onClick={() => setZoom((value) => Math.min(2, Number((value + .25).toFixed(2))))}>+</button><button type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= .5} onClick={() => setZoom((value) => Math.max(.5, Number((value - .25).toFixed(2))))}>−</button><small aria-live="polite">{Math.round(zoom * 100)}%</small></div>
-          {waypoints.length === 0 && <button type="button" className="map-hint" onClick={() => setWaypoints([{ x: 27, y: 40 }, { x: 66, y: 60 }])}>＋ <span>Add example route</span></button>}
+      <div className="explorer-heading">
+        <div>
+          <span className="eyebrow warm">
+            <span className="eyebrow-line" />
+            TERRAIN &amp; GEOLOGY INTELLIGENCE
+          </span>
+          <h1>
+            Analyze the measured surface<span className="title-period">.</span>
+          </h1>
+          <p>
+            NoData-aware HiRISE DTM statistics, bounded Horn 3×3 terrain derivatives, nearest-pixel transects, and
+            provenance-verified scientific context.
+          </p>
         </div>
-        <div className="map-legend"><span><i className="legend-relief"/> Relieflike shading <b>MOCK</b></span><span><i className="legend-contour"/> Contour illustration <b>MOCK</b></span><span><i className="legend-waypoint"/> User waypoint</span></div>
+        <button type="button" className="reset-route" onClick={() => loadBaseline()}>
+          Refresh backend status
+        </button>
+      </div>
+
+      {/* Live Backend Processing & Provenance */}
+      <section className="live-processing" aria-live="polite" aria-labelledby="live-processing-title">
+        <div className="control-head">
+          <span className="eyebrow" id="live-processing-title">
+            BACKEND PROCESSING · {REGISTERED_PRODUCT_ID}
+          </span>
+          <span className={liveStatistics ? 'live-pill' : 'mock-label'}>
+            {liveStatistics ? 'LIVE · RASTER VALIDATED' : statisticsLoading ? 'CHECKING' : 'RASTER UNCONFIGURED'}
+          </span>
+        </div>
+        {statisticsLoading && <p>Checking approved HiRISE raster availability and reading statistics…</p>}
+        {statisticsError && (
+          <p className="dataset-help" role="status">
+            {statisticsError} {provenance ? `(${provenance.raster_status_detail})` : ''} Supplied historical reference
+            figures below are preserved separately and are not substituted for live calculations.
+          </p>
+        )}
+        {provenanceError && !provenance && <p className="dataset-help">{provenanceError}</p>}
+        {liveStatistics && (
+          <>
+            <p>
+              {liveStatistics.product.item_id} · {liveStatistics.product.instrument} ·{' '}
+              {liveStatistics.product.resolution_m_per_pixel} m/pixel · {liveStatistics.product.vertical_datum}
+            </p>
+            <div className="live-stats-grid">
+              <span>
+                Minimum <strong>{liveStatistics.minimum.toFixed(3)} {liveStatistics.product.elevation_units}</strong>
+              </span>
+              <span>
+                Maximum <strong>{liveStatistics.maximum.toFixed(3)} {liveStatistics.product.elevation_units}</strong>
+              </span>
+              <span>
+                Mean <strong>{liveStatistics.mean.toFixed(3)} {liveStatistics.product.elevation_units}</strong>
+              </span>
+              <span>
+                Population σ{' '}
+                <strong>
+                  {liveStatistics.population_standard_deviation.toFixed(3)} {liveStatistics.product.elevation_units}
+                </strong>
+              </span>
+              <span>
+                Valid pixels <strong>{liveStatistics.valid_pixels.toLocaleString()}</strong>
+              </span>
+              <span>
+                NoData pixels <strong>{liveStatistics.nodata_pixels.toLocaleString()}</strong>
+              </span>
+            </div>
+            <small>
+              Processed {new Date(liveStatistics.provenance.processed_at).toLocaleString()} ·{' '}
+              {liveStatistics.provenance.method}
+            </small>
+          </>
+        )}
+        {provenance && (
+          <div className="provenance-strip">
+            <span>
+              Registry status: <strong>{provenance.raster_status}</strong>
+            </span>
+            <span>
+              Expected raster:{' '}
+              <strong>
+                {provenance.expected_dimensions.width} × {provenance.expected_dimensions.height} ·{' '}
+                {provenance.expected_dimensions.dtype}
+              </strong>
+            </span>
+            <span>
+              CRS linear unit: <strong>{provenance.raster?.crs_linear_unit ?? 'unknown (raw CRS)'}</strong>
+            </span>
+          </div>
+        )}
       </section>
 
-      <aside className="explorer-controls"><section className="control-card"><div className="control-head"><span className="eyebrow">STUDY AREA</span><span className="mock-label">MOCK</span></div><div className="area-list" role="group" aria-label="Study area">{areas.map((item) => <button type="button" key={item.id} className={`area-option ${item.id === areaId ? 'chosen' : ''}`} aria-pressed={item.id === areaId} onClick={() => { setAreaId(item.id); setWaypoints([]) }}><span className="area-swatch" style={{ '--swatch': item.accent } as CSSProperties}/><span><strong>{item.name}</strong><small>{item.subtitle}</small></span><span className="area-check" aria-hidden="true">{item.id === areaId ? '●' : '○'}</span></button>)}</div><p className="control-footnote">Areas and surface details are illustrative UI samples only.</p></section>
-        <section className="control-card route-card"><div className="control-head"><span className="eyebrow">ROUTE SKETCH</span><span className="mock-label">MOCK</span></div><p className="route-intro">Click anywhere on the surface to place a waypoint.</p><div className="route-count" aria-live="polite"><strong>{String(waypoints.length).padStart(2, '0')}</strong><span>WAYPOINT{waypoints.length === 1 ? '' : 'S'}<small> · LOCAL SKETCH</small></span></div><div className="waypoint-list">{waypoints.length ? waypoints.map((point, index) => <div className="waypoint-row" key={`${index}-${point.x}`}><span className="waypoint-number">{String(index + 1).padStart(2, '0')}</span><span>Waypoint {index + 1}<small>Local grid · {point.x.toFixed(1)}, {point.y.toFixed(1)}</small></span><button type="button" aria-label={`Remove waypoint ${index + 1}`} onClick={() => setWaypoints((points) => points.filter((_, i) => i !== index))}>×</button></div>) : <p className="empty-route">No points placed yet. This sketch is not evaluated for terrain, distance, or safety.</p>}</div><button type="button" className="route-visibility" aria-pressed={showWaypoints} onClick={() => setShowWaypoints((value) => !value)}><span aria-hidden="true">{showWaypoints ? '◉' : '○'}</span> {showWaypoints ? 'Hide' : 'Show'} route on surface</button></section>
-        <div className="explorer-notice"><span>ⓘ</span><p><strong>Research preview.</strong> No NASA imagery, elevation, coordinates, distance, or route safety data is connected. CesiumJS is selected for future planet rendering.</p></div>
-      </aside>
+      {/* Bounded Terrain Window Analyzer */}
+      <section className="live-processing" aria-labelledby="window-analyzer-title">
+        <div className="control-head">
+          <div>
+            <span className="eyebrow" id="window-analyzer-title">
+              BOUNDED TERRAIN WINDOW · HORN 3×3 DERIVATIVES
+            </span>
+            <h2 className="panel-subtitle">Elevation, slope, aspect, and hillshade matrix</h2>
+          </div>
+          <span className="live-pill">GET /api/v1/dtm/…/window</span>
+        </div>
+        <p>
+          Requests up to 128 × 128 pixels with a 1-pixel halo for Horn 3×3 derivatives. Edge cells and neighborhoods
+          containing NoData are masked explicitly.
+        </p>
+        <form onSubmit={requestWindow} className="profile-form">
+          <label>
+            col off
+            <input
+              type="number"
+              min="0"
+              max={reference.raster.columns - 3}
+              value={windowInput.colOff}
+              onChange={(e) => setWindowInput((c) => ({ ...c, colOff: e.target.value }))}
+            />
+          </label>
+          <label>
+            row off
+            <input
+              type="number"
+              min="0"
+              max={reference.raster.rows - 3}
+              value={windowInput.rowOff}
+              onChange={(e) => setWindowInput((c) => ({ ...c, rowOff: e.target.value }))}
+            />
+          </label>
+          <label>
+            width
+            <input
+              type="number"
+              min="3"
+              max="128"
+              value={windowInput.width}
+              onChange={(e) => setWindowInput((c) => ({ ...c, width: e.target.value }))}
+            />
+          </label>
+          <label>
+            height
+            <input
+              type="number"
+              min="3"
+              max="128"
+              value={windowInput.height}
+              onChange={(e) => setWindowInput((c) => ({ ...c, height: e.target.value }))}
+            />
+          </label>
+          <label>
+            sun az (°)
+            <input
+              type="number"
+              min="0"
+              max="359"
+              value={windowInput.azimuth}
+              onChange={(e) => setWindowInput((c) => ({ ...c, azimuth: e.target.value }))}
+            />
+          </label>
+          <label>
+            sun alt (°)
+            <input
+              type="number"
+              min="1"
+              max="90"
+              value={windowInput.altitude}
+              onChange={(e) => setWindowInput((c) => ({ ...c, altitude: e.target.value }))}
+            />
+          </label>
+          <button type="submit" disabled={windowLoading}>
+            {windowLoading ? 'Computing…' : 'Compute terrain window'}
+          </button>
+        </form>
+        {windowError && (
+          <p className="assistant-error" role="status">
+            {windowError}
+          </p>
+        )}
+        {windowData && (
+          <div className="window-results">
+            <div className="layer-switch" role="group" aria-label="Terrain derivative layer">
+              {(Object.keys(LAYER_LABELS) as WindowLayerKey[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={windowLayer === key ? 'selected' : ''}
+                  aria-pressed={windowLayer === key}
+                  onClick={() => setWindowLayer(key)}
+                >
+                  {LAYER_LABELS[key].label}
+                </button>
+              ))}
+            </div>
+            <TerrainWindowCanvas windowData={windowData} layer={windowLayer} />
+          </div>
+        )}
+      </section>
+
+      {/* Elevation Profile */}
+      <section className="profile-request" aria-labelledby="profile-request-title">
+        <div className="control-head">
+          <span className="eyebrow" id="profile-request-title">
+            ELEVATION PROFILE · NEAREST-PIXEL TRANSECT
+          </span>
+          <span className="live-pill">GET /api/v1/dtm/…/profile</span>
+        </div>
+        <p>Sample elevation values between two pixel coordinates. NoData cells remain explicit gaps.</p>
+        <form onSubmit={requestProfile} className="profile-form">
+          {(['startCol', 'startRow', 'endCol', 'endRow'] as const).map((key) => (
+            <label key={key}>
+              {key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={profilePixels[key]}
+                onChange={(event) => setProfilePixels((current) => ({ ...current, [key]: event.target.value }))}
+              />
+            </label>
+          ))}
+          <button type="submit" disabled={profileLoading}>
+            {profileLoading ? 'Sampling…' : 'Load live profile'}
+          </button>
+        </form>
+        {profileError && (
+          <p className="assistant-error" role="status">
+            {profileError}
+          </p>
+        )}
+        {profile && <ElevationProfileChart profile={profile} />}
+      </section>
+
+      {/* Optional Claude Science Assistant */}
+      <section className="terrain-assistant" aria-labelledby="terrain-assistant-title" aria-live="polite">
+        <div className="control-head">
+          <div>
+            <span className="eyebrow warm">
+              <span className="eyebrow-line" />
+              OPTIONAL AI SCIENCE ASSISTANT
+            </span>
+            <h2 id="terrain-assistant-title">Interpret measured terrain context</h2>
+          </div>
+          <span className="assistant-pill">
+            {aiConfigured
+              ? `BACKEND ENABLED · ${backendHealth?.ai?.model}`
+              : 'BACKEND AI DISABLED / UNCONFIGURED'}
+          </span>
+        </div>
+        <p className="assistant-intro">
+          Submits only verified backend statistics, your selected analysis window (capped at 64×64 for summary context),
+          and optional active profile to Claude on the server. Supplied static reference figures are never sent as live
+          measurements.
+        </p>
+        <div className="assistant-controls">
+          <label className="assistant-question-label">
+            Optional research focus
+            <input
+              type="text"
+              maxLength={280}
+              value={focusQuestion}
+              onChange={(e) => setFocusQuestion(e.target.value)}
+              placeholder="e.g., Summarize slope distribution and NoData uncertainty in this window"
+            />
+          </label>
+          <button type="button" className="assistant-button" onClick={explainTerrain} disabled={assistantLoading}>
+            {assistantLoading ? 'Preparing scientific context…' : 'Explain measured terrain'}
+          </button>
+        </div>
+        <p className="assistant-verification">
+          AI-generated interpretations require independent scientific verification and never constitute a route-safety or
+          landing-site certification.
+        </p>
+        {assistantError && (
+          <p className="assistant-error" role="status">
+            {assistantError}
+          </p>
+        )}
+        {assistantResult && (
+          <div className="assistant-result">
+            <section aria-labelledby="assistant-measured-title">
+              <h3 id="assistant-measured-title">
+                Measured inputs · {assistantResult.measured.product.instrument}
+              </h3>
+              <p>
+                {assistantResult.item_id} · {assistantResult.measured.product.region} ·{' '}
+                {assistantResult.measured.product.elevation_units} · {assistantResult.measured.product.vertical_datum}
+              </p>
+              <div className="assistant-metrics">
+                <span>
+                  Full raster mean{' '}
+                  <strong>
+                    {assistantResult.measured.statistics.mean.toFixed(2)}{' '}
+                    {assistantResult.measured.product.elevation_units}
+                  </strong>
+                </span>
+                <span>
+                  Window slope range{' '}
+                  <strong>
+                    {assistantResult.measured.window.slope_degrees.minimum?.toFixed(2) ?? 'NoData'}–
+                    {assistantResult.measured.window.slope_degrees.maximum?.toFixed(2) ?? 'NoData'}°
+                  </strong>
+                </span>
+                <span>
+                  Circular aspect mean{' '}
+                  <strong>
+                    {assistantResult.measured.window.aspect_degrees_clockwise_from_north.circular_mean?.toFixed(1) ??
+                      'Undefined'}
+                    °
+                  </strong>
+                </span>
+                <span>
+                  Hillshade range{' '}
+                  <strong>
+                    {assistantResult.measured.window.hillshade_0_255.minimum?.toFixed(0) ?? 'NoData'}–
+                    {assistantResult.measured.window.hillshade_0_255.maximum?.toFixed(0) ?? 'NoData'} / 255
+                  </strong>
+                </span>
+                <span>
+                  NoData pixels <strong>{assistantResult.measured.statistics.nodata_pixels.toLocaleString()}</strong>
+                </span>
+                <span>
+                  Analysis window{' '}
+                  <strong>
+                    {assistantResult.measured.window.pixel_bounds.width}×
+                    {assistantResult.measured.window.pixel_bounds.height} · col{' '}
+                    {assistantResult.measured.window.pixel_bounds.col_off}, row{' '}
+                    {assistantResult.measured.window.pixel_bounds.row_off}
+                  </strong>
+                </span>
+              </div>
+              {assistantResult.measured.profile && (
+                <p>
+                  Profile · {assistantResult.measured.profile.valid_sample_count}/
+                  {assistantResult.measured.profile.sample_count} valid samples · elevation range{' '}
+                  {assistantResult.measured.profile.elevation_range
+                    ?.map((value) => `${value.toFixed(2)} ${assistantResult.measured.product.elevation_units}`)
+                    .join(' to ') ?? 'NoData'}{' '}
+                  · distances are raw raster CRS units, not asserted metres.
+                </p>
+              )}
+            </section>
+            <section aria-labelledby="assistant-summary-title">
+              <h3 id="assistant-summary-title">AI interpretation · {assistantResult.model}</h3>
+              <p>{assistantResult.interpretation.summary}</p>
+              <h4>Observations</h4>
+              <ul>
+                {assistantResult.interpretation.observations.map((item, index) => (
+                  <li key={`observation-${index}`}>{item}</li>
+                ))}
+              </ul>
+              <h4>Limitations</h4>
+              <ul>
+                {assistantResult.interpretation.limitations.map((item, index) => (
+                  <li key={`limitation-${index}`}>{item}</li>
+                ))}
+              </ul>
+              <p className="assistant-verification">{assistantResult.verification_notice}</p>
+              <p className="assistant-sources">Sources: {assistantResult.measured.provenance.sources.join(' · ')}</p>
+            </section>
+          </div>
+        )}
+      </section>
+
+      {/* Supplied Reference Provenance Record */}
+      <section className="verified-dtm" aria-labelledby="verified-dtm-title">
+        <div className="verified-dtm-heading">
+          <div>
+            <span className="eyebrow">SUPPLIED HISTORICAL REFERENCE · NOT LIVE</span>
+            <h2 id="verified-dtm-title">{reference.product.region}</h2>
+            <p>
+              {reference.product.productId} · {reference.product.instrument} · {reference.product.mission} ·{' '}
+              {reference.product.producer}
+            </p>
+            <p>
+              {reference.product.stereoProductId} · {reference.product.collection} · {reference.product.productType}
+            </p>
+          </div>
+          <span className="verified-pill">
+            {reference.raster.columns} × {reference.raster.rows} · {reference.raster.bands} band ·{' '}
+            {reference.raster.dataType}
+          </span>
+        </div>
+
+        <div className="dtm-stats" aria-label="Supplied reference elevation statistics; not live calculations">
+          <div>
+            <span>Minimum · reference</span>
+            <strong>{number.format(reference.statistics.minimumMeters)} m</strong>
+          </div>
+          <div>
+            <span>Maximum · reference</span>
+            <strong>{number.format(reference.statistics.maximumMeters)} m</strong>
+          </div>
+          <div>
+            <span>Mean · approximate</span>
+            <strong>{number.format(reference.statistics.meanMetersApprox)} m</strong>
+          </div>
+          <div>
+            <span>Std. deviation · approx</span>
+            <strong>{number.format(reference.statistics.standardDeviationMetersApprox)} m</strong>
+          </div>
+          <div>
+            <span>Valid · {referencePercent(reference.raster.validPixels)}</span>
+            <strong>{number.format(reference.raster.validPixels)}</strong>
+          </div>
+          <div>
+            <span>NoData · {referencePercent(reference.raster.noDataPixels)}</span>
+            <strong>{number.format(reference.raster.noDataPixels)}</strong>
+          </div>
+        </div>
+
+        <div className="dtm-reference-details">
+          <span>
+            PDS map scale: <strong>{reference.raster.pdsMapScaleMetersPerPixel} m/pixel</strong> · Header pixel size:{' '}
+            <strong>~{reference.raster.headerPixelSizeMetersApprox} m/pixel</strong>
+          </span>
+          <span>
+            Projection: <strong>Mars {reference.projection.name}</strong> ({reference.projection.latitudeType},
+            east-positive; centre {reference.projection.centerLatitudeDegrees}° lat,{' '}
+            {reference.projection.centerLongitudeDegrees}° lon; radii A/B/C{' '}
+            {reference.projection.marsRadiiKilometers.a}/{reference.projection.marsRadiiKilometers.b}/
+            {reference.projection.marsRadiiKilometers.c} km).
+          </span>
+          <span>
+            Vertical datum: <strong>{reference.elevation.verticalDatum}</strong> · {reference.elevation.verticalReference}
+          </span>
+          <span>
+            NoData: PDS bits <strong>{reference.noData.pdsBitPattern}</strong> (float32 ≈{' '}
+            {reference.noData.float32ValueApprox})
+          </span>
+          <span>
+            Sources:{' '}
+            <a href={reference.provenance.pdsProductDirectory} target="_blank" rel="noreferrer">
+              PDS product directory ↗
+            </a>{' '}
+            ·{' '}
+            <a href={reference.provenance.hiriseProductPage} target="_blank" rel="noreferrer">
+              HiRISE product page ↗
+            </a>
+          </span>
+        </div>
+
+        <p className="dtm-limitations">
+          <strong>Limitations:</strong> {reference.limitations.join(' ')}
+        </p>
+      </section>
     </div>
-  </div>
+  )
 }

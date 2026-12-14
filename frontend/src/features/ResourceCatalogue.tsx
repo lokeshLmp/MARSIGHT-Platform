@@ -1,5 +1,5 @@
 import './resource-catalogue.css'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { discoverDatasets, getDtmMetadata, type DatasetItem, type DatasetsResponse, type DtmMetadata } from './resourceCatalogueApi'
 import { hiriseDtmReference } from './hiriseDtmReference'
 
@@ -22,7 +22,7 @@ const resources: Resource[] = [
     organization: 'NASA Jet Propulsion Laboratory',
     scope: 'Mars',
     kind: 'Planetary map portal',
-    description: 'The overview globe requests the Viking VIS Global Color Mosaic through Mars Trek WMTS. The separate MGS MOLA products are not the layer currently requested. The Terrain Explorer remains illustrative and does not use these tiles.',
+    description: 'The overview and Mars intelligence map request the Viking VIS Global Color Mosaic through Mars Trek WMTS. The separate MGS MOLA products are not requested. Terrain Explorer processes registered HiRISE DTMs independently via the backend.',
     access: 'Global globe basemap · connected',
     url: 'https://trek.nasa.gov/mars/',
     reviewed: 'Source reviewed 13 Nov 2026',
@@ -84,14 +84,26 @@ const resources: Resource[] = [
   },
 ]
 
-export function ResourceCatalogue({ onBack }: { onBack: () => void }) {
-  const [bbox, setBbox] = useState('76,17,79,20')
+export function ResourceCatalogue({
+  onBack,
+  initialBbox,
+  onShowOnGlobe,
+}: {
+  onBack: () => void
+  initialBbox?: string | null
+  onShowOnGlobe?: (item: DatasetItem) => void
+}) {
+  const [bbox, setBbox] = useState(initialBbox || '76,17,79,20')
   const [collection, setCollection] = useState('all')
   const [discovery, setDiscovery] = useState<DatasetsResponse | null>(null)
   const [selected, setSelected] = useState<DatasetItem | null>(null)
   const [metadata, setMetadata] = useState<DtmMetadata | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (initialBbox) setBbox(initialBbox)
+  }, [initialBbox])
 
   async function searchDatasets(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -143,7 +155,7 @@ export function ResourceCatalogue({ onBack }: { onBack: () => void }) {
         {discovery.collections.some((entry) => entry.status === 'unavailable') && <p className="dataset-state error" role="status">Some collections are temporarily unavailable; the results below may be partial.</p>}
         {discovery.items.length > 0 && <div className="dataset-results">{discovery.items.map((item) => <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
           <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${item.resolution_m} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
-          <div className="dataset-result-actions"><a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a><button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button></div>
+          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a><button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button></div>
         </article>)}</div>}
         {selected && metadata && <section className="header-metadata" aria-label={`Raster header metadata for ${metadata.item_id}`}>
           <div className="header-metadata-title"><div><span className="eyebrow">HEADER ONLY · NO PIXEL VALUES</span><h3>{metadata.title || metadata.item_id}</h3></div><span>{metadata.provenance.experimental ? 'Experimental research metadata' : 'Metadata'}</span></div>

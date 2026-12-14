@@ -1,0 +1,386 @@
+.planner-page {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 24px 4.5% 36px;
+}
+
+.planner-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.planner-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.planner-heading h1 {
+  margin: 10px 0 8px;
+  font-size: clamp(28px, 3vw, 38px);
+}
+
+.planner-heading p {
+  margin: 0;
+  max-width: 720px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.planner-top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.planner-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.planner-card {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.preset-strip {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0;
+}
+
+.preset-chip {
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.preset-chip:hover {
+  border-color: var(--accent);
+}
+
+.preset-chip strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.preset-chip small {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.waypoint-form {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 0.9fr auto;
+  align-items: end;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.waypoint-form label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.waypoint-form input {
+  min-width: 0;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.waypoint-form button {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid rgba(242, 117, 84, 0.55);
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.empty-planner {
+  margin: 12px 0 0;
+  color: var(--faint);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.planner-waypoint-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.planner-waypoint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+}
+
+.wp-idx {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-waypoint-row strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.planner-waypoint-row small {
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-waypoint-row button {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.planner-waypoint-row button:hover {
+  color: var(--accent);
+}
+
+.route-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.route-kpi-grid div {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+}
+
+.route-kpi-grid span {
+  display: block;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.route-kpi-grid strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.legs-table-wrap {
+  overflow-x: auto;
+  margin: 10px 0;
+}
+
+.legs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.legs-table th,
+.legs-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.legs-table th {
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.coverage-check-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.coverage-check-bar small {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.coverage-summary {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid rgba(116, 169, 200, 0.35);
+  border-radius: 6px;
+  background: rgba(116, 169, 200, 0.08);
+  font-size: 12.5px;
+}
+
+.coverage-summary p {
+  margin: 0 0 4px;
+}
+
+.coverage-summary small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.planner-limitation-note {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.planner-limitation-note strong {
+  color: var(--text);
+}
+
+.survival-section {
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.survival-section h2 {
+  margin: 5px 0 0;
+  font-size: 18px;
+  font-weight: 560;
+}
+
+.survival-intro {
+  margin: 10px 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.survival-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.survival-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+}
+
+.survival-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.survival-card-top strong {
+  font-size: 12.5px;
+}
+
+.tag-doc,
+.tag-illustrative {
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.tag-doc {
+  background: rgba(116, 169, 200, 0.14);
+  color: var(--cool);
+}
+
+.tag-illustrative {
+  background: rgba(174, 154, 203, 0.14);
+  color: #b7a2d6;
+}
+
+.survival-value {
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.survival-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.survival-card small {
+  margin-top: auto;
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+@media (max-width: 960px) {
+  .planner-grid,
+  .survival-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .planner-heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .waypoint-form {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .waypoint-form button {
+    grid-column: 1 / -1;
+  }
+}

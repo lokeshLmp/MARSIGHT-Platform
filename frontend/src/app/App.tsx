@@ -1,88 +1,542 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
-import { featureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
-import { TerrainExplorer } from '../features/TerrainExplorer'
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { getBackendHealth, type BackendHealth } from '../shared/apiClient'
+import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
+import type { MarsCoordinate } from '../shared/planetaryMath'
+import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
+import type { GlobeFocusTarget, GlobeFootprint } from '../features/MarsGlobe'
+import { MarsIntelligencePanel } from '../features/MarsIntelligencePanel'
+import { MissionPlanner, type RouteWaypoint } from '../features/MissionPlanner'
 import { ResourceCatalogue } from '../features/ResourceCatalogue'
+import type { DatasetItem, DatasetsResponse } from '../features/resourceCatalogueApi'
+import { TerrainExplorer } from '../features/TerrainExplorer'
 
-type Theme = 'light' | 'dark' | 'system'
+type Theme = 'dark' | 'light'
+type AppView = 'overview' | 'map' | 'terrain' | 'planner' | 'resources'
 
-const themeNames: Theme[] = ['light', 'dark', 'system']
+const themeNames: Theme[] = ['dark', 'light']
 const MarsGlobe = lazy(() => import('../features/MarsGlobe').then((module) => ({ default: module.MarsGlobe })))
+
 const stateLabel: Record<FeatureState, string> = {
-  IMPLEMENTED: 'Implemented', EXPERIMENTAL: 'Experimental', MOCK: 'Mock', PLANNED: 'Planned',
+  IMPLEMENTED: 'Implemented',
+  EXPERIMENTAL: 'Experimental',
+  MOCK: 'Mock',
+  PLANNED: 'Planned',
+}
+
+const VIEW_TITLES: Record<AppView, string> = {
+  overview: 'OVERVIEW',
+  map: 'MARS INTELLIGENCE MAP',
+  terrain: 'TERRAIN EXPLORER',
+  planner: 'MISSION PLANNER',
+  resources: 'DATA CATALOGUE',
+}
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
+  constructor(props: { children: ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'An unexpected interface error occurred.' }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="content-wrap" role="alert">
+          <div className="live-processing">
+            <strong>Module recovery</strong>
+            <p>{this.state.message}</p>
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => this.setState({ hasError: false, message: '' })}
+            >
+              Reload section
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
 }
 
 function getSavedTheme(): Theme {
   try {
     const saved = localStorage.getItem('marsight-theme')
-    return themeNames.includes(saved as Theme) ? saved as Theme : 'system'
-  } catch { return 'system' }
+    return saved === 'light' || saved === 'dark' ? saved : 'dark'
+  } catch {
+    return 'dark'
+  }
 }
 
 function ThemeControl({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) {
-  return <div className="theme-control" role="group" aria-label="Color theme">
-    {themeNames.map((option) => <button key={option} type="button" onClick={() => onChange(option)} aria-pressed={theme === option} title={`${option[0].toUpperCase()}${option.slice(1)} theme`}>
-      {option === 'light' ? '☼' : option === 'dark' ? '☾' : '◐'}<span>{option}</span>
-    </button>)}
-  </div>
+  return (
+    <div className="theme-control" role="group" aria-label="Color theme">
+      {themeNames.map((option) => (
+        <button
+          key={option}
+          type="button"
+          onClick={() => onChange(option)}
+          aria-pressed={theme === option}
+          title={`${option[0].toUpperCase()}${option.slice(1)} theme`}
+        >
+          {option === 'light' ? '☼' : '☾'}
+          <span>{option}</span>
+        </button>
+      ))}
+    </div>
+  )
 }
 
 function Icon({ name }: { name: 'globe' | 'route' | 'spark' }) {
-  if (name === 'globe') return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-  if (name === 'route') return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h3a3 3 0 0 0 3-3V9a3 3 0 0 1 3-3"/></svg>
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-2.5L12 3Z"/><path d="m19 14 .8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z"/></svg>
+  if (name === 'globe') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+      </svg>
+    )
+  }
+  if (name === 'route') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="6" cy="18" r="2" />
+        <circle cx="18" cy="6" r="2" />
+        <path d="M8 18h3a3 3 0 0 0 3-3V9a3 3 0 0 1 3-3" />
+      </svg>
+    )
+  }
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m12 3 1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-2.5L12 3Z" />
+      <path d="m19 14 .8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z" />
+    </svg>
+  )
 }
 
 export function App() {
   const [theme, setTheme] = useState<Theme>(getSavedTheme)
-  const [view, setView] = useState<'overview' | 'terrain' | 'resources'>('overview')
+  const [view, setView] = useState<AppView>('overview')
+  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null)
+  const [healthChecked, setHealthChecked] = useState(false)
+
+  const [selectedCoord, setSelectedCoord] = useState<MarsCoordinate | null>(null)
+  const [focusTarget, setFocusTarget] = useState<GlobeFocusTarget | null>(null)
+  const [globeFootprints, setGlobeFootprints] = useState<GlobeFootprint[]>([])
+  const [routeWaypoints, setRouteWaypoints] = useState<RouteWaypoint[]>([])
+  const [catalogueBbox, setCatalogueBbox] = useState<string | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
     root.dataset.theme = theme
-    root.style.colorScheme = theme === 'system' ? '' : theme
-    try { localStorage.setItem('marsight-theme', theme) } catch { /* Theme still works for this session. */ }
+    root.style.colorScheme = theme
+    try {
+      localStorage.setItem('marsight-theme', theme)
+    } catch {
+      /* Theme still applies for the active session. */
+    }
   }, [theme])
 
-  return <div className="app-shell">
-    <aside className="sidebar">
-      <a className="brand" href="#overview" aria-label="MARSIGHT home">
-        <span className="brand-mark"><span /></span><span><strong>MARSIGHT</strong><small>PLANETARY EXPLORATION</small></span>
-      </a>
-      <div className="nav-label">WORKSPACE</div>
-      <nav aria-label="Main navigation" className="main-nav">
-        {[['Overview', '⌂'], ['Terrain explorer', '◎'], ['Mission planner', '⌁'], ['Data catalogue', '▤']].map(([label, icon]) => {
-          const enabled = label === 'Overview' || label === 'Terrain explorer' || label === 'Data catalogue'
-          const selected = label === 'Overview' ? view === 'overview' : label === 'Data catalogue' ? view === 'resources' : label === 'Terrain explorer' && view === 'terrain'
-          return <button key={label} type="button" className={`nav-item ${selected ? 'active' : ''}`} aria-current={selected ? 'page' : undefined} aria-disabled={!enabled} disabled={!enabled} title={!enabled ? 'Planned for a later build milestone' : undefined} onClick={() => { if (label === 'Overview') setView('overview'); else if (label === 'Data catalogue') setView('resources'); else if (label === 'Terrain explorer') setView('terrain') }}><span className="nav-icon">{icon}</span>{label}{!enabled && <span className="nav-soon">SOON</span>}</button>
-        })}
-      </nav>
-      <div className="sidebar-spacer" />
-      <div className="mission-card"><span className="eyebrow">MISSION WINDOW</span><strong>Exploration systems<br/>coming online</strong><span className="mission-track"><i /></span><small>Platform foundation · 01 / 04</small></div>
-      <div className="sidebar-foot"><span className="status-dot"/>Development environment <span className="version">v0.1</span></div>
-    </aside>
+  useEffect(() => {
+    const controller = new AbortController()
+    getBackendHealth(controller.signal)
+      .then((health) => setBackendHealth(health))
+      .catch(() => setBackendHealth(null))
+      .finally(() => setHealthChecked(true))
+    return () => controller.abort()
+  }, [])
 
-    <main id="overview" className="main-content">
-      <header className="topbar"><div className="breadcrumb">MARSIGHT <span>/</span> <b>{view === 'overview' ? 'OVERVIEW' : view === 'terrain' ? 'TERRAIN EXPLORER' : 'DATA CATALOGUE'}</b></div><div className="top-actions"><span className="connection-pill connected"><i/> Mars basemap connected</span><ThemeControl theme={theme} onChange={setTheme}/></div></header>
-      {view === 'terrain' ? <TerrainExplorer onBack={() => setView('overview')}/> : view === 'resources' ? <ResourceCatalogue onBack={() => setView('overview')}/> : <div className="content-wrap">
-        <section className="welcome-row"><div className="welcome-message"><div className="eyebrow warm"><span className="eyebrow-line"/>MISSION CONTROL <span className="eyebrow-muted">· SOL 001</span></div><h1>See the surface<br className="desktop-break"/> differently<span className="title-period">.</span></h1><p className="welcome-copy">A new perspective on the Red Planet. Explore terrain, surface data, and mission possibilities in one place.</p></div><Suspense fallback={<div className="globe-suspense" role="status">Preparing the Mars globe…</div>}><MarsGlobe/></Suspense></section>
+  const featureStatuses = useMemo(() => buildFeatureStatuses(backendHealth), [backendHealth])
 
-        <section className="mission-banner"><div className="banner-symbol"><span>✳</span></div><div className="banner-copy"><div><span className="live-tag"><i/> GLOBAL MARS BASEMAP</span><span className="banner-divider">/</span><span className="banner-meta">VIKING VIS · GLOBAL COLOR MOSAIC</span></div><h2>Your mission workspace is taking shape.</h2><p>The overview globe streams a global Mars basemap. Terrain Explorer remains illustrative; mission feeds and route analysis are not connected.</p></div><div className="banner-progress"><span>BUILD PROGRESS</span><strong>01 <small>/ 04</small></strong><div><i/></div></div></section>
+  const handleGlobeCoordSelect = useCallback((coord: MarsCoordinate) => {
+    setSelectedCoord(coord)
+  }, [])
 
-        <div className="section-heading"><div><span className="eyebrow">EXPLORE THE PLATFORM</span><h2>Mission intelligence</h2></div><span className="section-note">Capability status <i>·</i> Source aware</span></div>
-        <section className="feature-grid" aria-label="Platform capabilities">{featureStatuses.map((feature, index) => {
-          const icons = ['globe', 'route', 'spark'] as const
-          const accent = ['coral', 'blue', 'violet'][index % 3]
-          return <article className="feature-card" key={feature.id}>
-            <div className="feature-top"><span className={`feature-icon ${accent}`}><Icon name={icons[index % 3]}/></span><span className={`feature-status ${feature.state.toLowerCase()}`}>{stateLabel[feature.state]}</span></div>
-            <h3>{feature.label === 'Planetary map' ? 'Terrain explorer' : feature.label === 'Route planning' ? 'Mission planner' : feature.label}</h3>
-            <p>{feature.description}</p>
-            <div className="feature-bottom"><span className="data-state"><i/> {feature.dataState === 'not_connected' ? 'No data connected' : feature.dataState === 'connected' ? 'Basemap tiles connected' : feature.dataState}</span><button type="button" className="feature-arrow" aria-label={`Open ${feature.label}`} disabled={feature.state === 'PLANNED'} title={feature.state === 'PLANNED' ? 'Planned for a later build milestone' : undefined} onClick={() => feature.id === 'planetary-map' || feature.id === 'route-planning' ? setView('terrain') : undefined}>↗</button></div>
-          </article>
-        })}</section>
+  const handleAddWaypointFromMap = useCallback((coord: MarsCoordinate) => {
+    setRouteWaypoints((prev) => [
+      ...prev,
+      {
+        id: `map-wp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        label: `Map WP-${String(prev.length + 1).padStart(2, '0')}`,
+        latDeg: coord.latDeg,
+        lonDeg: coord.lonDeg,
+      },
+    ])
+  }, [])
 
-        <section className="provenance"><span className="provenance-icon">ⓘ</span><p><strong>Built for evidence-first exploration.</strong> This interface is an independent project and is not affiliated with NASA. No live mission data, scientific analysis, route calculations, or safety assessments are currently provided.</p><span className="provenance-mark">M·</span></section>
-        <footer><span>© 2026 MARSIGHT · INDEPENDENT PLANETARY EXPLORATION</span><span>BUILT WITH CURIOSITY <i>✳</i></span></footer>
-      </div>}
-    </main>
-  </div>
+  const handleViewRouteOnGlobe = useCallback((coverage: DatasetsResponse | null) => {
+    if (coverage) {
+      const fps: GlobeFootprint[] = coverage.items
+        .filter((item): item is DatasetItem & { bbox: [number, number, number, number] } =>
+          Array.isArray(item.bbox) && item.bbox.length === 4,
+        )
+        .map((item) => ({
+          id: `${item.collection}:${item.item_id}`,
+          label: item.item_id,
+          collection: item.collection,
+          bbox: [item.bbox[0], item.bbox[1], item.bbox[2], item.bbox[3]],
+        }))
+      setGlobeFootprints(fps)
+    }
+    if (routeWaypoints.length > 0) {
+      setFocusTarget({
+        latDeg: routeWaypoints[0].latDeg,
+        lonDeg: routeWaypoints[0].lonDeg,
+        heightMeters: 1_550_000,
+        seq: Date.now(),
+      })
+    }
+    setView('map')
+  }, [routeWaypoints])
+
+  const handleShowDatasetOnGlobe = useCallback((item: DatasetItem) => {
+    if (!item.bbox || item.bbox.length !== 4) return
+    const [minLon, minLat, maxLon, maxLat] = item.bbox
+    setGlobeFootprints([
+      {
+        id: `${item.collection}:${item.item_id}`,
+        label: item.item_id,
+        collection: item.collection,
+        bbox: [minLon, minLat, maxLon, maxLat],
+        selected: true,
+      },
+    ])
+    setFocusTarget({
+      latDeg: (minLat + maxLat) / 2,
+      lonDeg: (minLon + maxLon) / 2,
+      heightMeters: 1_500_000,
+      label: item.item_id,
+      seq: Date.now(),
+    })
+    setView('map')
+  }, [])
+
+  const openFeature = useCallback((id: string) => {
+    if (id === 'planetary-map') setView('map')
+    else if (id === 'dataset-discovery') setView('resources')
+    else if (id === 'terrain-analysis' || id === 'mission-assistant') setView('terrain')
+    else if (id === 'route-planning') setView('planner')
+  }, [])
+
+  const globeActive = view === 'overview' || view === 'map'
+  const navItems: Array<{ id: AppView; label: string; icon: string; badge?: string }> = [
+    { id: 'overview', label: 'Overview', icon: '⌂' },
+    { id: 'map', label: 'Mars map', icon: '◉', badge: '3D' },
+    { id: 'terrain', label: 'Terrain explorer', icon: '◎' },
+    { id: 'planner', label: 'Mission planner', icon: '⌁' },
+    { id: 'resources', label: 'Data catalogue', icon: '▤' },
+  ]
+
+  const readySubsystemCount =
+    1 + // Mars globe
+    (backendHealth?.datasets?.stac_configured ? 1 : 0) +
+    (backendHealth?.raster?.status === 'ready' ? 1 : 0) +
+    (backendHealth?.ai?.enabled ? 1 : 0)
+
+  return (
+    <div className="app-shell">
+      <SpaceCursorField />
+
+      <aside className="sidebar">
+        <a
+          className="brand"
+          href="#overview"
+          aria-label="MARSIGHT home"
+          onClick={(e) => {
+            e.preventDefault()
+            setView('overview')
+          }}
+        >
+          <span className="brand-mark" aria-hidden="true" />
+          <span>
+            <strong>MARSIGHT</strong>
+            <small>PLANETARY INTELLIGENCE</small>
+          </span>
+        </a>
+
+        <div className="nav-label">WORKSPACE</div>
+        <nav aria-label="Main navigation" className="main-nav">
+          {navItems.map((item) => {
+            const selected = view === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`nav-item ${selected ? 'active' : ''}`}
+                aria-current={selected ? 'page' : undefined}
+                onClick={() => setView(item.id)}
+              >
+                <span className="nav-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                {item.label}
+                {item.badge && <span className="nav-badge">{item.badge}</span>}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="sidebar-spacer" />
+        <div className="mission-card">
+          <span className="eyebrow">SYSTEM READINESS</span>
+          <strong>
+            {backendHealth
+              ? backendHealth.raster?.status === 'ready'
+                ? 'Full terrain & STAC pipeline online'
+                : 'Basemap & STAC online · raster unconfigured'
+              : healthChecked
+                ? 'Basemap active · API unreachable'
+                : 'Checking backend readiness…'}
+          </strong>
+          <span className="mission-track">
+            <i style={{ width: `${(readySubsystemCount / 4) * 100}%` }} />
+          </span>
+          <small>
+            Subsystems active · {String(readySubsystemCount).padStart(2, '0')} / 04
+          </small>
+        </div>
+
+        <div className="sidebar-foot">
+          <span className={`status-dot ${backendHealth ? '' : 'offline'}`} />
+          {backendHealth ? 'API connected' : 'Client standalone'}
+          <span className="version">v0.2</span>
+        </div>
+      </aside>
+
+      <main id="overview" className="main-content">
+        <header className="topbar">
+          <div className="breadcrumb">
+            MARSIGHT <span>/</span> <b>{VIEW_TITLES[view]}</b>
+          </div>
+          <div className="top-actions">
+            <span className={`connection-pill ${backendHealth ? 'connected' : 'offline'}`}>
+              <i />
+              {backendHealth
+                ? `API online · STAC ${backendHealth.datasets?.stac_configured ? 'ready' : 'unset'}`
+                : healthChecked
+                  ? 'API offline · Basemap streaming'
+                  : 'Checking API…'}
+            </span>
+            <ThemeControl theme={theme} onChange={setTheme} />
+          </div>
+        </header>
+
+        {/* Persistent Mars Globe Stage: never unmounted across views */}
+        <div
+          className={`globe-stage-shell ${
+            view === 'overview' ? 'in-overview' : view === 'map' ? 'in-map' : 'in-hidden'
+          }`}
+        >
+          <div className={`hero-stage ${view === 'map' ? 'is-map' : 'is-overview'}`}>
+            {view === 'overview' && (
+              <div className="welcome-message">
+                <div className="eyebrow warm">
+                  <span className="eyebrow-line" />
+                  PLANETARY EXPLORATION <span className="eyebrow-muted">· MARS 2000</span>
+                </div>
+                <h1>
+                  Explore the Red Planet<span className="title-period">.</span>
+                </h1>
+                <p className="welcome-copy">
+                  An integrated Mars exploration planning environment combining 3D ellipsoid visualization, USGS STAC
+                  dataset discovery, NoData-aware HiRISE terrain analysis, and geodesic traverse planning.
+                </p>
+                <div className="hero-actions">
+                  <button type="button" className="primary-action" onClick={() => setView('map')}>
+                    Open Mars Intelligence Map
+                  </button>
+                  <button type="button" className="secondary-action" onClick={() => setView('terrain')}>
+                    Terrain &amp; Geology
+                  </button>
+                </div>
+                <div className="hero-telemetry-strip">
+                  <div>
+                    <span>ELLIPSOID RADII</span>
+                    <strong>3,396.19 × 3,376.20 km</strong>
+                  </div>
+                  <div>
+                    <span>SURFACE BASEMAP</span>
+                    <strong>Viking VIS 232 m/px</strong>
+                  </div>
+                  <div>
+                    <span>SELECTED COORD</span>
+                    <strong>
+                      {selectedCoord
+                        ? `${selectedCoord.latDeg.toFixed(2)}°, ${selectedCoord.lonDeg.toFixed(2)}°`
+                        : 'Click globe to sample'}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <Suspense
+              fallback={
+                <div className="globe-loading-overlay" role="status">
+                  <div className="globe-spinner" aria-hidden="true" />
+                  <strong>INITIALIZING PLANETARY VISUALIZATION</strong>
+                </div>
+              }
+            >
+              <MarsGlobe
+                mode={view === 'map' ? 'map' : 'overview'}
+                active={globeActive}
+                footprints={globeFootprints}
+                routeWaypoints={routeWaypoints}
+                focusTarget={focusTarget}
+                selectedCoordinate={selectedCoord}
+                onCoordinateSelect={handleGlobeCoordSelect}
+                onModeChange={(nextMode) => setView(nextMode)}
+              />
+            </Suspense>
+
+            {view === 'map' && (
+              <MarsIntelligencePanel
+                selectedCoord={selectedCoord}
+                onSelectPreset={(target) => {
+                  setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
+                  setFocusTarget(target)
+                }}
+                onAddWaypointFromMap={handleAddWaypointFromMap}
+                onFootprintsDiscovered={setGlobeFootprints}
+                onInspectInCatalogue={(bbox) => {
+                  setCatalogueBbox(bbox)
+                  setView('resources')
+                }}
+              />
+            )}
+          </div>
+        </div>
+
+        <ErrorBoundary>
+          {view === 'overview' && (
+            <div className="content-wrap">
+              <section className="mission-banner">
+                <div className="banner-symbol">
+                  <span>✳</span>
+                </div>
+                <div className="banner-copy">
+                  <div>
+                    <span className="live-tag">
+                      <i /> GLOBAL MARS BASEMAP
+                    </span>
+                    <span className="banner-divider">/</span>
+                    <span className="banner-meta">VIKING VIS GLOBAL COLOR MOSAIC · MARS 2000 ELLIPSOID</span>
+                  </div>
+                  <h2>Evidence-first planetary exploration workspace.</h2>
+                  <p>
+                    {backendHealth
+                      ? `FastAPI backend is online (${backendHealth.service} v${backendHealth.version}). USGS STAC discovery is ready; HiRISE pixel analysis is ${backendHealth.raster?.status ?? 'unconfigured'}.`
+                      : 'The 3D Mars globe streams NASA Mars Trek tiles directly. Connect the MARSIGHT FastAPI backend for STAC discovery, HiRISE DTM processing, and optional AI terrain summaries.'}
+                  </p>
+                </div>
+                <div className="banner-progress">
+                  <span>ACTIVE MODULES</span>
+                  <strong>
+                    {String(readySubsystemCount).padStart(2, '0')} <small>/ 04</small>
+                  </strong>
+                  <div>
+                    <i style={{ width: `${(readySubsystemCount / 4) * 100}%` }} />
+                  </div>
+                </div>
+              </section>
+
+              <div className="section-heading">
+                <div>
+                  <span className="eyebrow">PLATFORM CAPABILITIES</span>
+                  <h2>Mission intelligence</h2>
+                </div>
+                <span className="section-note">
+                  Live status <i>·</i> Source aware
+                </span>
+              </div>
+
+              <section className="feature-grid" aria-label="Platform capabilities">
+                {featureStatuses.map((feature, index) => {
+                  const icons = ['globe', 'route', 'spark'] as const
+                  const accent = ['coral', 'blue', 'violet'][index % 3]
+                  return (
+                    <article className="feature-card" key={feature.id}>
+                      <div className="feature-top">
+                        <span className={`feature-icon ${accent}`}>
+                          <Icon name={icons[index % 3]} />
+                        </span>
+                        <span className={`feature-status ${feature.state.toLowerCase()}`}>
+                          {stateLabel[feature.state]}
+                        </span>
+                      </div>
+                      <h3>{feature.label}</h3>
+                      <p>{feature.description}</p>
+                      <div className="feature-bottom">
+                        <span className={`data-state ${feature.dataState === 'connected' ? 'connected' : ''}`}>
+                          <i />{' '}
+                          {feature.dataState === 'connected'
+                            ? 'Source connected'
+                            : feature.dataState === 'not_connected'
+                              ? 'Not configured'
+                              : feature.dataState === 'sample'
+                                ? 'Client geodesy'
+                                : 'Status unknown'}
+                        </span>
+                        <button
+                          type="button"
+                          className="feature-arrow"
+                          aria-label={`Open ${feature.label}`}
+                          onClick={() => openFeature(feature.id)}
+                        >
+                          ↗
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
+              </section>
+
+              <section className="provenance">
+                <span className="provenance-icon">ⓘ</span>
+                <p>
+                  <strong>Independent planetary science software.</strong> MARSIGHT is not affiliated with NASA or
+                  USGS. Ellipsoid geodesy and STAC discovery are distinguished from local DTM pixel processing and
+                  illustrative mission-planning baselines. No output certifies landing or astronaut safety.
+                </p>
+                <span className="provenance-mark">M·</span>
+              </section>
+
+              <footer>
+                <span>© 2026 MARSIGHT · AN INTEGRATED MARS EXPLORATION PLANNING SYSTEM</span>
+                <span>
+                  EVIDENCE FIRST <i>✳</i>
+                </span>
+              </footer>
+            </div>
+          )}
+
+          {view === 'terrain' && (
+            <TerrainExplorer onBack={() => setView('overview')} backendHealth={backendHealth} />
+          )}
+
+          {view === 'planner' && (
+            <MissionPlanner
+              onBack={() => setView('overview')}
+              waypoints={routeWaypoints}
+              onChangeWaypoints={setRouteWaypoints}
+              onViewRouteOnGlobe={handleViewRouteOnGlobe}
+              backendHealth={backendHealth}
+            />
+          )}
+
+          {view === 'resources' && (
+            <ResourceCatalogue
+              onBack={() => setView('overview')}
+              initialBbox={catalogueBbox}
+              onShowOnGlobe={handleShowDatasetOnGlobe}
+            />
+          )}
+        </ErrorBoundary>
+      </main>
+    </div>
+  )
 }
