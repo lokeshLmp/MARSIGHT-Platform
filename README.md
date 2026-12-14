@@ -15,7 +15,8 @@ A planetary exploration platform combining 3D Mars visualization, geospatial int
 [**Platform Repository**](https://github.com/lokeshLmp/MARSIGHT-Platform)
 
 </div>
----
+
+
 
 ## 01 — The Vision
 
