@@ -158,7 +158,7 @@ export function MarsIntelligencePanel({
                     <strong>{item.item_id}</strong>
                     <span>
                       {item.instrument || item.collection}
-                      {item.resolution_m != null ? ` · ${item.resolution_m} m` : ''}
+                      {item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m` : ''}
                     </span>
                   </div>
                   <button type="button" onClick={() => onInspectInCatalogue(bboxString)}>

@@ -12,7 +12,6 @@ import {
   ImageryLayer,
   Math as CesiumMath,
   PolygonHierarchy,
-  Rectangle,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
   UrlTemplateImageryProvider,
@@ -389,21 +388,45 @@ export function MarsGlobe({
       const [minLon, minLat, maxLon, maxLat] = fp.bbox
       if (minLon >= maxLon || minLat >= maxLat) continue
       const isSelected = Boolean(fp.selected)
-      const rect = Rectangle.fromDegrees(minLon, minLat, maxLon, maxLat)
-      const entity = viewer.entities.add({
+      const isHirise = fp.collection.includes('hirise')
+      const baseColor = isSelected
+        ? Color.fromCssColorString('#ff9c7a')
+        : isHirise
+          ? Color.fromCssColorString('#f27554')
+          : Color.fromCssColorString('#74a9c8')
+      const ringPositions = Cartesian3.fromDegreesArrayHeights(
+        [
+          minLon, minLat, 2500,
+          maxLon, minLat, 2500,
+          maxLon, maxLat, 2500,
+          minLon, maxLat, 2500,
+          minLon, minLat, 2500,
+        ],
+        MARS_ELLIPSOID,
+      )
+      const polyEntity = viewer.entities.add({
         name: fp.label,
-        rectangle: {
-          coordinates: rect,
-          material: (isSelected ? Color.fromCssColorString('#f27554') : Color.fromCssColorString('#74a9c8')).withAlpha(
-            isSelected ? 0.28 : 0.14,
-          ),
-          outline: true,
-          outlineColor: isSelected ? Color.fromCssColorString('#ff9c7a') : Color.fromCssColorString('#74a9c8'),
-          outlineWidth: isSelected ? 2 : 1,
-          height: 1500,
+        polygon: {
+          hierarchy: new PolygonHierarchy(ringPositions.slice(0, 4)),
+          material: baseColor.withAlpha(isSelected ? 0.34 : 0.2),
+          perPositionHeight: true,
+        },
+        polyline: {
+          positions: ringPositions,
+          width: isSelected ? 2.5 : 1.75,
+          material: baseColor,
         },
       })
-      overlayEntitiesRef.current.push(entity)
+      const centerPoint = viewer.entities.add({
+        position: Cartesian3.fromDegrees((minLon + maxLon) / 2, (minLat + maxLat) / 2, 4000, MARS_ELLIPSOID),
+        point: {
+          pixelSize: isSelected ? 8 : 6,
+          color: baseColor,
+          outlineColor: Color.fromCssColorString('#0b0d13'),
+          outlineWidth: 1.5,
+        },
+      })
+      overlayEntitiesRef.current.push(polyEntity, centerPoint)
     }
 
     if (routeWaypoints.length > 0) {
@@ -581,42 +604,45 @@ export function MarsGlobe({
           </div>
         )}
 
-        <div className="globe-hud-top-left" aria-live="polite">
-          <span>
-            {hoverCoord
-              ? `CURSOR ${formatLat(hoverCoord.latDeg)} · ${formatLon(hoverCoord.lonDeg)}`
-              : `ORBIT ALT ${cameraAltitudeKm.toLocaleString()} KM`}
-          </span>
-        </div>
+        <div className="globe-hud-bar">
+          <div className="globe-hud-top-left" aria-live="polite">
+            <span>
+              {hoverCoord
+                ? `CURSOR ${formatLat(hoverCoord.latDeg)} · ${formatLon(hoverCoord.lonDeg)}`
+                : `ORBIT ALT ${cameraAltitudeKm.toLocaleString()} KM`}
+            </span>
+          </div>
 
-        <div className="globe-controls" role="toolbar" aria-label="Mars globe camera controls">
-          <button
-            type="button"
-            onClick={() => setAutoRotate((prev) => !prev)}
-            aria-pressed={!autoRotate}
-            title={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
-          >
-            {autoRotate ? '❚❚' : '▶'}
-          </button>
-          <button type="button" onClick={() => zoomBy(0.32)} title="Zoom in" aria-label="Zoom in">
-            +
-          </button>
-          <button type="button" onClick={() => zoomBy(-0.38)} title="Zoom out" aria-label="Zoom out">
-            −
-          </button>
-          <button type="button" onClick={resetView} title="Reset Mars view" aria-label="Reset Mars view">
-            ⌖
-          </button>
-          {onModeChange && mode === 'overview' && (
+          <div className="globe-controls" role="toolbar" aria-label="Mars globe camera controls">
             <button
               type="button"
-              className="globe-expand-btn"
-              onClick={() => onModeChange('map')}
-              title="Open full Mars Intelligence Map"
+              onClick={() => setAutoRotate((prev) => !prev)}
+              aria-pressed={!autoRotate}
+              aria-label={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
+              title={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
             >
-              Expand ↗
+              {autoRotate ? '❚❚' : '▶'}
             </button>
-          )}
+            <button type="button" onClick={() => zoomBy(0.32)} title="Zoom in" aria-label="Zoom in">
+              +
+            </button>
+            <button type="button" onClick={() => zoomBy(-0.38)} title="Zoom out" aria-label="Zoom out">
+              −
+            </button>
+            <button type="button" onClick={resetView} title="Reset Mars view" aria-label="Reset Mars view">
+              ⌖
+            </button>
+            {onModeChange && mode === 'overview' && (
+              <button
+                type="button"
+                className="globe-expand-btn"
+                onClick={() => onModeChange('map')}
+                title="Open full Mars Intelligence Map"
+              >
+                Expand ↗
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="globe-instructions" aria-hidden="true">

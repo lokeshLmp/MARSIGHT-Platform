@@ -651,7 +651,12 @@ export function TerrainExplorer({
               placeholder="e.g., Summarize slope distribution and NoData uncertainty in this window"
             />
           </label>
-          <button type="button" className="assistant-button" onClick={explainTerrain} disabled={assistantLoading}>
+          <button
+            type="button"
+            className={aiConfigured && liveStatistics ? 'assistant-button' : 'secondary-action'}
+            onClick={explainTerrain}
+            disabled={assistantLoading}
+          >
             {assistantLoading ? 'Preparing scientific context…' : 'Explain measured terrain'}
           </button>
         </div>
