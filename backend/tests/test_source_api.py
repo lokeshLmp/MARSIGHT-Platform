@@ -303,6 +303,24 @@ class DtmMetadata(Harness):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["collection"], CTX_DTM_COLLECTION)
 
+    def test_ctx_geoid_adjusted_dem_asset_resolved(self):
+        ctx_feature = make_feature("CTX_A", gsd=20.16, with_dtm=False)
+        ctx_href = ASSET_URL.replace("DTM_A.tif", "CTX_A_geoid_adjusted_dem.tif")
+        ctx_feature["assets"]["geoid_adjusted_dem"] = {
+            "href": ctx_href,
+            "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+            "title": "CTX GeoID Adjusted DEM",
+            "roles": ["data"],
+        }
+        stac = FakeStac(items={(CTX_DTM_COLLECTION, "CTX_A"): ctx_feature})
+        r = self.client(stac, reader=lambda _u: dict(FACTS, res=[20.16, 20.16])).get("/dtm/CTX_A/metadata", params={"collection": "ctx_dtm"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.reader_calls, [ctx_href])
+        self.assertEqual(r.json()["asset"]["key"], "geoid_adjusted_dem")
+        # Without explicit DEM key in HiRISE, still refuses to guess hillshade
+        r_hirise = self.client(FakeStac(items={(HIRISE_DTM_COLLECTION, "CTX_A"): ctx_feature})).get("/dtm/CTX_A/metadata")
+        self.assertEqual(r_hirise.status_code, 404)
+
     def test_full_stac_collection_id_accepted_for_metadata(self):
         from backend.science_api.routers import dtm_metadata
         stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_A"): make_feature("DTM_A")})

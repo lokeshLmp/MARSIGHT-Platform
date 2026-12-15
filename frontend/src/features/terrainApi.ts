@@ -68,6 +68,11 @@ export type TerrainWindowAnalysis = {
   elevation_units?: string | null
   elevation_units_confirmed?: boolean
   stac_statistics?: { minimum?: number; maximum?: number; mean?: number; stddev?: number; valid_percent?: number } | null
+  sampled_col?: number | null
+  sampled_row?: number | null
+  sampled_lon_deg?: number | null
+  sampled_lat_deg?: number | null
+  lonlat_bounds?: number[] | null
   elevation: (number | null)[][]
   slope_degrees: (number | null)[][]
   aspect_degrees_clockwise_from_north: (number | null)[][]
@@ -88,7 +93,8 @@ export type ElevationProfile = {
   asset_url?: string
   elevation_units?: string | null
   elevation_units_confirmed?: boolean
-  samples: { column: number; row: number; distance_crs_units: number; elevation: number | null }[]
+  lonlat_bounds?: number[] | null
+  samples: { column: number; row: number; distance_crs_units: number; distance_m?: number | null; elevation: number | null }[]
   processing_ms?: number | null
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
@@ -211,6 +217,40 @@ export function getRemoteCogWindow(
   )
 }
 
+export function getRemoteCogWindowAt(
+  params: {
+    itemId: string
+    collection: string
+    lonDeg: number
+    latDeg: number
+    width: number
+    height: number
+    sunAzimuthDeg?: number
+    sunAltitudeDeg?: number
+  },
+  signal?: AbortSignal,
+): Promise<TerrainWindowAnalysis> {
+  const query = new URLSearchParams({
+    collection: params.collection,
+    lon_deg: String(params.lonDeg),
+    lat_deg: String(params.latDeg),
+    width: String(params.width),
+    height: String(params.height),
+    sun_azimuth_deg: String(params.sunAzimuthDeg ?? 315),
+    sun_altitude_deg: String(params.sunAltitudeDeg ?? 45),
+  })
+  return apiFetchJson<TerrainWindowAnalysis>(
+    `/api/v1/dtm/${encodeURIComponent(params.itemId)}/cog-window-at?${query.toString()}`,
+    {
+      signal,
+      timeoutMs: 45_000,
+      statusMessages: REMOTE_COG_MESSAGES,
+      networkErrorMessage:
+        'The MARSIGHT API is currently unavailable. Geographic GeoTIFF coordinate sampling cannot be reached.',
+    },
+  )
+}
+
 export function getElevationProfile(
   startCol: number,
   startRow: number,
@@ -262,6 +302,38 @@ export function getRemoteCogProfile(
       statusMessages: REMOTE_COG_MESSAGES,
       networkErrorMessage:
         'The MARSIGHT API is currently unavailable. Remote GeoTIFF profile sampling cannot be reached.',
+    },
+  )
+}
+
+export function getRemoteCogProfileBetween(
+  params: {
+    itemId: string
+    collection: string
+    startLonDeg: number
+    startLatDeg: number
+    endLonDeg: number
+    endLatDeg: number
+    samples?: number
+  },
+  signal?: AbortSignal,
+): Promise<ElevationProfile> {
+  const query = new URLSearchParams({
+    collection: params.collection,
+    start_lon_deg: String(params.startLonDeg),
+    start_lat_deg: String(params.startLatDeg),
+    end_lon_deg: String(params.endLonDeg),
+    end_lat_deg: String(params.endLatDeg),
+    samples: String(params.samples ?? 128),
+  })
+  return apiFetchJson<ElevationProfile>(
+    `/api/v1/dtm/${encodeURIComponent(params.itemId)}/cog-profile-between?${query.toString()}`,
+    {
+      signal,
+      timeoutMs: 45_000,
+      statusMessages: REMOTE_COG_MESSAGES,
+      networkErrorMessage:
+        'The MARSIGHT API is currently unavailable. Geographic GeoTIFF profile sampling cannot be reached.',
     },
   )
 }

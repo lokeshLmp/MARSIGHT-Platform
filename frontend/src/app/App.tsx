@@ -570,6 +570,8 @@ export function App() {
               onBack={() => setView('overview')}
               connectivity={connectivity}
               selectedCogTarget={selectedCogTarget}
+              selectedCoord={selectedCoord}
+              routeWaypoints={routeWaypoints}
               onWindowComputed={setLatestTerrainWindow}
             />
           )}

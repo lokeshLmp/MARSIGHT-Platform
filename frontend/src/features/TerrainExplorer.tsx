@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
+import type { MarsCoordinate } from '../shared/planetaryMath'
 import { hiriseDtmReference } from './hiriseDtmReference'
 import {
   getElevationProfile,
   getProductProvenance,
   getRemoteCogProfile,
+  getRemoteCogProfileBetween,
   getRemoteCogWindow,
+  getRemoteCogWindowAt,
   getTerrainStatistics,
   getTerrainWindow,
   listRegisteredProducts,
@@ -29,6 +32,7 @@ export type CogAnalysisTarget = {
   itemId: string
   collection: string
   label?: string
+  centerCoord?: MarsCoordinate
 }
 
 const PRESET_COG_TARGETS: CogAnalysisTarget[] = [
@@ -36,11 +40,13 @@ const PRESET_COG_TARGETS: CogAnalysisTarget[] = [
     itemId: REGISTERED_PRODUCT_ID,
     collection: 'mro_hirise_socet_dtms',
     label: 'South Polar Residual Cap · HiRISE (2 m/px)',
+    centerCoord: { latDeg: -87.9, lonDeg: -114.5 },
   },
   {
     itemId: 'DTEED_042328_1985_033150_1985_A01',
     collection: 'mro_hirise_socet_dtms',
     label: 'Jezero Crater · HiRISE (2 m/px)',
+    centerCoord: { latDeg: 18.1555, lonDeg: 78.208 },
   },
 ]
 
@@ -233,9 +239,12 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
     )
   }
 
+  const validMetrics = profile.samples.some((s) => s.distance_m != null)
+  const metricValues = profile.samples.map((s) => s.distance_m ?? s.distance_crs_units)
   const minE = Math.min(...validValues)
   const maxE = Math.max(...validValues)
-  const maxD = Math.max(...profile.samples.map((s) => s.distance_crs_units), 1)
+  const maxD = Math.max(...metricValues, 1)
+  const unitTag = validMetrics ? 'm' : 'CRS'
   const spanE = maxE - minE || 1
 
   const segments: string[] = []
@@ -248,7 +257,8 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
       }
       return
     }
-    const x = 44 + (sample.distance_crs_units / maxD) * 536
+    const dist = sample.distance_m ?? sample.distance_crs_units
+    const x = 44 + (dist / maxD) * 536
     const y = 148 - ((sample.elevation - minE) / spanE) * 124
     current.push(`${x.toFixed(1)},${y.toFixed(1)}`)
   })
@@ -264,8 +274,8 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
         <text x="6" y="28" fill="var(--faint)" fontSize="10">{maxE.toFixed(1)}m</text>
         <text x="6" y="90" fill="var(--faint)" fontSize="10">{((minE + maxE) / 2).toFixed(1)}m</text>
         <text x="6" y="150" fill="var(--faint)" fontSize="10">{minE.toFixed(1)}m</text>
-        <text x="44" y="166" fill="var(--faint)" fontSize="10">0 CRS</text>
-        <text x="515" y="166" fill="var(--faint)" fontSize="10">{maxD.toFixed(1)} CRS</text>
+        <text x="44" y="166" fill="var(--faint)" fontSize="10">0 {unitTag}</text>
+        <text x="515" y="166" fill="var(--faint)" fontSize="10">{maxD.toFixed(1)} {unitTag}</text>
         {segments.map((pts, idx) => (
           <polyline
             key={idx}
@@ -280,7 +290,7 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
       </svg>
       <p className="live-profile-meta">
         LIVE · {validValues.length}/{profile.samples.length} valid samples · {minE.toFixed(2)} m to {maxE.toFixed(2)} m
-        · distances in raw raster CRS units (breaks indicate NoData gaps)
+        · {validMetrics ? 'projected metric CRS distance' : 'distances in raw raster CRS units'} (breaks indicate NoData gaps)
         {profile.processing_ms != null ? ` · ${profile.processing_ms.toFixed(0)} ms` : ''} ·{' '}
         {new Date(profile.provenance.processed_at).toLocaleString()}
       </p>
@@ -292,11 +302,15 @@ export function TerrainExplorer({
   onBack,
   connectivity,
   selectedCogTarget,
+  selectedCoord,
+  routeWaypoints,
   onWindowComputed,
 }: {
   onBack: () => void
   connectivity: ConnectivitySnapshot & { retry: () => void }
   selectedCogTarget?: CogAnalysisTarget | null
+  selectedCoord?: MarsCoordinate | null
+  routeWaypoints?: Array<MarsCoordinate & { label?: string }>
   onWindowComputed?: (windowData: TerrainWindowAnalysis) => void
 }) {
   const [activeTarget, setActiveTarget] = useState<CogAnalysisTarget>(
@@ -309,6 +323,25 @@ export function TerrainExplorer({
       setProfile(null)
     }
   }, [selectedCogTarget])
+
+  const [windowMode, setWindowMode] = useState<'pixel' | 'geo'>('pixel')
+  const [geoInput, setGeoInput] = useState(() => ({
+    lonDeg: selectedCoord ? selectedCoord.lonDeg.toFixed(4) : '-114.5000',
+    latDeg: selectedCoord ? selectedCoord.latDeg.toFixed(4) : '-87.9000',
+  }))
+  useEffect(() => {
+    if (selectedCoord) {
+      setGeoInput({ lonDeg: selectedCoord.lonDeg.toFixed(4), latDeg: selectedCoord.latDeg.toFixed(4) })
+    }
+  }, [selectedCoord])
+
+  const [profileMode, setProfileMode] = useState<'pixel' | 'geo'>('pixel')
+  const [profileGeo, setProfileGeo] = useState({
+    startLonDeg: '-114.5200',
+    startLatDeg: '-87.9050',
+    endLonDeg: '-114.4800',
+    endLatDeg: '-87.8950',
+  })
 
   const [liveStatistics, setLiveStatistics] = useState<TerrainStatistics | null>(null)
   const [statisticsError, setStatisticsError] = useState<string | null>(null)
@@ -388,22 +421,12 @@ export function TerrainExplorer({
     setWindowLoading(true)
     setWindowError(null)
     try {
-      const colOff = Number(windowInput.colOff)
-      const rowOff = Number(windowInput.rowOff)
       const width = Number(windowInput.width)
       const height = Number(windowInput.height)
       const azimuth = Number(windowInput.azimuth)
       const altitude = Number(windowInput.altitude)
-      if (
-        ![colOff, rowOff, width, height].every(Number.isInteger) ||
-        colOff < 0 ||
-        rowOff < 0 ||
-        width < 3 ||
-        height < 3 ||
-        width > 128 ||
-        height > 128
-      ) {
-        throw new Error('Window offset must be >= 0 and dimensions must be integers between 3 and 128 pixels.')
+      if (![width, height].every(Number.isInteger) || width < 3 || height < 3 || width > 128 || height > 128) {
+        throw new Error('Window dimensions must be integers between 3 and 128 pixels.')
       }
       if (
         !Number.isFinite(azimuth) ||
@@ -415,19 +438,50 @@ export function TerrainExplorer({
       ) {
         throw new Error('Sun azimuth must be in [0, 360) and altitude in (0, 90] degrees.')
       }
-
-      const result = useLocalHostRaster
-        ? await getTerrainWindow({ colOff, rowOff, width, height, sunAzimuthDeg: azimuth, sunAltitudeDeg: altitude })
-        : await getRemoteCogWindow({
-            itemId: activeTarget.itemId,
-            collection: activeTarget.collection,
-            colOff,
-            rowOff,
-            width,
-            height,
-            sunAzimuthDeg: azimuth,
-            sunAltitudeDeg: altitude,
-          })
+      let result: TerrainWindowAnalysis
+      if (windowMode === 'geo') {
+        const lonDeg = Number(geoInput.lonDeg)
+        const latDeg = Number(geoInput.latDeg)
+        if (!Number.isFinite(lonDeg) || lonDeg < -180 || lonDeg > 180) {
+          throw new Error('Longitude must be between -180° and +180° (east-positive).')
+        }
+        if (!Number.isFinite(latDeg) || latDeg < -90 || latDeg > 90) {
+          throw new Error('Latitude must be between -90° and +90°.')
+        }
+        result = await getRemoteCogWindowAt({
+          itemId: activeTarget.itemId,
+          collection: activeTarget.collection,
+          lonDeg,
+          latDeg,
+          width,
+          height,
+          sunAzimuthDeg: azimuth,
+          sunAltitudeDeg: altitude,
+        })
+        setWindowInput((curr) => ({
+          ...curr,
+          colOff: String(result.col_off),
+          rowOff: String(result.row_off),
+        }))
+      } else {
+        const colOff = Number(windowInput.colOff)
+        const rowOff = Number(windowInput.rowOff)
+        if (!Number.isInteger(colOff) || !Number.isInteger(rowOff) || colOff < 0 || rowOff < 0) {
+          throw new Error('Pixel offsets col_off and row_off must be non-negative integers.')
+        }
+        result = useLocalHostRaster
+          ? await getTerrainWindow({ colOff, rowOff, width, height, sunAzimuthDeg: azimuth, sunAltitudeDeg: altitude })
+          : await getRemoteCogWindow({
+              itemId: activeTarget.itemId,
+              collection: activeTarget.collection,
+              colOff,
+              rowOff,
+              width,
+              height,
+              sunAzimuthDeg: azimuth,
+              sunAltitudeDeg: altitude,
+            })
+      }
       setWindowData(result)
       onWindowComputed?.(result)
     } catch (error) {
@@ -443,20 +497,42 @@ export function TerrainExplorer({
     setProfileError(null)
     setProfile(null)
     try {
-      const coordinates = Object.values(profilePixels).map((value) => Number(value))
-      if (coordinates.some((value) => !Number.isInteger(value) || value < 0)) {
-        throw new Error('Enter non-negative integer pixel coordinates.')
+      let result: ElevationProfile
+      if (profileMode === 'geo') {
+        const sLon = Number(profileGeo.startLonDeg)
+        const sLat = Number(profileGeo.startLatDeg)
+        const eLon = Number(profileGeo.endLonDeg)
+        const eLat = Number(profileGeo.endLatDeg)
+        if (![sLon, eLon].every((v) => Number.isFinite(v) && v >= -180 && v <= 180)) {
+          throw new Error('Start and end longitudes must be within [-180°, +180°].')
+        }
+        if (![sLat, eLat].every((v) => Number.isFinite(v) && v >= -90 && v <= 90)) {
+          throw new Error('Start and end latitudes must be within [-90°, +90°].')
+        }
+        result = await getRemoteCogProfileBetween({
+          itemId: activeTarget.itemId,
+          collection: activeTarget.collection,
+          startLonDeg: sLon,
+          startLatDeg: sLat,
+          endLonDeg: eLon,
+          endLatDeg: eLat,
+        })
+      } else {
+        const coordinates = Object.values(profilePixels).map((value) => Number(value))
+        if (coordinates.some((value) => !Number.isInteger(value) || value < 0)) {
+          throw new Error('Enter non-negative integer pixel coordinates.')
+        }
+        result = useLocalHostRaster
+          ? await getElevationProfile(coordinates[0], coordinates[1], coordinates[2], coordinates[3])
+          : await getRemoteCogProfile({
+              itemId: activeTarget.itemId,
+              collection: activeTarget.collection,
+              startCol: coordinates[0],
+              startRow: coordinates[1],
+              endCol: coordinates[2],
+              endRow: coordinates[3],
+            })
       }
-      const result = useLocalHostRaster
-        ? await getElevationProfile(coordinates[0], coordinates[1], coordinates[2], coordinates[3])
-        : await getRemoteCogProfile({
-            itemId: activeTarget.itemId,
-            collection: activeTarget.collection,
-            startCol: coordinates[0],
-            startRow: coordinates[1],
-            endCol: coordinates[2],
-            endRow: coordinates[3],
-          })
       setProfile(result)
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : 'The profile request failed.')
@@ -663,6 +739,12 @@ export function TerrainExplorer({
                 const picked = targetChoices.find((t) => t.itemId === e.target.value)
                 if (picked) {
                   setActiveTarget(picked)
+                  if (picked.centerCoord) {
+                    setGeoInput({
+                      lonDeg: picked.centerCoord.lonDeg.toFixed(4),
+                      latDeg: picked.centerCoord.latDeg.toFixed(4),
+                    })
+                  }
                   setWindowData(null)
                   setProfile(null)
                   setWindowError(null)
@@ -709,32 +791,99 @@ export function TerrainExplorer({
             <h2 className="panel-subtitle">Elevation, slope, aspect, and hillshade matrix</h2>
           </div>
           <span className="live-pill">
-            {useLocalHostRaster ? 'GET /api/v1/dtm/…/window' : 'GET /api/v1/dtm/…/cog-window'}
+            {windowMode === 'geo'
+              ? 'GET /api/v1/dtm/…/cog-window-at'
+              : useLocalHostRaster
+                ? 'GET /api/v1/dtm/…/window'
+                : 'GET /api/v1/dtm/…/cog-window'}
           </span>
         </div>
+        <div className="target-selector-row" style={{ marginBottom: 10 }}>
+          <div className="layer-switch" role="group" aria-label="Terrain window coordinate mode">
+            <button
+              type="button"
+              className={windowMode === 'pixel' ? 'selected' : ''}
+              aria-pressed={windowMode === 'pixel'}
+              onClick={() => setWindowMode('pixel')}
+            >
+              By pixel offset
+            </button>
+            <button
+              type="button"
+              className={windowMode === 'geo' ? 'selected' : ''}
+              aria-pressed={windowMode === 'geo'}
+              onClick={() => setWindowMode('geo')}
+            >
+              By Mars lat/lon
+            </button>
+          </div>
+          {selectedCoord && (
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => {
+                setWindowMode('geo')
+                setGeoInput({ lonDeg: selectedCoord.lonDeg.toFixed(4), latDeg: selectedCoord.latDeg.toFixed(4) })
+              }}
+            >
+              Use clicked Mars coord ({selectedCoord.latDeg.toFixed(2)}°, {selectedCoord.lonDeg.toFixed(2)}°)
+            </button>
+          )}
+        </div>
         <p>
-          Samples up to 128 × 128 real DTM pixels with a 1-pixel halo for Horn 3×3 derivatives. Edge cells and
-          neighborhoods containing NoData are masked explicitly.
+          Samples up to 128 × 128 real DTM pixels with a 1-pixel halo for Horn 3×3 derivatives.{' '}
+          {windowMode === 'geo'
+            ? 'Projects planetocentric Mars 2000 coordinates into the raster CRS to center the window on your point.'
+            : 'Edge cells and neighborhoods containing NoData are masked explicitly.'}
         </p>
         <form onSubmit={requestWindow} className="profile-form">
-          <label>
-            col off
-            <input
-              type="number"
-              min="0"
-              value={windowInput.colOff}
-              onChange={(e) => setWindowInput((c) => ({ ...c, colOff: e.target.value }))}
-            />
-          </label>
-          <label>
-            row off
-            <input
-              type="number"
-              min="0"
-              value={windowInput.rowOff}
-              onChange={(e) => setWindowInput((c) => ({ ...c, rowOff: e.target.value }))}
-            />
-          </label>
+          {windowMode === 'geo' ? (
+            <>
+              <label>
+                lon (°E)
+                <input
+                  type="number"
+                  step="any"
+                  min="-180"
+                  max="180"
+                  value={geoInput.lonDeg}
+                  onChange={(e) => setGeoInput((c) => ({ ...c, lonDeg: e.target.value }))}
+                />
+              </label>
+              <label>
+                lat (°N)
+                <input
+                  type="number"
+                  step="any"
+                  min="-90"
+                  max="90"
+                  value={geoInput.latDeg}
+                  onChange={(e) => setGeoInput((c) => ({ ...c, latDeg: e.target.value }))}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label>
+                col off
+                <input
+                  type="number"
+                  min="0"
+                  value={windowInput.colOff}
+                  onChange={(e) => setWindowInput((c) => ({ ...c, colOff: e.target.value }))}
+                />
+              </label>
+              <label>
+                row off
+                <input
+                  type="number"
+                  min="0"
+                  value={windowInput.rowOff}
+                  onChange={(e) => setWindowInput((c) => ({ ...c, rowOff: e.target.value }))}
+                />
+              </label>
+            </>
+          )}
           <label>
             width
             <input
@@ -800,6 +949,13 @@ export function TerrainExplorer({
               ))}
             </div>
             <TerrainWindowCanvas windowData={windowData} layer={windowLayer} />
+            {windowData.sampled_col != null && windowData.sampled_row != null && (
+              <p className="dataset-help">
+                <strong>Projected sample center:</strong> ({windowData.sampled_lat_deg?.toFixed(4)}° N,{' '}
+                {windowData.sampled_lon_deg?.toFixed(4)}° E) → pixel ({windowData.sampled_col}, {windowData.sampled_row}
+                ) · window offset ({windowData.col_off}, {windowData.row_off})
+              </p>
+            )}
             {windowData.stac_statistics && (
               <p className="dataset-help">
                 <strong>STAC-published product summary (metadata only):</strong> min{' '}
@@ -906,23 +1062,87 @@ export function TerrainExplorer({
             ELEVATION PROFILE · NEAREST-PIXEL TRANSECT
           </span>
           <span className="live-pill">
-            {useLocalHostRaster ? 'GET /api/v1/dtm/…/profile' : 'GET /api/v1/dtm/…/cog-profile'}
+            {profileMode === 'geo'
+              ? 'GET /api/v1/dtm/…/cog-profile-between'
+              : useLocalHostRaster
+                ? 'GET /api/v1/dtm/…/profile'
+                : 'GET /api/v1/dtm/…/cog-profile'}
           </span>
         </div>
-        <p>Sample real elevation values between two pixel coordinates. NoData cells remain explicit gaps.</p>
+        <div className="target-selector-row" style={{ marginBottom: 10 }}>
+          <div className="layer-switch" role="group" aria-label="Elevation profile coordinate mode">
+            <button
+              type="button"
+              className={profileMode === 'pixel' ? 'selected' : ''}
+              aria-pressed={profileMode === 'pixel'}
+              onClick={() => setProfileMode('pixel')}
+            >
+              By pixel coordinates
+            </button>
+            <button
+              type="button"
+              className={profileMode === 'geo' ? 'selected' : ''}
+              aria-pressed={profileMode === 'geo'}
+              onClick={() => setProfileMode('geo')}
+            >
+              By Mars lat/lon
+            </button>
+          </div>
+          {routeWaypoints && routeWaypoints.length >= 2 && (
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => {
+                setProfileMode('geo')
+                setProfileGeo({
+                  startLonDeg: routeWaypoints[0].lonDeg.toFixed(4),
+                  startLatDeg: routeWaypoints[0].latDeg.toFixed(4),
+                  endLonDeg: routeWaypoints[routeWaypoints.length - 1].lonDeg.toFixed(4),
+                  endLatDeg: routeWaypoints[routeWaypoints.length - 1].latDeg.toFixed(4),
+                })
+              }}
+            >
+              Use route start→end waypoints
+            </button>
+          )}
+        </div>
+        <p>Sample real elevation values between two coordinates. NoData cells remain explicit gaps.</p>
         <form onSubmit={requestProfile} className="profile-form">
-          {(['startCol', 'startRow', 'endCol', 'endRow'] as const).map((key) => (
-            <label key={key}>
-              {key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}
-              <input
-                type="number"
-                min="0"
-                step="1"
-                value={profilePixels[key]}
-                onChange={(event) => setProfilePixels((current) => ({ ...current, [key]: event.target.value }))}
-              />
-            </label>
-          ))}
+          {profileMode === 'geo' ? (
+            <>
+              {(
+                [
+                  ['startLonDeg', 'start lon (°E)'],
+                  ['startLatDeg', 'start lat (°N)'],
+                  ['endLonDeg', 'end lon (°E)'],
+                  ['endLatDeg', 'end lat (°N)'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key}>
+                  {label}
+                  <input
+                    type="number"
+                    step="any"
+                    value={profileGeo[key]}
+                    onChange={(event) => setProfileGeo((current) => ({ ...current, [key]: event.target.value }))}
+                  />
+                </label>
+              ))}
+            </>
+          ) : (
+            (['startCol', 'startRow', 'endCol', 'endRow'] as const).map((key) => (
+              <label key={key}>
+                {key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={profilePixels[key]}
+                  onChange={(event) => setProfilePixels((current) => ({ ...current, [key]: event.target.value }))}
+                />
+              </label>
+            ))
+          )}
           <button type="submit" disabled={profileLoading}>
             {profileLoading ? 'Sampling…' : 'Load live profile'}
           </button>

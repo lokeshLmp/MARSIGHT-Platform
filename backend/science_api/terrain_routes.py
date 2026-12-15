@@ -29,10 +29,12 @@ from .terrain_processing import (
     MAX_COG_PROFILE_SAMPLES,
     MAX_COG_WINDOW_SIDE,
     analyze_remote_cog_window,
+    analyze_remote_cog_window_at,
     analyze_window,
     elevation_profile,
     raster_metadata,
     remote_cog_profile,
+    remote_cog_profile_between,
     statistics,
     timestamp,
 )
@@ -129,6 +131,7 @@ class ProfileSample(StrictModel):
     column: int
     row: int
     distance_crs_units: float
+    distance_m: float | None = None
     elevation: float | None
 
 
@@ -140,6 +143,7 @@ class ProfileResponse(StrictModel):
     end_col: int
     end_row: int
     requested_samples: int
+    lonlat_bounds: list[float] | None = None
     samples: list[ProfileSample]
     processing_ms: float | None = None
     algorithm: str
@@ -164,6 +168,11 @@ class CogWindowResponse(StrictModel):
     elevation_units: str | None
     elevation_units_confirmed: bool
     stac_statistics: dict[str, Any] | None = None
+    sampled_col: int | None = None
+    sampled_row: int | None = None
+    sampled_lon_deg: float | None = None
+    sampled_lat_deg: float | None = None
+    lonlat_bounds: list[float] | None = None
     elevation: list[list[float | None]]
     slope_degrees: list[list[float | None]]
     aspect_degrees_clockwise_from_north: list[list[float | None]]
@@ -188,6 +197,7 @@ class CogProfileResponse(StrictModel):
     end_col: int
     end_row: int
     requested_samples: int
+    lonlat_bounds: list[float] | None = None
     samples: list[ProfileSample]
     elevation_units: str | None
     elevation_units_confirmed: bool
@@ -337,9 +347,9 @@ def _resolve_cog_asset(stac: StacClient, collection_choice: CogCollectionChoice,
         raise HTTPException(503, f"The USGS STAC service is unavailable: {exc}") from exc
     if item is None:
         raise HTTPException(404, f"Item '{item_id}' was not found in collection '{collection_id}'")
-    asset = find_dtm_asset(to_asset_infos(item.get("assets") or {}))
+    asset = find_dtm_asset(to_asset_infos(item.get("assets") or {}), collection_id)
     if asset is None:
-        raise HTTPException(404, f"Item '{item_id}' has no 'dtm' elevation asset")
+        raise HTTPException(404, f"Item '{item_id}' has no supported DTM elevation asset")
     return collection_id, item, asset
 
 
@@ -368,6 +378,114 @@ def _cog_provenance(
     )
 
 
+def _cog_item_meta(item: dict[str, Any], asset_key: str) -> tuple[dict[str, Any], str | None, dict[str, Any] | None, float | None]:
+    props = item.get("properties") or {}
+    raw_asset = (item.get("assets") or {}).get(asset_key, {})
+    band = (raw_asset.get("raster:bands") or [{}])[0]
+    stac_unit = band.get("unit") or None
+    stac_stats = band.get("statistics") if isinstance(band.get("statistics"), dict) else None
+    gsd = props.get("gsd")
+    fallback_res = float(gsd) if isinstance(gsd, (int, float)) and gsd > 0 else None
+    return props, stac_unit, stac_stats, fallback_res
+
+
+def _build_cog_window_response(
+    item_id: str,
+    collection_id: str,
+    stac: StacClient,
+    item: dict[str, Any],
+    asset_key: str,
+    asset_href: str,
+    result: dict[str, Any],
+    col_off: int,
+    row_off: int,
+    width: int,
+    height: int,
+    sun_azimuth_deg: float,
+    sun_altitude_deg: float,
+) -> CogWindowResponse:
+    props, stac_unit, stac_stats, _ = _cog_item_meta(item, asset_key)
+    raster = result.pop("metadata")
+    spacing_used = result.pop("spacing_m_used")
+    resolved_col_off = int(result.pop("col_off", col_off))
+    resolved_row_off = int(result.pop("row_off", row_off))
+    stac_item_url = stac.item_url(collection_id, item_id)
+    return CogWindowResponse(
+        item_id=item_id,
+        collection=collection_id,
+        title=props.get("title"),
+        stac_item_url=stac_item_url,
+        asset_url=asset_href,
+        raster=Raster(**raster),
+        col_off=resolved_col_off,
+        row_off=resolved_row_off,
+        width=width,
+        height=height,
+        sun_azimuth_deg=sun_azimuth_deg,
+        sun_altitude_deg=sun_altitude_deg,
+        spacing_m_used=spacing_used,
+        elevation_units=str(stac_unit) if stac_unit else "m (assumed PDS convention; unconfirmed in metadata)",
+        elevation_units_confirmed=bool(stac_unit),
+        stac_statistics=stac_stats,
+        **result,
+        algorithm="Horn 3x3 slope/aspect; analytical hillshade over remote COG range read.",
+        provenance=_cog_provenance(
+            collection_id,
+            stac_item_url,
+            asset_href,
+            "Bounded remote Cloud Optimized GeoTIFF window read via GDAL /vsicurl/ range requests; Horn 3x3 derivatives.",
+            raster["nodata"],
+        ),
+    )
+
+
+def _build_cog_profile_response(
+    item_id: str,
+    collection_id: str,
+    stac: StacClient,
+    item: dict[str, Any],
+    asset_key: str,
+    asset_href: str,
+    result: dict[str, Any],
+    start_col: int,
+    start_row: int,
+    end_col: int,
+    end_row: int,
+    samples: int,
+) -> CogProfileResponse:
+    props, stac_unit, _, _ = _cog_item_meta(item, asset_key)
+    raster = result.pop("metadata")
+    sc = int(result.pop("start_col", start_col))
+    sr = int(result.pop("start_row", start_row))
+    ec = int(result.pop("end_col", end_col))
+    er = int(result.pop("end_row", end_row))
+    stac_item_url = stac.item_url(collection_id, item_id)
+    return CogProfileResponse(
+        item_id=item_id,
+        collection=collection_id,
+        title=props.get("title"),
+        stac_item_url=stac_item_url,
+        asset_url=asset_href,
+        raster=Raster(**raster),
+        start_col=sc,
+        start_row=sr,
+        end_col=ec,
+        end_row=er,
+        requested_samples=samples,
+        elevation_units=str(stac_unit) if stac_unit else "m (assumed PDS convention; unconfirmed in metadata)",
+        elevation_units_confirmed=bool(stac_unit),
+        **result,
+        algorithm="Nearest-pixel profile samples via remote COG range requests.",
+        provenance=_cog_provenance(
+            collection_id,
+            stac_item_url,
+            asset_href,
+            "Nearest-pixel transect read via bounded remote GDAL /vsicurl/ range requests; distance uses raster CRS units.",
+            raster["nodata"],
+        ),
+    )
+
+
 @router.get("/{item_id}/cog-window", response_model=CogWindowResponse, summary="Bounded terrain-window analysis via remote USGS COG range requests")
 def remote_cog_window(
     item_id: str = Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$"),
@@ -382,13 +500,7 @@ def remote_cog_window(
     settings: Settings = Depends(get_settings),
 ):
     collection_id, item, asset = _resolve_cog_asset(stac, collection, item_id)
-    props = item.get("properties") or {}
-    raw_asset = (item.get("assets") or {}).get(asset.key, {})
-    band = (raw_asset.get("raster:bands") or [{}])[0]
-    stac_unit = band.get("unit") or None
-    stac_stats = band.get("statistics") if isinstance(band.get("statistics"), dict) else None
-    gsd = props.get("gsd")
-    fallback_res = float(gsd) if isinstance(gsd, (int, float)) and gsd > 0 else None
+    _, _, _, fallback_res = _cog_item_meta(item, asset.key)
     try:
         result = analyze_remote_cog_window(
             asset.href,
@@ -407,36 +519,48 @@ def remote_cog_window(
         raise HTTPException(504 if exc.timeout else 502, f"The remote DTM asset could not be read: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    return _build_cog_window_response(
+        item_id, collection_id, stac, item, asset.key, asset.href, result,
+        col_off, row_off, width, height, sun_azimuth_deg, sun_altitude_deg,
+    )
 
-    raster = result.pop("metadata")
-    spacing_used = result.pop("spacing_m_used")
-    stac_item_url = stac.item_url(collection_id, item_id)
-    return CogWindowResponse(
-        item_id=item_id,
-        collection=collection_id,
-        title=props.get("title"),
-        stac_item_url=stac_item_url,
-        asset_url=asset.href,
-        raster=Raster(**raster),
-        col_off=col_off,
-        row_off=row_off,
-        width=width,
-        height=height,
-        sun_azimuth_deg=sun_azimuth_deg,
-        sun_altitude_deg=sun_altitude_deg,
-        spacing_m_used=spacing_used,
-        elevation_units=str(stac_unit) if stac_unit else "m (assumed PDS convention; unconfirmed in metadata)",
-        elevation_units_confirmed=bool(stac_unit),
-        stac_statistics=stac_stats,
-        **result,
-        algorithm="Horn 3x3 slope/aspect; analytical hillshade over remote COG range read.",
-        provenance=_cog_provenance(
-            collection_id,
-            stac_item_url,
+
+@router.get("/{item_id}/cog-window-at", response_model=CogWindowResponse, summary="Bounded terrain-window analysis centered on Mars planetocentric lon/lat")
+def remote_cog_window_at(
+    item_id: str = Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$"),
+    collection: Annotated[CogCollectionChoice, Query()] = "hirise_dtm",
+    lon_deg: float = Query(ge=-180.0, le=180.0),
+    lat_deg: float = Query(ge=-90.0, le=90.0),
+    width: int = Query(default=64, ge=3, le=MAX_COG_WINDOW_SIDE),
+    height: int = Query(default=64, ge=3, le=MAX_COG_WINDOW_SIDE),
+    sun_azimuth_deg: float = Query(default=315.0, ge=0, lt=360),
+    sun_altitude_deg: float = Query(default=45.0, gt=0, le=90),
+    stac: StacClient = Depends(get_stac_client),
+    settings: Settings = Depends(get_settings),
+):
+    collection_id, item, asset = _resolve_cog_asset(stac, collection, item_id)
+    _, _, _, fallback_res = _cog_item_meta(item, asset.key)
+    try:
+        result = analyze_remote_cog_window_at(
             asset.href,
-            "Bounded remote Cloud Optimized GeoTIFF window read via GDAL /vsicurl/ range requests; Horn 3x3 derivatives.",
-            raster["nodata"],
-        ),
+            settings,
+            lon_deg,
+            lat_deg,
+            width,
+            height,
+            sun_azimuth_deg,
+            sun_altitude_deg,
+            fallback_resolution_m=fallback_res,
+        )
+    except AssetHostNotAllowed as exc:
+        raise HTTPException(502, f"Refusing to read asset: {exc}") from exc
+    except RasterUnavailable as exc:
+        raise HTTPException(504 if exc.timeout else 502, f"The remote DTM asset could not be read: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return _build_cog_window_response(
+        item_id, collection_id, stac, item, asset.key, asset.href, result,
+        0, 0, width, height, sun_azimuth_deg, sun_altitude_deg,
     )
 
 
@@ -453,10 +577,6 @@ def remote_cog_profile_route(
     settings: Settings = Depends(get_settings),
 ):
     collection_id, item, asset = _resolve_cog_asset(stac, collection, item_id)
-    props = item.get("properties") or {}
-    raw_asset = (item.get("assets") or {}).get(asset.key, {})
-    band = (raw_asset.get("raster:bands") or [{}])[0]
-    stac_unit = band.get("unit") or None
     try:
         result = remote_cog_profile(asset.href, settings, start_col, start_row, end_col, end_row, samples)
     except AssetHostNotAllowed as exc:
@@ -465,32 +585,38 @@ def remote_cog_profile_route(
         raise HTTPException(504 if exc.timeout else 502, f"The remote DTM asset could not be read: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    return _build_cog_profile_response(
+        item_id, collection_id, stac, item, asset.key, asset.href, result,
+        start_col, start_row, end_col, end_row, samples,
+    )
 
-    raster = result.pop("metadata")
-    stac_item_url = stac.item_url(collection_id, item_id)
-    return CogProfileResponse(
-        item_id=item_id,
-        collection=collection_id,
-        title=props.get("title"),
-        stac_item_url=stac_item_url,
-        asset_url=asset.href,
-        raster=Raster(**raster),
-        start_col=start_col,
-        start_row=start_row,
-        end_col=end_col,
-        end_row=end_row,
-        requested_samples=samples,
-        elevation_units=str(stac_unit) if stac_unit else "m (assumed PDS convention; unconfirmed in metadata)",
-        elevation_units_confirmed=bool(stac_unit),
-        **result,
-        algorithm="Nearest-pixel profile samples via remote COG range requests.",
-        provenance=_cog_provenance(
-            collection_id,
-            stac_item_url,
-            asset.href,
-            "Nearest-pixel transect read via bounded remote GDAL /vsicurl/ range requests; distance uses raw raster CRS units.",
-            raster["nodata"],
-        ),
+
+@router.get("/{item_id}/cog-profile-between", response_model=CogProfileResponse, summary="Elevation profile between two Mars planetocentric lon/lat coordinates")
+def remote_cog_profile_between_route(
+    item_id: str = Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$"),
+    collection: Annotated[CogCollectionChoice, Query()] = "hirise_dtm",
+    start_lon_deg: float = Query(ge=-180.0, le=180.0),
+    start_lat_deg: float = Query(ge=-90.0, le=90.0),
+    end_lon_deg: float = Query(ge=-180.0, le=180.0),
+    end_lat_deg: float = Query(ge=-90.0, le=90.0),
+    samples: int = Query(default=128, ge=2, le=MAX_COG_PROFILE_SAMPLES),
+    stac: StacClient = Depends(get_stac_client),
+    settings: Settings = Depends(get_settings),
+):
+    collection_id, item, asset = _resolve_cog_asset(stac, collection, item_id)
+    try:
+        result = remote_cog_profile_between(
+            asset.href, settings, start_lon_deg, start_lat_deg, end_lon_deg, end_lat_deg, samples
+        )
+    except AssetHostNotAllowed as exc:
+        raise HTTPException(502, f"Refusing to read asset: {exc}") from exc
+    except RasterUnavailable as exc:
+        raise HTTPException(504 if exc.timeout else 502, f"The remote DTM asset could not be read: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return _build_cog_profile_response(
+        item_id, collection_id, stac, item, asset.key, asset.href, result,
+        0, 0, 0, 0, samples,
     )
 
 

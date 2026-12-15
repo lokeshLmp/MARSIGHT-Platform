@@ -14,6 +14,8 @@ from typing import Any
 
 import numpy as np
 import rasterio
+from rasterio.crs import CRS
+from rasterio.warp import transform, transform_bounds
 from rasterio.windows import Window
 
 from .config import Settings
@@ -249,10 +251,18 @@ def sample_open_profile(
         x, y = src.transform @ (col + 0.5, row + 0.5)
         distance.append(float(math.hypot(x - start_x, y - start_y)))
         values.append(sampled_values[(col, row)])
+
+    unit = (getattr(src.crs, "linear_units", None) or "").lower() if src.crs else ""
+    distances_m: list[float | None]
+    if src.crs and src.crs.is_projected and unit in {"metre", "meter", "m"}:
+        distances_m = [float(d) for d in distance]
+    else:
+        distances_m = [None for _ in distance]
+
     return {
         "samples": [
-            {"column": c, "row": r, "distance_crs_units": d, "elevation": v}
-            for (c, r), d, v in zip(coords, distance, values)
+            {"column": c, "row": r, "distance_crs_units": d, "distance_m": dm, "elevation": v}
+            for (c, r), d, dm, v in zip(coords, distance, distances_m, values)
         ],
         "processing_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "metadata": raster_metadata(src),
@@ -333,6 +343,139 @@ def analyze_remote_cog_window(
             max_side=MAX_COG_WINDOW_SIDE,
         )
         result["spacing_m_used"] = spacing
+        return result
+
+    return _open_remote_and_run(url, settings, runner)
+
+
+def _geodetic_crs_for(src: rasterio.io.DatasetReader) -> CRS:
+    if src.crs is None:
+        raise ValueError("Raster has no coordinate reference system for geographic coordinate mapping")
+    if hasattr(src.crs, "geodetic_crs") and src.crs.geodetic_crs is not None:
+        return src.crs.geodetic_crs
+    return CRS.from_proj4("+proj=longlat +R=3396190 +no_defs")
+
+
+def mars_lonlat_bounds(src: rasterio.io.DatasetReader) -> list[float] | None:
+    if src.crs is None:
+        return None
+    try:
+        geo_crs = _geodetic_crs_for(src)
+        b = transform_bounds(src.crs, geo_crs, *src.bounds)
+        return [float(v) for v in b]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def lonlat_to_pixel(src: rasterio.io.DatasetReader, lon_deg: float, lat_deg: float) -> tuple[int, int]:
+    if not (math.isfinite(lon_deg) and math.isfinite(lat_deg)):
+        raise ValueError("Geographic coordinates must be finite numbers")
+    if not (-180.0 <= lon_deg <= 180.0):
+        raise ValueError("lon_deg must be within [-180, 180] (east-positive)")
+    if not (-90.0 <= lat_deg <= 90.0):
+        raise ValueError("lat_deg must be within [-90, 90]")
+
+    geo_crs = _geodetic_crs_for(src)
+    candidates = [lon_deg]
+    if lon_deg < 0:
+        candidates.append(lon_deg + 360.0)
+    elif lon_deg > 0:
+        candidates.append(lon_deg - 360.0)
+
+    for cand_lon in candidates:
+        xs, ys = transform(geo_crs, src.crs, [cand_lon], [lat_deg])
+        if not (math.isfinite(xs[0]) and math.isfinite(ys[0])):
+            continue
+        row, col = src.index(xs[0], ys[0])
+        if 0 <= col < src.width and 0 <= row < src.height:
+            return int(col), int(row)
+
+    b = mars_lonlat_bounds(src)
+    if b:
+        raise ValueError(
+            f"Coordinate ({lon_deg:.4f}° E, {lat_deg:.4f}° N) is outside raster bounds "
+            f"[{b[0]:.4f}..{b[2]:.4f}° E, {b[1]:.4f}..{b[3]:.4f}° N]"
+        )
+    raise ValueError(f"Coordinate ({lon_deg:.4f}° E, {lat_deg:.4f}° N) is outside raster bounds")
+
+
+def _cog_spacing(src: rasterio.io.DatasetReader, fallback_resolution_m: float | None) -> float:
+    unit = (getattr(src.crs, "linear_units", None) or "").lower() if src.crs else ""
+    if src.crs and src.crs.is_projected and unit in {"metre", "meter", "m"}:
+        return float(src.res[0])
+    if fallback_resolution_m and fallback_resolution_m > 0:
+        return float(fallback_resolution_m)
+    return float(src.res[0])
+
+
+def analyze_remote_cog_window_at(
+    url: str,
+    settings: Settings,
+    lon_deg: float,
+    lat_deg: float,
+    width: int,
+    height: int,
+    sun_azimuth_deg: float = 315.0,
+    sun_altitude_deg: float = 45.0,
+    fallback_resolution_m: float | None = None,
+) -> dict[str, Any]:
+    def runner(src: rasterio.io.DatasetReader) -> dict[str, Any]:
+        if width <= 0 or height <= 0 or width > src.width or height > src.height:
+            raise ValueError("Requested window exceeds raster dimensions")
+        col, row = lonlat_to_pixel(src, lon_deg, lat_deg)
+        col_off = max(0, min(src.width - width, col - width // 2))
+        row_off = max(0, min(src.height - height, row - height // 2))
+        spacing = _cog_spacing(src, fallback_resolution_m)
+        result = analyze_open_window(
+            src,
+            col_off,
+            row_off,
+            width,
+            height,
+            spacing,
+            sun_azimuth_deg,
+            sun_altitude_deg,
+            max_side=MAX_COG_WINDOW_SIDE,
+        )
+        result["col_off"] = col_off
+        result["row_off"] = row_off
+        result["sampled_col"] = col
+        result["sampled_row"] = row
+        result["sampled_lon_deg"] = float(lon_deg)
+        result["sampled_lat_deg"] = float(lat_deg)
+        result["lonlat_bounds"] = mars_lonlat_bounds(src)
+        result["spacing_m_used"] = spacing
+        return result
+
+    return _open_remote_and_run(url, settings, runner)
+
+
+def remote_cog_profile_between(
+    url: str,
+    settings: Settings,
+    start_lon_deg: float,
+    start_lat_deg: float,
+    end_lon_deg: float,
+    end_lat_deg: float,
+    samples: int = 128,
+) -> dict[str, Any]:
+    def runner(src: rasterio.io.DatasetReader) -> dict[str, Any]:
+        start_col, start_row = lonlat_to_pixel(src, start_lon_deg, start_lat_deg)
+        end_col, end_row = lonlat_to_pixel(src, end_lon_deg, end_lat_deg)
+        result = sample_open_profile(
+            src,
+            start_col,
+            start_row,
+            end_col,
+            end_row,
+            samples,
+            max_samples=MAX_COG_PROFILE_SAMPLES,
+        )
+        result["start_col"] = start_col
+        result["start_row"] = start_row
+        result["end_col"] = end_col
+        result["end_row"] = end_row
+        result["lonlat_bounds"] = mars_lonlat_bounds(src)
         return result
 
     return _open_remote_and_run(url, settings, runner)

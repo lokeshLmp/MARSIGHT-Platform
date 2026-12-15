@@ -225,6 +225,77 @@ class RasterFixture(unittest.TestCase):
             remote_cog_window("DTM_BAD", "hirise_dtm", 0, 0, 3, 3, 315.0, 45.0, bad_stac, settings)
         self.assertEqual(untrusted.exception.status_code, 502)
 
+    def test_geo_to_pixel_window_and_profile_endpoints(self):
+        from rasterio.crs import CRS
+        from rasterio.warp import transform as crs_transform
+        from backend.science_api.config import HIRISE_DTM_COLLECTION, Settings
+        from backend.science_api.terrain_routes import remote_cog_profile_between_route, remote_cog_window_at
+        from backend.tests.test_source_api import FakeStac, make_feature
+        from fastapi import HTTPException
+        from backend.app.main import app
+
+        api_paths = app.openapi()["paths"]
+        self.assertIn("/api/v1/dtm/{item_id}/cog-window-at", api_paths)
+        self.assertIn("/api/v1/dtm/{item_id}/cog-profile-between", api_paths)
+
+        mars_eqc = CRS.from_proj4("+proj=eqc +lat_ts=0 +lat_0=0 +lon_0=0 +R=3396190 +units=m +no_defs")
+        geo_crs = mars_eqc.geodetic_crs
+        cx, cy = crs_transform(geo_crs, mars_eqc, [78.208], [18.155])
+        geo_path = Path(self.temp.name) / "mars_eqc.tif"
+        elev_grid = (np.indices((20, 20))[0] * 1.5 + np.indices((20, 20))[1] * 0.5).astype("float32")
+        with rasterio.open(
+            geo_path,
+            "w",
+            driver="GTiff",
+            width=20,
+            height=20,
+            count=1,
+            dtype="float32",
+            crs=mars_eqc,
+            transform=from_origin(cx[0] - 20.0, cy[0] + 20.0, 2.0, 2.0),
+            nodata=NODATA,
+        ) as dst:
+            dst.write(elev_grid, 1)
+
+        stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_MARS"): make_feature("DTM_MARS", gsd=2.0)})
+        settings = Settings()
+
+        def mars_remote_runner(url, s, callback):
+            from backend.science_api.raster_meta import check_asset_url
+            check_asset_url(url, s)
+            with rasterio.open(geo_path) as src:
+                return callback(src)
+
+        with patch("backend.science_api.terrain_processing._open_remote_and_run", side_effect=mars_remote_runner):
+            win = remote_cog_window_at("DTM_MARS", "hirise_dtm", 78.208, 18.155, 6, 6, 315.0, 45.0, stac, settings)
+            self.assertEqual(win.sampled_col, 10)
+            self.assertEqual(win.sampled_row, 10)
+            self.assertIsNotNone(win.lonlat_bounds)
+            self.assertEqual(win.valid_pixels, 36)
+            self.assertGreater(win.slope_distribution.max_slope_deg, 0.0)
+
+            start_lon, start_lat = crs_transform(mars_eqc, geo_crs, [cx[0] - 12.0], [cy[0] + 12.0])
+            end_lon, end_lat = crs_transform(mars_eqc, geo_crs, [cx[0] + 8.0], [cy[0] - 8.0])
+            prof = remote_cog_profile_between_route(
+                "DTM_MARS",
+                "hirise_dtm",
+                start_lon[0],
+                start_lat[0],
+                end_lon[0],
+                end_lat[0],
+                11,
+                stac,
+                settings,
+            )
+            self.assertEqual(len(prof.samples), 11)
+            self.assertIsNotNone(prof.samples[-1].distance_m)
+            self.assertGreater(prof.samples[-1].distance_m, 20.0)
+
+            with self.assertRaises(HTTPException) as oob:
+                remote_cog_window_at("DTM_MARS", "hirise_dtm", 0.0, 0.0, 6, 6, 315.0, 45.0, stac, settings)
+            self.assertEqual(oob.exception.status_code, 422)
+            self.assertIn("outside raster bounds", oob.exception.detail)
+
     @unittest.skipUnless(os.environ.get("MARSIGHT_DTM_PATH"), "Set MARSIGHT_DTM_PATH to verify the real HiRISE DTM")
     def test_real_hirise_statistics_match_verified_reference(self):
         from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID

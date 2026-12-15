@@ -55,6 +55,7 @@ def read_raster_metadata_sync(url: str, settings: Settings) -> dict[str, Any]:
         "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff",
         "GDAL_HTTP_TIMEOUT": str(int(settings.raster_http_timeout)),
         "GDAL_HTTP_CONNECTTIMEOUT": "10",
+        "GDAL_HTTP_MULTIRANGE": "NO",
         "GDAL_HTTP_MAX_RETRY": "2",
         "GDAL_HTTP_RETRY_DELAY": "1",
     }

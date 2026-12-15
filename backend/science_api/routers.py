@@ -177,7 +177,7 @@ def dtm_metadata(
     if item is None:
         raise HTTPException(404, f"Item '{item_id}' was not found in collection '{collection_id}'")
 
-    asset = find_dtm_asset(to_asset_infos(item.get("assets") or {}))
+    asset = find_dtm_asset(to_asset_infos(item.get("assets") or {}), collection_id)
     if asset is None:
         raise HTTPException(404, f"Item '{item_id}' has no 'dtm' asset; this endpoint reads elevation rasters only")
     try:

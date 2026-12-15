@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from .config import HIRISE_DTM_COLLECTION
+from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
 from .models import (
     AssetInfo,
     CrsInfo,
@@ -67,7 +67,7 @@ def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str
     props = feature.get("properties") or {}
     item_id = str(feature.get("id"))
     assets = to_asset_infos(feature.get("assets") or {})
-    dtm = next((a for a in assets if a.key == "dtm"), None)
+    dtm = find_dtm_asset(assets, collection)
     crs = crs_from_stac_properties(props)
     resolution = _as_float(props.get("gsd"))
     date = props.get("start_datetime") or props.get("datetime")
@@ -92,9 +92,17 @@ def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str
     )
 
 
-def find_dtm_asset(assets: list[AssetInfo]) -> Optional[AssetInfo]:
-    """The elevation raster asset: key 'dtm'. No fallback guessing among other GeoTIFFs."""
-    return next((a for a in assets if a.key == "dtm"), None)
+def find_dtm_asset(assets: list[AssetInfo], collection: Optional[str] = None) -> Optional[AssetInfo]:
+    """Select the primary elevation raster asset for the collection without fallback guessing."""
+    dtm = next((a for a in assets if a.key == "dtm"), None)
+    if dtm is not None:
+        return dtm
+    if collection == CTX_DTM_COLLECTION:
+        return (
+            next((a for a in assets if a.key == "geoid_adjusted_dem"), None)
+            or next((a for a in assets if a.key == "dem"), None)
+        )
+    return None
 
 
 def _stac_declared(item: dict[str, Any], asset_raw: dict[str, Any]) -> dict[str, Any]:
