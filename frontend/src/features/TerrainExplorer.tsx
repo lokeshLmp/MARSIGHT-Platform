@@ -316,6 +316,7 @@ export function TerrainExplorer({
   selectedCoord,
   routeWaypoints,
   onWindowComputed,
+  onProfileComputed,
 }: {
   onBack: () => void
   connectivity: ConnectivitySnapshot & { retry: () => void }
@@ -323,6 +324,7 @@ export function TerrainExplorer({
   selectedCoord?: MarsCoordinate | null
   routeWaypoints?: Array<MarsCoordinate & { label?: string }>
   onWindowComputed?: (windowData: TerrainWindowAnalysis) => void
+  onProfileComputed?: (profileData: ElevationProfile) => void
 }) {
   const [activeTarget, setActiveTarget] = useState<CogAnalysisTarget>(
     () => selectedCogTarget ?? PRESET_COG_TARGETS[0],
@@ -555,6 +557,7 @@ export function TerrainExplorer({
             })
       }
       setProfile(result)
+      onProfileComputed?.(result)
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : 'The profile request failed.')
     } finally {

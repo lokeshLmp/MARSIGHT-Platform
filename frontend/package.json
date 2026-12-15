@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/features/terrainMath.test.mjs src/features/marsExplorationLevels.test.mjs",
+    "test": "node --test src/features/terrainMath.test.mjs src/features/marsExplorationLevels.test.mjs src/features/intelligenceStore.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

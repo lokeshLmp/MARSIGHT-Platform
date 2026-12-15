@@ -175,29 +175,12 @@ textarea:focus-visible {
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--accent);
-  border-radius: 50%;
-}
-
-.brand-mark:before,
-.brand-mark:after {
-  content: "";
-  position: absolute;
-  border-radius: 50%;
-}
-
-.brand-mark:before {
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--accent);
-}
-
-.brand-mark:after {
-  width: 5px;
-  height: 5px;
-  background: var(--accent);
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(242, 117, 84, 0.32);
+  border-radius: 9px;
+  background: rgba(242, 117, 84, 0.06);
+  color: var(--text);
 }
 
 .nav-label,
@@ -249,6 +232,8 @@ textarea:focus-visible {
 
 .nav-icon {
   width: 18px;
+  display: inline-grid;
+  place-items: center;
   color: var(--faint);
   font-size: 15px;
   text-align: center;

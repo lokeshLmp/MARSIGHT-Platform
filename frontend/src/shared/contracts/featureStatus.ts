@@ -74,14 +74,14 @@ export function buildFeatureStatuses(connectivity: ConnectivitySnapshot): Featur
     },
     {
       id: 'mission-assistant',
-      label: 'AI science assistant',
+      label: 'MARSIGHT Intelligence',
       state: aiEnabled ? 'IMPLEMENTED' : 'EXPERIMENTAL',
-      dataState: aiEnabled && rasterReady ? 'connected' : 'not_connected',
+      dataState: aiEnabled || apiOnline ? 'connected' : 'not_connected',
       description: aiEnabled
-        ? 'Optional backend-only Claude interpretation grounded in measured backend terrain metrics.'
-        : 'Disabled by project configuration (MARSIGHT_CLAUDE_ENABLED=false) to preserve strict cost controls.',
+        ? 'Tool-grounded planetary intelligence workspace with USGS STAC/COG retrieval and Claude synthesis.'
+        : 'Tool-grounded STAC/COG evidence retrieval active; Claude synthesis disabled (MARSIGHT_CLAUDE_ENABLED=false).',
       limitations: [
-        'AI interpretations require independent scientific verification.',
+        'AI and retrieved interpretations require independent scientific verification.',
       ],
     },
   ]

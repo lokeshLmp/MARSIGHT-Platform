@@ -25,6 +25,7 @@ import {
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { apiUrl } from '../shared/apiClient'
 import type { MarsCoordinate } from '../shared/planetaryMath'
+import { MarsightMark } from '../shared/ui/MarsightMark'
 import {
   GEOLOGY_OVERLAY_LAYER,
   MARS_BASEMAP_LAYERS,
@@ -1155,6 +1156,7 @@ export function MarsGlobe({
 
         {status === 'loading' && (
           <div className="globe-loading-overlay" role="status" aria-live="polite">
+            <MarsightMark size={40} className="globe-loading-emblem" />
             <div className="globe-spinner" aria-hidden="true" />
             <strong>INITIALIZING PLANETARY VISUALIZATION</strong>
             <span>Streaming Mars Trek Viking VIS global mosaic…</span>

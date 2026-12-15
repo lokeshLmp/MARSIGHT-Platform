@@ -3,19 +3,21 @@ import { useApiConnectivity } from '../shared/apiConnectivity'
 import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
+import { MarsightMark } from '../shared/ui/MarsightMark'
 import { MARS_BASEMAP_LAYERS, type GlobeFocusTarget, type GlobeFootprint, type MarsBasemapLayerId, type MarsLayerDefinition } from '../features/marsBasemaps'
 import type { ExplorationLevelId, ExplorationMode, RegionalStyleId } from '../features/marsExplorationLevels'
 import type { ActiveCogOverlaySpec, ViewportExploreEvent } from '../features/MarsGlobe'
 import { MARS_LANDMARKS } from '../features/marsLandmarks'
 import { MarsIntelligencePanel } from '../features/MarsIntelligencePanel'
+import { MarsIntelligenceWorkspace } from '../features/MarsIntelligenceWorkspace'
 import { MissionPlanner, type RouteWaypoint } from '../features/MissionPlanner'
 import { ResourceCatalogue } from '../features/ResourceCatalogue'
 import type { DatasetItem, DatasetsResponse } from '../features/resourceCatalogueApi'
-import { buildCogPreviewUrl, type TerrainWindowAnalysis } from '../features/terrainApi'
+import { buildCogPreviewUrl, type ElevationProfile, type TerrainWindowAnalysis } from '../features/terrainApi'
 import { TerrainExplorer, type CogAnalysisTarget } from '../features/TerrainExplorer'
 
 type Theme = 'dark' | 'light'
-type AppView = 'overview' | 'map' | 'terrain' | 'planner' | 'resources'
+type AppView = 'overview' | 'map' | 'terrain' | 'planner' | 'intelligence' | 'resources'
 
 const themeNames: Theme[] = ['dark', 'light']
 const MarsGlobe = lazy(() => import('../features/MarsGlobe').then((module) => ({ default: module.MarsGlobe })))
@@ -32,6 +34,7 @@ const VIEW_TITLES: Record<AppView, string> = {
   map: 'MARS INTELLIGENCE MAP',
   terrain: 'TERRAIN & GEOLOGY',
   planner: 'MISSION PLANNER',
+  intelligence: 'MARSIGHT INTELLIGENCE',
   resources: 'DATA CATALOGUE',
 }
 
@@ -95,7 +98,7 @@ function ThemeControl({ theme, onChange }: { theme: Theme; onChange: (theme: The
   )
 }
 
-function Icon({ name }: { name: 'globe' | 'route' | 'spark' }) {
+function Icon({ name }: { name: 'globe' | 'route' | 'orbit' }) {
   if (name === 'globe') {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -113,12 +116,7 @@ function Icon({ name }: { name: 'globe' | 'route' | 'spark' }) {
       </svg>
     )
   }
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m12 3 1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-2.5L12 3Z" />
-      <path d="m19 14 .8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z" />
-    </svg>
-  )
+  return <MarsightMark size={18} />
 }
 
 export function App() {
@@ -143,6 +141,7 @@ export function App() {
   const [catalogueBbox, setCatalogueBbox] = useState<string | null>(null)
   const [selectedCogTarget, setSelectedCogTarget] = useState<CogAnalysisTarget | null>(null)
   const [latestTerrainWindow, setLatestTerrainWindow] = useState<TerrainWindowAnalysis | null>(null)
+  const [latestProfile, setLatestProfile] = useState<ElevationProfile | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -268,19 +267,22 @@ export function App() {
   const openFeature = useCallback((id: string) => {
     if (id === 'planetary-map') setView('map')
     else if (id === 'dataset-discovery') setView('resources')
-    else if (id === 'terrain-analysis' || id === 'mission-assistant') setView('terrain')
+    else if (id === 'terrain-analysis') setView('terrain')
+    else if (id === 'mission-assistant') setView('intelligence')
     else if (id === 'route-planning') setView('planner')
   }, [])
 
   const globeActive = view === 'overview' || view === 'map'
   const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'
   const health = connectivity.health
+  const discoveredItemIds = useMemo(() => globeFootprints.map((fp) => fp.label).slice(0, 20), [globeFootprints])
 
-  const navItems: Array<{ id: AppView; label: string; icon: string; badge?: string }> = [
+  const navItems: Array<{ id: AppView; label: string; icon: ReactNode; badge?: string }> = [
     { id: 'overview', label: 'Overview', icon: '⌂' },
     { id: 'map', label: 'Mars map', icon: '◉', badge: '3D' },
     { id: 'terrain', label: 'Terrain explorer', icon: '◎' },
     { id: 'planner', label: 'Mission planner', icon: '⌁' },
+    { id: 'intelligence', label: 'MARSIGHT Intelligence', icon: <MarsightMark size={16} /> },
     { id: 'resources', label: 'Data catalogue', icon: '▤' },
   ]
 
@@ -315,7 +317,9 @@ export function App() {
             setView('overview')
           }}
         >
-          <span className="brand-mark" aria-hidden="true" />
+          <span className="brand-mark" aria-hidden="true">
+            <MarsightMark size={24} />
+          </span>
           <span>
             <strong>MARSIGHT</strong>
             <small>PLANETARY INTELLIGENCE</small>
@@ -440,6 +444,7 @@ export function App() {
                 <section className={`mars-globe mode-${view === 'map' ? 'map' : 'overview'}`} aria-label="Loading planetary globe">
                   <div className="globe-stage">
                     <div className="globe-loading-overlay" role="status">
+                      <MarsightMark size={40} className="globe-loading-emblem" />
                       <div className="globe-spinner" aria-hidden="true" />
                       <strong>INITIALIZING PLANETARY VISUALIZATION</strong>
                     </div>
@@ -520,7 +525,7 @@ export function App() {
             <div className="content-wrap">
               <section className="mission-banner">
                 <div className="banner-symbol">
-                  <span>✳</span>
+                  <MarsightMark size={24} />
                 </div>
                 <div className="banner-copy">
                   <div>
@@ -584,7 +589,7 @@ export function App() {
 
               <section className="feature-grid" aria-label="Platform capabilities">
                 {featureStatuses.map((feature, index) => {
-                  const icons = ['globe', 'route', 'spark'] as const
+                  const icons = ['globe', 'route', 'orbit'] as const
                   const accent = ['coral', 'blue', 'violet'][index % 3]
                   return (
                     <article className="feature-card" key={feature.id}>
@@ -650,6 +655,7 @@ export function App() {
               selectedCoord={selectedCoord}
               routeWaypoints={routeWaypoints}
               onWindowComputed={setLatestTerrainWindow}
+              onProfileComputed={setLatestProfile}
             />
           )}
 
@@ -661,6 +667,22 @@ export function App() {
               onViewRouteOnGlobe={handleViewRouteOnGlobe}
               connectivity={connectivity}
               latestTerrainWindow={latestTerrainWindow}
+            />
+          )}
+
+          {view === 'intelligence' && (
+            <MarsIntelligenceWorkspace
+              connectivity={connectivity}
+              selectedCoord={selectedCoord}
+              explorationLevel={explorationLevel}
+              cameraAltitudeKm={cameraAltitudeKm}
+              activeLayer={activePrimaryLayer}
+              selectedCogTarget={selectedCogTarget}
+              latestTerrainWindow={latestTerrainWindow}
+              latestProfile={latestProfile}
+              routeWaypoints={routeWaypoints}
+              discoveredItemIds={discoveredItemIds}
+              onOpenView={(next) => setView(next)}
             />
           )}
 
