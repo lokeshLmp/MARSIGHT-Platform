@@ -1,0 +1,68 @@
+import type { MarsLandmark } from './MarsGlobe'
+
+export const MARS_LANDMARKS: MarsLandmark[] = [
+  {
+    id: 'jezero-crater',
+    name: 'Jezero Crater',
+    subtitle: 'Perseverance landing site · Noachian delta basin',
+    latDeg: 18.38,
+    lonDeg: 77.58,
+    heightMeters: 220_000,
+  },
+  {
+    id: 'gale-crater',
+    name: 'Gale Crater · Aeolis Mons',
+    subtitle: 'Curiosity MSL · layered central mound',
+    latDeg: -5.4,
+    lonDeg: 137.8,
+    heightMeters: 240_000,
+  },
+  {
+    id: 'olympus-mons',
+    name: 'Olympus Mons',
+    subtitle: 'Tharsis volcanic edifice · shield volcano',
+    latDeg: 18.65,
+    lonDeg: -133.8,
+    heightMeters: 1_200_000,
+  },
+  {
+    id: 'valles-marineris',
+    name: 'Valles Marineris',
+    subtitle: 'Melas Chasma · ~4,000 km tectonic canyon system',
+    latDeg: -9.8,
+    lonDeg: -76.5,
+    heightMeters: 1_400_000,
+  },
+  {
+    id: 'elysium-planitia',
+    name: 'Elysium Planitia',
+    subtitle: 'InSight seismic reference plain',
+    latDeg: 4.5,
+    lonDeg: 135.6,
+    heightMeters: 260_000,
+  },
+  {
+    id: 'hellas-planitia',
+    name: 'Hellas Planitia',
+    subtitle: 'Giant southern hemisphere impact basin',
+    latDeg: -42.4,
+    lonDeg: 70.5,
+    heightMeters: 1_800_000,
+  },
+  {
+    id: 'mawrth-vallis',
+    name: 'Mawrth Vallis',
+    subtitle: 'Phyllosilicate-rich Noachian outflow channel',
+    latDeg: 23.99,
+    lonDeg: -18.99,
+    heightMeters: 350_000,
+  },
+  {
+    id: 'south-polar-cap',
+    name: 'South Polar Cap',
+    subtitle: 'Planum Australe · registered HiRISE polar DTM',
+    latDeg: -87.9,
+    lonDeg: -114.5,
+    heightMeters: 420_000,
+  },
+]

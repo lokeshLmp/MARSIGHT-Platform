@@ -8,12 +8,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
+from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, HIRISE_OBS_COLLECTION
 from .models import CrsInfo, Provenance, UnitsInfo
 
 STAC_DOCS = {
     HIRISE_DTM_COLLECTION: "https://stac.astrogeology.usgs.gov/docs/data/mars/hirise_dtms/",
     CTX_DTM_COLLECTION: "https://stac.astrogeology.usgs.gov/docs/data/mars/ctxdtms/",
+    HIRISE_OBS_COLLECTION: "https://stac.astrogeology.usgs.gov/collections/mro_hirise_uncontrolled_observations",
 }
 
 SOURCE_ORG = "USGS Astrogeology Science Center (STAC host/processor); products from NASA Mars Reconnaissance Orbiter"
@@ -35,11 +36,16 @@ COLLECTION_LIMITATIONS: dict[str, list[str]] = {
         "Coarser than HiRISE DTMs (roughly 20 m ground sample distance in sampled items).",
         "Generated with the Ames Stereo Pipeline and aligned to MOLA; artefacts and NoData gaps are possible.",
     ],
+    HIRISE_OBS_COLLECTION: [
+        "Optical orbital observation product only (~0.25–0.5 m/px); does NOT contain elevation values.",
+        "Uncontrolled map-projected strip; may differ slightly in registration from controlled DTMs.",
+    ],
 }
 
 COLLECTION_LABEL = {
     HIRISE_DTM_COLLECTION: "HiRISE Socet Set DTMs",
     CTX_DTM_COLLECTION: "CTX controlled USGS DTMs",
+    HIRISE_OBS_COLLECTION: "HiRISE uncontrolled orbital observations",
 }
 
 ACQUISITION_DATE_NOTE = (

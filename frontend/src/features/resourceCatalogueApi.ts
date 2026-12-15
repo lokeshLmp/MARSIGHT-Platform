@@ -9,9 +9,19 @@ type Provenance = {
   sources: string[]
 }
 
+export type DatasetAsset = {
+  key: string
+  title: string | null
+  media_type: string | null
+  roles: string[]
+  href: string
+}
+
 export type DatasetItem = {
   item_id: string
   collection: string
+  product_kind?: 'dtm' | 'optical_observation'
+  has_dtm_asset?: boolean
   title: string | null
   footprint: GeoJSONPolygon | null
   bbox: number[] | null
@@ -22,6 +32,7 @@ export type DatasetItem = {
   resolution_m: number | null
   resolution_note: string
   stac_item_url: string
+  assets?: DatasetAsset[]
   license: string | null
   limitations: string[]
   provenance: Provenance
@@ -75,9 +86,11 @@ export function discoverDatasets(
   limit = 10,
   signal?: AbortSignal,
   page = 1,
+  wrapAntimeridian = false,
 ): Promise<DatasetsResponse> {
   const params = new URLSearchParams({ bbox, collection, limit: String(limit) })
   if (page > 1) params.set('page', String(page))
+  if (wrapAntimeridian) params.set('wrap_antimeridian', 'true')
   return apiFetchJson<DatasetsResponse>(`/datasets?${params.toString()}`, {
     signal,
     timeoutMs: 30_000,

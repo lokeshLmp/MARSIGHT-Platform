@@ -14,13 +14,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import __version__
 from .config import get_settings
 from .routers import close_stac_client, router
-from .terrain_routes import router as terrain_router
+from .terrain_routes import close_geology_client, router as terrain_router, tiles_router
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     yield
     close_stac_client()
+    close_geology_client()
 
 
 def create_app() -> FastAPI:
@@ -39,9 +40,11 @@ def create_app() -> FastAPI:
         allow_origins=list(settings.cors_origins),
         allow_methods=["GET"],
         allow_headers=["*"],
+        expose_headers=["X-Marsight-Bounds", "X-Marsight-Dimensions", "X-Marsight-Resolution-M"],
     )
     app.include_router(router)
     app.include_router(terrain_router)
+    app.include_router(tiles_router)
     return app
 
 

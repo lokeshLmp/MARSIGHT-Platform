@@ -58,6 +58,8 @@ class HealthResponse(BaseModel):
 class DatasetItem(BaseModel):
     item_id: str
     collection: str
+    product_kind: Literal["dtm", "optical_observation"] = "dtm"
+    has_dtm_asset: bool = True
     title: Optional[str] = None
     footprint: Optional[dict[str, Any]] = Field(None, description="GeoJSON geometry from STAC (lon/lat).")
     bbox: Optional[list[float]] = Field(None, description="[minLon, minLat, maxLon, maxLat] degrees.")

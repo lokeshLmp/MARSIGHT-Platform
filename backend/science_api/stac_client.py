@@ -1,11 +1,10 @@
-"""Small synchronous client for the USGS Astrogeology STAC API.
-
-Only the two calls MARSIGHT needs are implemented. Network failures are converted into
-StacUnavailable so routes can degrade gracefully.
-"""
+"""Small synchronous client for the USGS Astrogeology STAC API with bounded TTL caching."""
 
 from __future__ import annotations
 
+import threading
+import time
+from collections import OrderedDict
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -18,6 +17,51 @@ class StacUnavailable(Exception):
     """The STAC service could not be reached or returned an unusable response."""
 
 
+class _BoundedTtlCache:
+    """Thread-safe bounded LRU+TTL cache to curb upstream STAC load on rapid viewport pans."""
+
+    def __init__(self, max_entries: int, ttl_sec: float):
+        self._max_entries = max(1, int(max_entries))
+        self._ttl_sec = max(0.0, float(ttl_sec))
+        self._lock = threading.Lock()
+        self._store: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: tuple[Any, ...]) -> Optional[dict[str, Any]]:
+        if self._ttl_sec <= 0:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                self.misses += 1
+                return None
+            expires_at, value = entry
+            if now >= expires_at:
+                del self._store[key]
+                self.misses += 1
+                return None
+            self._store.move_to_end(key)
+            self.hits += 1
+            return value
+
+    def set(self, key: tuple[Any, ...], value: dict[str, Any]) -> None:
+        if self._ttl_sec <= 0:
+            return
+        expires_at = time.monotonic() + self._ttl_sec
+        with self._lock:
+            if key in self._store:
+                self._store.move_to_end(key)
+            self._store[key] = (expires_at, value)
+            while len(self._store) > self._max_entries:
+                self._store.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._store)
+
+
 class StacClient:
     def __init__(self, settings: Settings, client: Optional[httpx.Client] = None):
         self.base_url = settings.stac_url.rstrip("/")
@@ -26,9 +70,21 @@ class StacClient:
             headers={"User-Agent": settings.user_agent, "Accept": "application/json"},
             follow_redirects=True,
         )
+        self._search_cache = _BoundedTtlCache(settings.stac_cache_max_entries, settings.stac_cache_ttl_sec)
+        self._item_cache = _BoundedTtlCache(max(32, settings.stac_cache_max_entries // 2), settings.stac_cache_ttl_sec)
 
     def close(self) -> None:
         self._client.close()
+
+    def cache_stats(self) -> dict[str, int]:
+        return {
+            "search_entries": len(self._search_cache),
+            "search_hits": self._search_cache.hits,
+            "search_misses": self._search_cache.misses,
+            "item_entries": len(self._item_cache),
+            "item_hits": self._item_cache.hits,
+            "item_misses": self._item_cache.misses,
+        }
 
     def item_url(self, collection: str, item_id: str) -> str:
         return f"{self.base_url}/collections/{quote(collection, safe='')}/items/{quote(item_id, safe='')}"
@@ -53,7 +109,13 @@ class StacClient:
         return data
 
     def search(self, collection: str, bbox: list[float], limit: int, page: int = 1) -> dict[str, Any]:
-        """Bounding-box search in one collection. Returns the STAC FeatureCollection."""
+        """Bounding-box search in one collection with bounded TTL caching."""
+        bbox_key = tuple(round(float(v), 5) for v in bbox)
+        cache_key = (collection, bbox_key, int(limit), int(page))
+        cached = self._search_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         params: dict[str, Any] = {
             "collections": collection,
             "bbox": ",".join(f"{v:g}" for v in bbox),
@@ -66,8 +128,16 @@ class StacClient:
             raise StacUnavailable("STAC search returned no feature list")
         if not isinstance(data["features"], list):
             raise StacUnavailable("STAC search returned an invalid feature list")
+        self._search_cache.set(cache_key, data)
         return data
 
     def get_item(self, collection: str, item_id: str) -> Optional[dict[str, Any]]:
         """Fetch one item, or None if it does not exist in that collection."""
-        return self._get_json(self.item_url(collection, item_id))
+        cache_key = (collection, item_id)
+        cached = self._item_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        item = self._get_json(self.item_url(collection, item_id))
+        if item is not None:
+            self._item_cache.set(cache_key, item)
+        return item

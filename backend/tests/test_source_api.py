@@ -423,6 +423,65 @@ class StacClientHttp(unittest.TestCase):
         self.assertIsNone(c.get_item(HIRISE_DTM_COLLECTION, "a/b?x=1"))
         self.assertIn("a%2Fb%3Fx%3D1", seen["raw"])
 
+    def test_stac_cache_hits_and_lru_eviction(self):
+        calls = 0
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, json={"type": "FeatureCollection", "features": [], "numberMatched": 0})
+
+        c = StacClient(Settings(stac_cache_max_entries=2, stac_cache_ttl_sec=60.0), client=httpx.Client(transport=httpx.MockTransport(handler)))
+        c.search(HIRISE_DTM_COLLECTION, [0, 0, 1, 1], 5)
+        c.search(HIRISE_DTM_COLLECTION, [0, 0, 1, 1], 5)
+        self.assertEqual(calls, 1)
+        self.assertEqual(c.cache_stats()["search_hits"], 1)
+
+        c.search(HIRISE_DTM_COLLECTION, [2, 2, 3, 3], 5)
+        c.search(HIRISE_DTM_COLLECTION, [4, 4, 5, 5], 5)
+        self.assertEqual(c.cache_stats()["search_entries"], 2)  # LRU bounded
+        c.search(HIRISE_DTM_COLLECTION, [0, 0, 1, 1], 5)
+        self.assertEqual(calls, 4)
+
+
+class DiscoveryPhase2BTests(unittest.TestCase):
+    def test_hirise_observation_distinguished_and_projected_bbox_omitted(self):
+        from backend.science_api.config import HIRISE_OBS_COLLECTION
+        from backend.science_api.services import to_dataset_item
+        from datetime import datetime, timezone
+
+        obs = make_feature("ESP_094047_1985_RED", gsd=0.5, with_dtm=False)
+        obs["assets"] = {
+            "thumbnail": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/x.jpg", "type": "image/jpeg", "roles": ["thumbnail"]},
+            "image": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/img.tif", "type": "image/tiff; profile=cloud-optimized", "roles": ["data"]},
+        }
+        item = to_dataset_item(obs, HIRISE_OBS_COLLECTION, "https://stac.example/item", datetime.now(timezone.utc))
+        self.assertEqual(item.product_kind, "optical_observation")
+        self.assertFalse(item.has_dtm_asset)
+        self.assertEqual(item.bbox, [-116.7, -87.97, -112.2, -87.84])
+
+        # Non-geographic projected metres bbox is omitted instead of mislabelled as degrees
+        obs_proj = dict(obs, bbox=[2667345.5, 1778300.0, 5334745.5, 0.0])
+        proj_item = to_dataset_item(obs_proj, HIRISE_OBS_COLLECTION, "https://stac.example/proj", datetime.now(timezone.utc))
+        self.assertIsNone(proj_item.bbox)
+        self.assertTrue(any("non-geographic" in lim for lim in proj_item.limitations))
+
+        # 0..360 east-positive degree bbox wraps cleanly into [-180..180]
+        obs_360 = dict(obs, bbox=[200.0, -10.0, 210.0, 10.0])
+        wrapped_item = to_dataset_item(obs_360, HIRISE_OBS_COLLECTION, "https://stac.example/360", datetime.now(timezone.utc))
+        self.assertEqual(wrapped_item.bbox, [-160.0, -10.0, -150.0, 10.0])
+
+    def test_antimeridian_wrap_splits_and_deduplicates(self):
+        stac = FakeStac(features={HIRISE_DTM_COLLECTION: [make_feature("EDGE_1")]})
+        bbox = parse_bbox("175,-10,-175,10", wrap_antimeridian=True)
+        res = list_datasets(bbox, "hirise_dtm", 10, stac)
+        self.assertEqual(len(stac.search_calls), 2)
+        self.assertEqual(stac.search_calls[0][1], [175.0, -10.0, 180.0, 10.0])
+        self.assertEqual(stac.search_calls[1][1], [-180.0, -10.0, -175.0, 10.0])
+        # EDGE_1 returned across both halves is deduplicated to 1 item
+        self.assertEqual(len(res.items), 1)
+        self.assertEqual(res.items[0].item_id, "EDGE_1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -298,6 +298,17 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
   )
 }
 
+function centeredProfileCoords(coord: MarsCoordinate) {
+  const clampLon = (v: number) => Math.max(-180, Math.min(180, v))
+  const clampLat = (v: number) => Math.max(-90, Math.min(90, v))
+  return {
+    startLonDeg: clampLon(coord.lonDeg - 0.008).toFixed(4),
+    startLatDeg: clampLat(coord.latDeg - 0.008).toFixed(4),
+    endLonDeg: clampLon(coord.lonDeg + 0.008).toFixed(4),
+    endLatDeg: clampLat(coord.latDeg + 0.008).toFixed(4),
+  }
+}
+
 export function TerrainExplorer({
   onBack,
   connectivity,
@@ -316,32 +327,42 @@ export function TerrainExplorer({
   const [activeTarget, setActiveTarget] = useState<CogAnalysisTarget>(
     () => selectedCogTarget ?? PRESET_COG_TARGETS[0],
   )
+  const initialGeoCenter = selectedCogTarget?.centerCoord ?? selectedCoord ?? { lonDeg: -114.5, latDeg: -87.9 }
+  const [windowMode, setWindowMode] = useState<'pixel' | 'geo'>(() =>
+    selectedCogTarget?.centerCoord ? 'geo' : 'pixel',
+  )
+  const [geoInput, setGeoInput] = useState(() => ({
+    lonDeg: initialGeoCenter.lonDeg.toFixed(4),
+    latDeg: initialGeoCenter.latDeg.toFixed(4),
+  }))
+  const [profileMode, setProfileMode] = useState<'pixel' | 'geo'>(() =>
+    selectedCogTarget?.centerCoord ? 'geo' : 'pixel',
+  )
+  const [profileGeo, setProfileGeo] = useState(() => centeredProfileCoords(initialGeoCenter))
+
   useEffect(() => {
     if (selectedCogTarget) {
       setActiveTarget(selectedCogTarget)
       setWindowData(null)
       setProfile(null)
+      const nextCenter = selectedCogTarget.centerCoord ?? selectedCoord
+      if (nextCenter) {
+        setGeoInput({ lonDeg: nextCenter.lonDeg.toFixed(4), latDeg: nextCenter.latDeg.toFixed(4) })
+        setProfileGeo(centeredProfileCoords(nextCenter))
+      }
+      if (selectedCogTarget.centerCoord) {
+        setWindowMode('geo')
+        setProfileMode('geo')
+      }
     }
-  }, [selectedCogTarget])
+  }, [selectedCogTarget, selectedCoord])
 
-  const [windowMode, setWindowMode] = useState<'pixel' | 'geo'>('pixel')
-  const [geoInput, setGeoInput] = useState(() => ({
-    lonDeg: selectedCoord ? selectedCoord.lonDeg.toFixed(4) : '-114.5000',
-    latDeg: selectedCoord ? selectedCoord.latDeg.toFixed(4) : '-87.9000',
-  }))
   useEffect(() => {
-    if (selectedCoord) {
+    if (selectedCoord && !selectedCogTarget?.centerCoord) {
       setGeoInput({ lonDeg: selectedCoord.lonDeg.toFixed(4), latDeg: selectedCoord.latDeg.toFixed(4) })
+      setProfileGeo(centeredProfileCoords(selectedCoord))
     }
-  }, [selectedCoord])
-
-  const [profileMode, setProfileMode] = useState<'pixel' | 'geo'>('pixel')
-  const [profileGeo, setProfileGeo] = useState({
-    startLonDeg: '-114.5200',
-    startLatDeg: '-87.9050',
-    endLonDeg: '-114.4800',
-    endLatDeg: '-87.8950',
-  })
+  }, [selectedCoord, selectedCogTarget])
 
   const [liveStatistics, setLiveStatistics] = useState<TerrainStatistics | null>(null)
   const [statisticsError, setStatisticsError] = useState<string | null>(null)
@@ -744,6 +765,7 @@ export function TerrainExplorer({
                       lonDeg: picked.centerCoord.lonDeg.toFixed(4),
                       latDeg: picked.centerCoord.latDeg.toFixed(4),
                     })
+                    setProfileGeo(centeredProfileCoords(picked.centerCoord))
                   }
                   setWindowData(null)
                   setProfile(null)
@@ -773,6 +795,19 @@ export function TerrainExplorer({
                   endCol: String(Math.min(windowData.raster.width - 1, cx + 100)),
                   endRow: String(Math.min(windowData.raster.height - 1, cy + 80)),
                 })
+                if (windowData.lonlat_bounds && windowData.lonlat_bounds.length === 4) {
+                  const [w, s, e, n] = windowData.lonlat_bounds
+                  const center = { lonDeg: (w + e) / 2, latDeg: (s + n) / 2 }
+                  setGeoInput({ lonDeg: center.lonDeg.toFixed(4), latDeg: center.latDeg.toFixed(4) })
+                  const dx = Math.min(0.015, Math.max(0.002, (e - w) * 0.2))
+                  const dy = Math.min(0.015, Math.max(0.002, (n - s) * 0.2))
+                  setProfileGeo({
+                    startLonDeg: (center.lonDeg - dx).toFixed(4),
+                    startLatDeg: (center.latDeg - dy).toFixed(4),
+                    endLonDeg: (center.lonDeg + dx).toFixed(4),
+                    endLatDeg: (center.latDeg + dy).toFixed(4),
+                  })
+                }
               }}
             >
               Center coordinates on raster

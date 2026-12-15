@@ -1,12 +1,21 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import {
+  GEOLOGY_OVERLAY_LAYER,
   MARS_BASEMAP_LAYERS,
   type GlobeFocusTarget,
   type GlobeFootprint,
   type MarsBasemapLayerId,
+  type MarsLayerDefinition,
 } from './marsBasemaps'
+import {
+  EXPLORATION_LEVEL_META,
+  type ExplorationLevelId,
+  type ExplorationMode,
+  type RegionalStyleId,
+} from './marsExplorationLevels'
+import type { ActiveCogOverlaySpec, ViewportExploreEvent } from './MarsGlobe'
 import { discoverDatasets, getDtmMetadata, type DatasetItem, type DtmMetadata } from './resourceCatalogueApi'
 
 export type MarsRegionPreset = {
@@ -29,7 +38,7 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
     detail: 'Noachian–Hesperian lake-delta basin · Mars 2020 landing region',
     latDeg: 18.38,
     lonDeg: 77.58,
-    heightMeters: 1_550_000,
+    heightMeters: 165_000,
     referenceUrl: 'https://mars.nasa.gov/mars2020/multimedia/raw-images/',
     referenceLabel: 'NASA Mars 2020 Raw Images',
   },
@@ -40,7 +49,7 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
     detail: 'Layered central mound stratigraphy · MSL exploration region',
     latDeg: -5.4,
     lonDeg: 137.8,
-    heightMeters: 1_550_000,
+    heightMeters: 185_000,
     referenceUrl: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
     referenceLabel: 'Curiosity Mount Sharp Path Ref',
   },
@@ -51,7 +60,7 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
     detail: 'Registered HiRISE product DTEPD_076532_0920_076203_0920_A01',
     latDeg: -87.9,
     lonDeg: -114.5,
-    heightMeters: 1_450_000,
+    heightMeters: 220_000,
     referenceUrl: 'https://www.uahirise.org/dtm/dtm.php?ID=ESP_076532_0920',
     referenceLabel: 'HiRISE Product Page',
   },
@@ -62,7 +71,7 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
     detail: 'Equatorial volcanic plains · seismic & geophysical reference site',
     latDeg: 4.5,
     lonDeg: 135.6,
-    heightMeters: 1_750_000,
+    heightMeters: 185_000,
   },
   {
     id: 'valles-marineris',
@@ -71,7 +80,7 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
     detail: 'Tectonic canyon system · ~4,000 km rift valley',
     latDeg: -9.8,
     lonDeg: -76.5,
-    heightMeters: 2_300_000,
+    heightMeters: 1_200_000,
   },
   {
     id: 'olympus-mons',
@@ -80,39 +89,111 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
     detail: 'Largest known planetary shield volcano',
     latDeg: 18.65,
     lonDeg: -133.8,
-    heightMeters: 2_300_000,
+    heightMeters: 1_200_000,
   },
 ]
+
+function isDtmProduct(item: DatasetItem): boolean {
+  return item.has_dtm_asset !== false && item.product_kind !== 'optical_observation'
+}
+
+function itemKey(item: Pick<DatasetItem, 'collection' | 'item_id'>): string {
+  return `${item.collection}:${item.item_id}`
+}
+
+function clampViewportBox(bounds: [number, number, number, number]): {
+  bboxString: string
+  wrapAntimeridian: boolean
+  spanLon: number
+  spanLat: number
+} {
+  let [w, s, e, n] = bounds
+  const spanLat = Math.max(0.05, Math.min(20, n - s))
+  const cLat = (s + n) / 2
+  // Keep query tight around center if wide oblique view
+  if (n - s > 8) {
+    s = Math.max(-90, cLat - 4)
+    n = Math.min(90, cLat + 4)
+  }
+  const wrapAntimeridian = w > e
+  if (!wrapAntimeridian && e - w > 8) {
+    const cLon = (w + e) / 2
+    w = Math.max(-180, cLon - 4)
+    e = Math.min(180, cLon + 4)
+  }
+  const spanLon = wrapAntimeridian ? 360 - w + e : Math.max(0.05, e - w)
+  return {
+    bboxString: [w.toFixed(4), s.toFixed(4), e.toFixed(4), n.toFixed(4)].join(','),
+    wrapAntimeridian,
+    spanLon,
+    spanLat,
+  }
+}
 
 export function MarsIntelligencePanel({
   selectedCoord,
   basemapLayer,
   onBasemapLayerChange,
+  explorationMode,
+  onExplorationModeChange,
+  regionalStyle,
+  onRegionalStyleChange,
+  showGeologyOverlay,
+  onShowGeologyOverlayChange,
+  geologyAvailable,
+  explorationLevel,
+  cameraAltitudeKm,
+  activePrimaryLayer,
+  viewportEvent,
+  selectedFootprintId,
+  activeCogOverlay,
+  onToggleCogOverlay,
   connectivity,
   onSelectPreset,
   onAddWaypointFromMap,
   onFootprintsDiscovered,
+  onSelectFootprintItem,
   onInspectInCatalogue,
   onAnalyzeCogInTerrain,
 }: {
   selectedCoord: MarsCoordinate | null
   basemapLayer: MarsBasemapLayerId
   onBasemapLayerChange: (layer: MarsBasemapLayerId) => void
+  explorationMode: ExplorationMode
+  onExplorationModeChange: (mode: ExplorationMode) => void
+  regionalStyle: RegionalStyleId
+  onRegionalStyleChange: (style: RegionalStyleId) => void
+  showGeologyOverlay: boolean
+  onShowGeologyOverlayChange: (show: boolean) => void
+  geologyAvailable: boolean
+  explorationLevel: ExplorationLevelId
+  cameraAltitudeKm: number
+  activePrimaryLayer: MarsLayerDefinition
+  viewportEvent: ViewportExploreEvent | null
+  selectedFootprintId: string | null
+  activeCogOverlay: ActiveCogOverlaySpec | null
+  onToggleCogOverlay?: (item: DatasetItem, mode: 'hillshade' | 'elevation_relief') => void
   connectivity: ConnectivitySnapshot & { retry: () => void }
   onSelectPreset: (target: GlobeFocusTarget) => void
   onAddWaypointFromMap: (coord: MarsCoordinate) => void
   onFootprintsDiscovered: (footprints: GlobeFootprint[]) => void
+  onSelectFootprintItem: (key: string | null) => void
   onInspectInCatalogue: (bbox: string) => void
-  onAnalyzeCogInTerrain: (item: { itemId: string; collection: string }) => void
+  onAnalyzeCogInTerrain: (item: { itemId: string; collection: string; bbox?: number[] | null }) => void
 }) {
   const [activePresetId, setActivePresetId] = useState<string | null>('jezero-crater')
+  const [autoDiscoverViewport, setAutoDiscoverViewport] = useState(true)
   const [discovering, setDiscovering] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [items, setItems] = useState<DatasetItem[]>([])
   const [coverageNote, setCoverageNote] = useState<string | null>(null)
+  const [discoverySourceLabel, setDiscoverySourceLabel] = useState<string>('Point search')
   const [headerLoadingId, setHeaderLoadingId] = useState<string | null>(null)
   const [inlineHeader, setInlineHeader] = useState<DtmMetadata | null>(null)
   const [headerError, setHeaderError] = useState<string | null>(null)
+
+  const abortRef = useRef<AbortController | null>(null)
+  const lastAutoQueryRef = useRef<{ centerLon: number; centerLat: number; spanLon: number; spanLat: number } | null>(null)
 
   const coord = selectedCoord ?? { latDeg: 18.38, lonDeg: 77.58 }
   const bboxString = [
@@ -123,36 +204,136 @@ export function MarsIntelligencePanel({
   ].join(',')
 
   const activePreset = MARS_REGION_PRESETS.find((p) => p.id === activePresetId) ?? null
-  const activeLayerMeta = MARS_BASEMAP_LAYERS[basemapLayer]
+  const levelMeta = EXPLORATION_LEVEL_META[explorationLevel]
+  const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'
+  const inspectedItem = items.find((item) => itemKey(item) === selectedFootprintId) ?? null
 
-  async function queryRegionStac() {
-    setDiscovering(true)
-    setDiscoveryError(null)
-    setInlineHeader(null)
-    setHeaderError(null)
-    try {
-      const response = await discoverDatasets(bboxString, 'all', 10)
-      setItems(response.items)
-      setCoverageNote(response.coverage_note)
-      const footprints: GlobeFootprint[] = response.items
+  const publishFootprints = useCallback(
+    (discovered: DatasetItem[], selectedKey: string | null) => {
+      // Prioritize DTM products over optical observations; cap total displayed polygons at 15
+      const sorted = [...discovered].sort((a, b) => Number(isDtmProduct(b)) - Number(isDtmProduct(a))).slice(0, 15)
+      const fps: GlobeFootprint[] = sorted
         .filter((item): item is DatasetItem & { bbox: [number, number, number, number] } =>
           Array.isArray(item.bbox) && item.bbox.length === 4,
         )
-        .map((item) => ({
-          id: `${item.collection}:${item.item_id}`,
-          label: item.item_id,
-          collection: item.collection,
-          bbox: [item.bbox[0], item.bbox[1], item.bbox[2], item.bbox[3]],
-        }))
-      onFootprintsDiscovered(footprints)
-    } catch (error) {
-      setDiscoveryError(error instanceof Error ? error.message : 'STAC discovery failed.')
-    } finally {
-      setDiscovering(false)
+        .map((item) => {
+          const key = itemKey(item)
+          return {
+            id: key,
+            label: item.item_id,
+            collection: item.collection,
+            bbox: [item.bbox[0], item.bbox[1], item.bbox[2], item.bbox[3]],
+            footprint: item.footprint,
+            instrument: item.instrument,
+            mission: item.mission,
+            resolutionM: item.resolution_m,
+            isDtm: isDtmProduct(item),
+            stacItemUrl: item.stac_item_url,
+            selected: key === selectedKey,
+          }
+        })
+      onFootprintsDiscovered(fps)
+    },
+    [onFootprintsDiscovered],
+  )
+
+  useEffect(() => {
+    if (items.length > 0) {
+      publishFootprints(items, selectedFootprintId)
     }
-  }
+  }, [items, selectedFootprintId, publishFootprints])
+
+  const executeDiscovery = useCallback(
+    async (params: {
+      queryBbox: string
+      collection: string
+      limit: number
+      wrapAntimeridian: boolean
+      sourceLabel: string
+    }) => {
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+
+      setDiscovering(true)
+      setDiscoveryError(null)
+      setInlineHeader(null)
+      setHeaderError(null)
+      setDiscoverySourceLabel(params.sourceLabel)
+      try {
+        const response = await discoverDatasets(
+          params.queryBbox,
+          params.collection,
+          params.limit,
+          controller.signal,
+          1,
+          params.wrapAntimeridian,
+        )
+        if (controller.signal.aborted) return
+        const prioritized = [...response.items]
+          .sort((a, b) => Number(isDtmProduct(b)) - Number(isDtmProduct(a)))
+          .slice(0, 15)
+        setItems(prioritized)
+        setCoverageNote(response.coverage_note)
+        const nextSelected =
+          prioritized.find((it) => itemKey(it) === selectedFootprintId)
+            ? selectedFootprintId
+            : prioritized[0]
+              ? itemKey(prioritized[0])
+              : null
+        onSelectFootprintItem(nextSelected)
+        publishFootprints(prioritized, nextSelected)
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setDiscoveryError(error instanceof Error ? error.message : 'STAC discovery failed.')
+      } finally {
+        if (!controller.signal.aborted) setDiscovering(false)
+      }
+    },
+    [onSelectFootprintItem, publishFootprints, selectedFootprintId],
+  )
+
+  // Cleanup in-flight STAC request on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  // Viewport-driven automatic STAC discovery in L3 & L4
+  useEffect(() => {
+    if (!autoDiscoverViewport || !apiOnline || !viewportEvent) return
+    if (viewportEvent.level !== 'L3' && viewportEvent.level !== 'L4') return
+
+    const { bboxString: vpBox, wrapAntimeridian, spanLon, spanLat } = clampViewportBox(viewportEvent.bounds)
+    const prev = lastAutoQueryRef.current
+    if (prev) {
+      const movedLon = Math.abs(viewportEvent.center.lonDeg - prev.centerLon)
+      const movedLat = Math.abs(viewportEvent.center.latDeg - prev.centerLat)
+      const zoomRatio = Math.max(spanLon / prev.spanLon, prev.spanLon / spanLon)
+      if (movedLon < prev.spanLon * 0.22 && movedLat < prev.spanLat * 0.22 && zoomRatio < 1.65) {
+        return
+      }
+    }
+
+    lastAutoQueryRef.current = {
+      centerLon: viewportEvent.center.lonDeg,
+      centerLat: viewportEvent.center.latDeg,
+      spanLon,
+      spanLat,
+    }
+
+    void executeDiscovery({
+      queryBbox: vpBox,
+      collection: 'all_with_obs',
+      limit: 6,
+      wrapAntimeridian,
+      sourceLabel: `Auto viewport (${viewportEvent.level})`,
+    })
+  }, [autoDiscoverViewport, apiOnline, viewportEvent, executeDiscovery])
 
   async function inspectHeaderInline(item: DatasetItem) {
+    if (!isDtmProduct(item)) return
     setHeaderLoadingId(item.item_id)
     setHeaderError(null)
     try {
@@ -174,37 +355,163 @@ export function MarsIntelligencePanel({
         <h2>Layered surface explorer</h2>
       </div>
       <p>
-        Switch NASA Mars Trek global basemaps, click Mars to sample planetocentric coordinates, query USGS STAC DTM
-        footprints, or send a discovered product directly into Terrain &amp; Geology analysis.
+        Explore progressive NASA/USGS imagery from global mosaics to sub-metre site orthomosaics, inspect viewport STAC
+        footprints, and jump into quantitative COG terrain analysis.
       </p>
 
-      {/* Basemap Layer Control */}
+      {/* Progressive L1-L4 Exploration Control */}
       <div className="intel-coord-box">
-        <span className="eyebrow">GLOBAL BASEMAP LAYER</span>
-        <div className="layer-switch" style={{ marginTop: 8 }} role="group" aria-label="Global Mars Trek basemap">
-          {(Object.keys(MARS_BASEMAP_LAYERS) as MarsBasemapLayerId[]).map((id) => (
-            <button
-              key={id}
-              type="button"
-              className={basemapLayer === id ? 'selected' : ''}
-              aria-pressed={basemapLayer === id}
-              onClick={() => onBasemapLayerChange(id)}
-            >
-              {MARS_BASEMAP_LAYERS[id].shortLabel}
-            </button>
-          ))}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span className="eyebrow">PROGRESSIVE IMAGERY · {levelMeta.shortLabel}</span>
+          <span style={{ fontSize: 10.5, color: 'var(--accent)', fontVariantNumeric: 'tabular-nums' }}>
+            {cameraAltitudeKm.toLocaleString()} km orbit
+          </span>
         </div>
-        <small style={{ display: 'block', marginTop: 7, color: 'var(--muted)', fontSize: 11, lineHeight: 1.5 }}>
-          {activeLayerMeta.label} ({activeLayerMeta.resolutionLabel}) — {activeLayerMeta.description}
-        </small>
+
+        <div className="layer-switch" style={{ marginTop: 8 }} role="group" aria-label="Exploration layer mode">
+          <button
+            type="button"
+            className={explorationMode === 'auto' ? 'selected' : ''}
+            aria-pressed={explorationMode === 'auto'}
+            onClick={() => onExplorationModeChange('auto')}
+          >
+            Auto L1–L4
+          </button>
+          <button
+            type="button"
+            className={explorationMode === 'manual' ? 'selected' : ''}
+            aria-pressed={explorationMode === 'manual'}
+            onClick={() => onExplorationModeChange('manual')}
+          >
+            Manual layer
+          </button>
+        </div>
+
+        {explorationMode === 'auto' ? (
+          <>
+            <div className="layer-switch" style={{ marginTop: 7 }} role="group" aria-label="Level 2 regional style">
+              {(
+                [
+                  ['optical', 'Optical'],
+                  ['topography', 'MOLA+HRSC'],
+                  ['thermal', 'THEMIS IR'],
+                ] as const
+              ).map(([styleId, label]) => (
+                <button
+                  key={styleId}
+                  type="button"
+                  className={regionalStyle === styleId ? 'selected' : ''}
+                  aria-pressed={regionalStyle === styleId}
+                  onClick={() => onRegionalStyleChange(styleId)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="layer-switch" style={{ marginTop: 7 }} role="group" aria-label="Jump to exploration altitude level">
+              {(
+                [
+                  ['L1', 3_200_000],
+                  ['L2', 650_000],
+                  ['L3', 90_000],
+                  ['L4', 12_000],
+                ] as const
+              ).map(([lvl, meters]) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  className={explorationLevel === lvl ? 'selected' : ''}
+                  onClick={() =>
+                    onSelectPreset({
+                      latDeg: coord.latDeg,
+                      lonDeg: coord.lonDeg,
+                      heightMeters: meters,
+                      seq: Date.now(),
+                    })
+                  }
+                  title={`Fly to ${EXPLORATION_LEVEL_META[lvl].label}`}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="layer-switch" style={{ marginTop: 8, flexWrap: 'wrap' }} role="group" aria-label="Manual basemap layer">
+            {(Object.keys(MARS_BASEMAP_LAYERS) as MarsBasemapLayerId[]).map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={basemapLayer === id ? 'selected' : ''}
+                aria-pressed={basemapLayer === id}
+                onClick={() => onBasemapLayerChange(id)}
+              >
+                {MARS_BASEMAP_LAYERS[id].shortLabel}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 7,
+            marginTop: 8,
+            fontSize: 11,
+            color: geologyAvailable ? 'var(--muted)' : 'var(--faint)',
+            cursor: geologyAvailable ? 'pointer' : 'not-allowed',
+          }}
+          title={GEOLOGY_OVERLAY_LAYER.description}
+        >
+          <input
+            type="checkbox"
+            checked={showGeologyOverlay && geologyAvailable}
+            disabled={!geologyAvailable}
+            onChange={(e) => onShowGeologyOverlayChange(e.target.checked)}
+          />
+          <span>
+            Overlay USGS SIM 3292 Global Geology {!geologyAvailable ? '(API relay unavailable)' : '(1:20M)'}
+          </span>
+        </label>
+
+        <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--line)', fontSize: 11, lineHeight: 1.45 }}>
+          <strong style={{ display: 'block', fontSize: 12 }}>
+            {activePrimaryLayer.label} ({activePrimaryLayer.resolutionLabel})
+          </strong>
+          <span style={{ display: 'block', color: 'var(--cool)', marginTop: 2 }}>
+            {activePrimaryLayer.dataTypeLabel} · {activePrimaryLayer.coverageLabel}
+          </span>
+          <span style={{ display: 'block', color: 'var(--muted)', marginTop: 2 }}>
+            {activePrimaryLayer.provider} · {activePrimaryLayer.description}
+          </span>
+        </div>
       </div>
 
-      {/* Active Coordinate + STAC Discovery */}
+      {/* Active Coordinate + Viewport STAC Discovery */}
       <div className="intel-coord-box">
         <span className="eyebrow">ACTIVE COORDINATE · MARS 2000</span>
         <strong>
           {coord.latDeg.toFixed(3)}° N · {coord.lonDeg.toFixed(3)}° E
         </strong>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 7,
+            marginTop: 7,
+            fontSize: 11,
+            color: 'var(--muted)',
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={autoDiscoverViewport}
+            onChange={(e) => setAutoDiscoverViewport(e.target.checked)}
+          />
+          <span>Auto-discover STAC DTMs &amp; HiRISE obs at L3/L4</span>
+        </label>
         {connectivity.phase === 'offline' && (
           <small style={{ display: 'block', marginTop: 6, color: 'var(--amber)', fontSize: 11 }}>
             API offline —{' '}
@@ -214,8 +521,21 @@ export function MarsIntelligencePanel({
           </small>
         )}
         <div className="intel-actions" style={{ marginTop: 10 }}>
-          <button type="button" className="primary-action" disabled={discovering} onClick={queryRegionStac}>
-            {discovering ? 'Searching STAC…' : 'Find STAC DTMs here'}
+          <button
+            type="button"
+            className="primary-action"
+            disabled={discovering}
+            onClick={() =>
+              void executeDiscovery({
+                queryBbox: bboxString,
+                collection: 'all_with_obs',
+                limit: 6,
+                wrapAntimeridian: false,
+                sourceLabel: 'Point search (±1.5°)',
+              })
+            }
+          >
+            {discovering ? 'Searching STAC…' : 'Find STAC products here'}
           </button>
           <button type="button" className="secondary-action" onClick={() => onAddWaypointFromMap(coord)}>
             + Add to route
@@ -229,51 +549,120 @@ export function MarsIntelligencePanel({
         </p>
       )}
 
-      {coverageNote && (
-        <div className="intel-coord-box">
-          <span className="eyebrow">STAC FOOTPRINTS ({items.length})</span>
-          <p style={{ margin: '6px 0 8px', fontSize: 12, color: 'var(--muted)' }}>{coverageNote}</p>
-          {items.length > 0 && (
-            <div className="intel-footprint-list">
-              {items.slice(0, 8).map((item) => (
-                <div className="intel-footprint-item" key={`${item.collection}:${item.item_id}`}>
-                  <div>
-                    <strong>{item.item_id}</strong>
-                    <span>
-                      {item.instrument || item.collection}
-                      {item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m` : ''}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 5, flex: 'none' }}>
-                    <button
-                      type="button"
-                      disabled={headerLoadingId === item.item_id}
-                      onClick={() => inspectHeaderInline(item)}
-                    >
-                      {headerLoadingId === item.item_id ? '…' : 'Header'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection })}
-                    >
-                      Terrain
-                    </button>
-                    <button type="button" onClick={() => onInspectInCatalogue(bboxString)}>
-                      ↗
-                    </button>
-                  </div>
-                </div>
-              ))}
+      {/* Selected Footprint Contextual Inspection Card */}
+      {inspectedItem && (
+        <div className="intel-coord-box" aria-label={`Inspecting ${inspectedItem.item_id}`}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span className="eyebrow warm">
+              {isDtmProduct(inspectedItem) ? 'QUANTITATIVE DTM FOOTPRINT' : 'OPTICAL OBSERVATION FOOTPRINT'}
+            </span>
+            <span style={{ fontSize: 10, color: 'var(--faint)' }}>{discoverySourceLabel}</span>
+          </div>
+          <strong style={{ marginTop: 4 }}>{inspectedItem.item_id}</strong>
+          <small style={{ display: 'block', marginTop: 3, color: 'var(--muted)', fontSize: 11, lineHeight: 1.45 }}>
+            {inspectedItem.collection} · {[inspectedItem.mission, inspectedItem.instrument].filter(Boolean).join(' · ') || 'Instrument undeclared'}
+            {inspectedItem.resolution_m != null ? ` · ${Number(inspectedItem.resolution_m.toFixed(2))} m/px native GSD` : ''}
+          </small>
+          {inspectedItem.bbox && inspectedItem.bbox.length === 4 && (
+            <small style={{ display: 'block', marginTop: 2, color: 'var(--faint)', fontSize: 10.5 }}>
+              Extent: {inspectedItem.bbox[0].toFixed(2)}°..{inspectedItem.bbox[2].toFixed(2)}° E,{' '}
+              {inspectedItem.bbox[1].toFixed(2)}°..{inspectedItem.bbox[3].toFixed(2)}° N
+            </small>
+          )}
+          {inspectedItem.assets && inspectedItem.assets.length > 0 && (
+            <small style={{ display: 'block', marginTop: 2, color: 'var(--faint)', fontSize: 10.5 }}>
+              Assets: {inspectedItem.assets.map((a) => a.key).join(', ')}
+            </small>
+          )}
+
+          {isDtmProduct(inspectedItem) ? (
+            <div className="intel-actions" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="secondary-action"
+                disabled={headerLoadingId === inspectedItem.item_id}
+                onClick={() => inspectHeaderInline(inspectedItem)}
+              >
+                {headerLoadingId === inspectedItem.item_id ? 'Reading header…' : 'Header'}
+              </button>
+              <button
+                type="button"
+                className="primary-action"
+                onClick={() =>
+                  onAnalyzeCogInTerrain({
+                    itemId: inspectedItem.item_id,
+                    collection: inspectedItem.collection,
+                    bbox: inspectedItem.bbox,
+                  })
+                }
+              >
+                Inspect terrain
+              </button>
+              {onToggleCogOverlay && (
+                <>
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    onClick={() => onToggleCogOverlay(inspectedItem, 'hillshade')}
+                  >
+                    {activeCogOverlay?.itemId === inspectedItem.item_id && activeCogOverlay.mode === 'hillshade'
+                      ? 'Hide hillshade'
+                      : 'Drape hillshade'}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    onClick={() => onToggleCogOverlay(inspectedItem, 'elevation_relief')}
+                  >
+                    {activeCogOverlay?.itemId === inspectedItem.item_id && activeCogOverlay.mode === 'elevation_relief'
+                      ? 'Hide relief'
+                      : 'Drape relief'}
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
+            <div style={{ marginTop: 8 }}>
+              <small style={{ display: 'block', color: 'var(--amber)', fontSize: 10.5, marginBottom: 6 }}>
+                Optical observation strip only — does not contain elevation data.
+              </small>
+              <div className="intel-actions">
+                {inspectedItem.bbox && inspectedItem.bbox.length === 4 && (
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    onClick={() =>
+                      onSelectPreset({
+                        lonDeg: (inspectedItem.bbox![0] + inspectedItem.bbox![2]) / 2,
+                        latDeg: (inspectedItem.bbox![1] + inspectedItem.bbox![3]) / 2,
+                        heightMeters: 70_000,
+                        seq: Date.now(),
+                      })
+                    }
+                  >
+                    Center view
+                  </button>
+                )}
+                <a
+                  href={inspectedItem.stac_item_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="secondary-action"
+                  style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+                >
+                  USGS STAC ↗
+                </a>
+              </div>
             </div>
           )}
+
           {headerError && (
             <p className="assistant-error" style={{ marginTop: 8 }} role="alert">
               {headerError}
             </p>
           )}
-          {inlineHeader && (
-            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line)', fontSize: 11 }}>
-              <strong style={{ display: 'block', marginBottom: 4 }}>{inlineHeader.item_id} (COG header)</strong>
+          {inlineHeader && inlineHeader.item_id === inspectedItem.item_id && (
+            <div style={{ marginTop: 9, paddingTop: 8, borderTop: '1px solid var(--line)', fontSize: 11 }}>
               <span style={{ display: 'block', color: 'var(--muted)' }}>
                 {inlineHeader.raster.width} × {inlineHeader.raster.height} · {inlineHeader.raster.dtype} ·{' '}
                 {Number(inlineHeader.raster.pixel_size.x.toFixed(2))} {inlineHeader.raster.pixel_size.unit || 'CRS units'}
@@ -282,6 +671,68 @@ export function MarsIntelligencePanel({
                 CRS: {inlineHeader.raster.crs.name || 'Not declared'} · Elev units:{' '}
                 {inlineHeader.elevation_units.confirmed ? inlineHeader.elevation_units.value : 'Unconfirmed'}
               </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {coverageNote && (
+        <div className="intel-coord-box">
+          <span className="eyebrow">
+            STAC FOOTPRINTS ({items.length}) · {discoverySourceLabel}
+          </span>
+          <p style={{ margin: '6px 0 8px', fontSize: 12, color: 'var(--muted)' }}>{coverageNote}</p>
+          {items.length > 0 && (
+            <div className="intel-footprint-list">
+              {items.map((item) => {
+                const key = itemKey(item)
+                const isDtm = isDtmProduct(item)
+                return (
+                  <div
+                    className="intel-footprint-item"
+                    key={key}
+                    style={key === selectedFootprintId ? { borderColor: 'var(--accent)' } : undefined}
+                  >
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => onSelectFootprintItem(key)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          onSelectFootprintItem(key)
+                        }
+                      }}
+                    >
+                      <strong>{item.item_id}</strong>
+                      <span>
+                        {isDtm ? 'DTM' : 'Optical'} · {item.instrument || item.collection}
+                        {item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m` : ''}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, flex: 'none' }}>
+                      {isDtm && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onAnalyzeCogInTerrain({
+                              itemId: item.item_id,
+                              collection: item.collection,
+                              bbox: item.bbox,
+                            })
+                          }
+                        >
+                          Terrain
+                        </button>
+                      )}
+                      <button type="button" onClick={() => onInspectInCatalogue(bboxString)} title="Open in Data Catalogue">
+                        ↗
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>

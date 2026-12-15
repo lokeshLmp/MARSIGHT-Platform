@@ -3,12 +3,15 @@ import { useApiConnectivity } from '../shared/apiConnectivity'
 import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
-import type { GlobeFocusTarget, GlobeFootprint, MarsBasemapLayerId } from '../features/marsBasemaps'
+import { MARS_BASEMAP_LAYERS, type GlobeFocusTarget, type GlobeFootprint, type MarsBasemapLayerId, type MarsLayerDefinition } from '../features/marsBasemaps'
+import type { ExplorationLevelId, ExplorationMode, RegionalStyleId } from '../features/marsExplorationLevels'
+import type { ActiveCogOverlaySpec, ViewportExploreEvent } from '../features/MarsGlobe'
+import { MARS_LANDMARKS } from '../features/marsLandmarks'
 import { MarsIntelligencePanel } from '../features/MarsIntelligencePanel'
 import { MissionPlanner, type RouteWaypoint } from '../features/MissionPlanner'
 import { ResourceCatalogue } from '../features/ResourceCatalogue'
 import type { DatasetItem, DatasetsResponse } from '../features/resourceCatalogueApi'
-import type { TerrainWindowAnalysis } from '../features/terrainApi'
+import { buildCogPreviewUrl, type TerrainWindowAnalysis } from '../features/terrainApi'
 import { TerrainExplorer, type CogAnalysisTarget } from '../features/TerrainExplorer'
 
 type Theme = 'dark' | 'light'
@@ -124,9 +127,18 @@ export function App() {
   const connectivity = useApiConnectivity()
 
   const [basemapLayer, setBasemapLayer] = useState<MarsBasemapLayerId>('viking_vis')
+  const [explorationMode, setExplorationMode] = useState<ExplorationMode>('auto')
+  const [regionalStyle, setRegionalStyle] = useState<RegionalStyleId>('optical')
+  const [showGeologyOverlay, setShowGeologyOverlay] = useState(false)
+  const [explorationLevel, setExplorationLevel] = useState<ExplorationLevelId>('L1')
+  const [cameraAltitudeKm, setCameraAltitudeKm] = useState<number>(4483)
+  const [activePrimaryLayer, setActivePrimaryLayer] = useState<MarsLayerDefinition>(MARS_BASEMAP_LAYERS.viking_vis)
   const [selectedCoord, setSelectedCoord] = useState<MarsCoordinate | null>(null)
   const [focusTarget, setFocusTarget] = useState<GlobeFocusTarget | null>(null)
   const [globeFootprints, setGlobeFootprints] = useState<GlobeFootprint[]>([])
+  const [selectedFootprintId, setSelectedFootprintId] = useState<string | null>(null)
+  const [viewportEvent, setViewportEvent] = useState<ViewportExploreEvent | null>(null)
+  const [activeCogOverlay, setActiveCogOverlay] = useState<ActiveCogOverlaySpec | null>(null)
   const [routeWaypoints, setRouteWaypoints] = useState<RouteWaypoint[]>([])
   const [catalogueBbox, setCatalogueBbox] = useState<string | null>(null)
   const [selectedCogTarget, setSelectedCogTarget] = useState<CogAnalysisTarget | null>(null)
@@ -192,12 +204,17 @@ export function App() {
   const handleShowDatasetOnGlobe = useCallback((item: DatasetItem) => {
     if (!item.bbox || item.bbox.length !== 4) return
     const [minLon, minLat, maxLon, maxLat] = item.bbox
+    const key = `${item.collection}:${item.item_id}`
+    setSelectedFootprintId(key)
     setGlobeFootprints([
       {
-        id: `${item.collection}:${item.item_id}`,
+        id: key,
         label: item.item_id,
         collection: item.collection,
         bbox: [minLon, minLat, maxLon, maxLat],
+        footprint: item.footprint,
+        isDtm: item.has_dtm_asset !== false && item.product_kind !== 'optical_observation',
+        stacItemUrl: item.stac_item_url,
         selected: true,
       },
     ])
@@ -211,14 +228,42 @@ export function App() {
     setView('map')
   }, [])
 
-  const handleAnalyzeCogInTerrain = useCallback((target: { itemId: string; collection: string }) => {
-    setSelectedCogTarget({
-      itemId: target.itemId,
-      collection: target.collection,
-      label: `${target.itemId} (${target.collection})`,
-    })
-    setView('terrain')
-  }, [])
+  const handleAnalyzeCogInTerrain = useCallback(
+    (target: { itemId: string; collection: string; bbox?: number[] | null }) => {
+      const bbox = target.bbox
+      const centerCoord =
+        bbox && bbox.length === 4 && bbox.every(Number.isFinite)
+          ? { lonDeg: (bbox[0] + bbox[2]) / 2, latDeg: (bbox[1] + bbox[3]) / 2 }
+          : undefined
+      setSelectedCogTarget({
+        itemId: target.itemId,
+        collection: target.collection,
+        label: `${target.itemId} (${target.collection})`,
+        centerCoord,
+      })
+      setView('terrain')
+    },
+    [],
+  )
+
+  const handleToggleCogOverlay = useCallback(
+    (item: DatasetItem, mode: 'hillshade' | 'elevation_relief') => {
+      if (!item.bbox || item.bbox.length !== 4) return
+      setActiveCogOverlay((curr) => {
+        if (curr && curr.itemId === item.item_id && curr.collection === item.collection && curr.mode === mode) {
+          return null
+        }
+        return {
+          itemId: item.item_id,
+          collection: item.collection,
+          previewUrl: buildCogPreviewUrl({ itemId: item.item_id, collection: item.collection, mode, maxDim: 384 }),
+          bounds: [item.bbox![0], item.bbox![1], item.bbox![2], item.bbox![3]],
+          mode,
+        }
+      })
+    },
+    [],
+  )
 
   const openFeature = useCallback((id: string) => {
     if (id === 'planetary-map') setView('map')
@@ -407,11 +452,28 @@ export function App() {
                 active={globeActive}
                 basemapLayer={basemapLayer}
                 onBasemapLayerChange={setBasemapLayer}
+                explorationMode={explorationMode}
+                regionalStyle={regionalStyle}
+                showGeologyOverlay={showGeologyOverlay}
+                geologyAvailable={apiOnline}
+                activeCogOverlay={activeCogOverlay}
+                landmarks={MARS_LANDMARKS}
                 footprints={globeFootprints}
                 routeWaypoints={routeWaypoints}
                 focusTarget={focusTarget}
                 selectedCoordinate={selectedCoord}
                 onCoordinateSelect={handleGlobeCoordSelect}
+                onFootprintSelect={(fp) => setSelectedFootprintId(fp.id)}
+                onLandmarkSelect={(lm) => {
+                  setSelectedCoord({ latDeg: lm.latDeg, lonDeg: lm.lonDeg })
+                  setFocusTarget({ latDeg: lm.latDeg, lonDeg: lm.lonDeg, heightMeters: lm.heightMeters, label: lm.name, seq: Date.now() })
+                }}
+                onViewportExplore={setViewportEvent}
+                onLayerStateChange={({ level, altitudeKm, primaryLayer }) => {
+                  setExplorationLevel(level)
+                  setCameraAltitudeKm(altitudeKm)
+                  setActivePrimaryLayer(primaryLayer)
+                }}
                 onModeChange={(nextMode) => setView(nextMode)}
               />
             </Suspense>
@@ -421,6 +483,20 @@ export function App() {
                 selectedCoord={selectedCoord}
                 basemapLayer={basemapLayer}
                 onBasemapLayerChange={setBasemapLayer}
+                explorationMode={explorationMode}
+                onExplorationModeChange={setExplorationMode}
+                regionalStyle={regionalStyle}
+                onRegionalStyleChange={setRegionalStyle}
+                showGeologyOverlay={showGeologyOverlay}
+                onShowGeologyOverlayChange={setShowGeologyOverlay}
+                geologyAvailable={apiOnline}
+                explorationLevel={explorationLevel}
+                cameraAltitudeKm={cameraAltitudeKm}
+                activePrimaryLayer={activePrimaryLayer}
+                viewportEvent={viewportEvent}
+                selectedFootprintId={selectedFootprintId}
+                activeCogOverlay={activeCogOverlay}
+                onToggleCogOverlay={handleToggleCogOverlay}
                 connectivity={connectivity}
                 onSelectPreset={(target) => {
                   setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
@@ -428,6 +504,7 @@ export function App() {
                 }}
                 onAddWaypointFromMap={handleAddWaypointFromMap}
                 onFootprintsDiscovered={setGlobeFootprints}
+                onSelectFootprintItem={setSelectedFootprintId}
                 onInspectInCatalogue={(bbox) => {
                   setCatalogueBbox(bbox)
                   setView('resources')

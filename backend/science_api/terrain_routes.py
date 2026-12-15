@@ -1,10 +1,14 @@
 """Versioned routes for real processing of explicitly registered raster products."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime
+import threading
+import time
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+import httpx
 from pydantic import BaseModel, ConfigDict
 import rasterio
 
@@ -28,6 +32,7 @@ from .stac_client import StacClient, StacUnavailable
 from .terrain_processing import (
     MAX_COG_PROFILE_SAMPLES,
     MAX_COG_WINDOW_SIDE,
+    MAX_PREVIEW_DIM,
     analyze_remote_cog_window,
     analyze_remote_cog_window_at,
     analyze_window,
@@ -35,6 +40,7 @@ from .terrain_processing import (
     raster_metadata,
     remote_cog_profile,
     remote_cog_profile_between,
+    render_remote_cog_preview,
     statistics,
     timestamp,
 )
@@ -653,4 +659,136 @@ def product_provenance(item_id: str = Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{
             "Server-side product registry provenance and header validation check (no pixel statistics computed).",
             nodata_val,
         ),
+    )
+
+
+@router.get(
+    "/{item_id}/cog-preview.png",
+    summary="Bounded transparent hillshade or elevation relief PNG from a remote COG overview",
+)
+def remote_cog_preview_png(
+    item_id: str = Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$"),
+    collection: Annotated[CogCollectionChoice, Query()] = "hirise_dtm",
+    mode: Literal["hillshade", "elevation_relief"] = Query(default="hillshade"),
+    max_dim: int = Query(default=384, ge=64, le=MAX_PREVIEW_DIM),
+    sun_azimuth_deg: float = Query(default=315.0, ge=0, lt=360),
+    sun_altitude_deg: float = Query(default=45.0, gt=0, le=90),
+    stac: StacClient = Depends(get_stac_client),
+    settings: Settings = Depends(get_settings),
+):
+    _, item, asset = _resolve_cog_asset(stac, collection, item_id)
+    _, _, _, fallback_res = _cog_item_meta(item, asset.key)
+    try:
+        preview = render_remote_cog_preview(
+            asset.href,
+            settings,
+            mode=mode,
+            max_dim=max_dim,
+            sun_azimuth_deg=sun_azimuth_deg,
+            sun_altitude_deg=sun_altitude_deg,
+            fallback_resolution_m=fallback_res,
+        )
+    except AssetHostNotAllowed as exc:
+        raise HTTPException(502, f"Refusing to read asset: {exc}") from exc
+    except RasterUnavailable as exc:
+        raise HTTPException(504 if exc.timeout else 502, f"The remote DTM asset could not be read: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    bounds_str = ",".join(f"{v:.6f}" for v in preview["lonlat_bounds"])
+    return Response(
+        content=preview["png_bytes"],
+        media_type="image/png",
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Marsight-Bounds": bounds_str,
+            "X-Marsight-Dimensions": f"{preview['width']}x{preview['height']}",
+            "X-Marsight-Resolution-M": str(preview["overview_resolution_m"]),
+            "X-Marsight-Cache-Hit": "true" if preview["cache_hit"] else "false",
+        },
+    )
+
+
+_SIM3292_TILE_URL = (
+    "https://trek.nasa.gov/mars/trekarcgis/rest/services/SIM3292_Global_Geology/"
+    "MapServer/WMTS/tile/1.0.0/SIM3292_Global_Geology/default/default028mm/{z}/{y}/{x}.png"
+)
+_GEOLOGY_CACHE_MAX = 256
+_GEOLOGY_CACHE_TTL_SEC = 86400.0
+_geology_cache_lock = threading.Lock()
+_geology_cache: OrderedDict[tuple[int, int, int], tuple[float, bytes]] = OrderedDict()
+_geology_client_lock = threading.Lock()
+_geology_http: list[httpx.Client] = []
+
+
+def _get_geology_client() -> httpx.Client:
+    with _geology_client_lock:
+        if not _geology_http:
+            _geology_http.append(
+                httpx.Client(
+                    timeout=httpx.Timeout(10.0, connect=5.0),
+                    headers={"User-Agent": "MARSIGHT-backend/0.1 (research prototype)"},
+                    follow_redirects=True,
+                )
+            )
+        return _geology_http[0]
+
+
+def close_geology_client() -> None:
+    with _geology_client_lock:
+        client = _geology_http.pop() if _geology_http else None
+    if client is not None:
+        client.close()
+
+
+tiles_router = APIRouter(prefix="/api/v1/tiles", tags=["map tiles"])
+
+
+@tiles_router.get("/mars-geology/{z}/{y}/{x}.png", summary="Bounded CORS relay for USGS SIM 3292 Global Geology tiles")
+def relay_mars_geology_tile(
+    z: int = Path(ge=0, le=8),
+    y: int = Path(ge=0),
+    x: int = Path(ge=0),
+):
+    max_x = 2 ** (z + 1)
+    max_y = 2**z
+    if x >= max_x or y >= max_y:
+        raise HTTPException(422, f"Tile coordinates ({z}/{y}/{x}) exceed 2x1 Equirectangular grid bounds")
+
+    key = (z, y, x)
+    now = time.monotonic()
+    with _geology_cache_lock:
+        cached = _geology_cache.get(key)
+        if cached is not None:
+            expires_at, data = cached
+            if now < expires_at:
+                _geology_cache.move_to_end(key)
+                return Response(
+                    content=data,
+                    media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=604800", "X-Marsight-Tile-Cache": "hit"},
+                )
+            del _geology_cache[key]
+
+    upstream_url = _SIM3292_TILE_URL.format(z=z, y=y, x=x)
+    try:
+        resp = _get_geology_client().get(upstream_url)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "USGS SIM 3292 geology tile request timed out") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"USGS SIM 3292 geology tile request failed ({type(exc).__name__})") from exc
+
+    if resp.status_code != 200 or "png" not in (resp.headers.get("content-type") or "").lower():
+        raise HTTPException(502 if resp.status_code >= 500 else 404, "Geology tile unavailable at this coordinate")
+
+    tile_bytes = resp.content
+    with _geology_cache_lock:
+        _geology_cache[key] = (time.monotonic() + _GEOLOGY_CACHE_TTL_SEC, tile_bytes)
+        while len(_geology_cache) > _GEOLOGY_CACHE_MAX:
+            _geology_cache.popitem(last=False)
+
+    return Response(
+        content=tile_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=604800", "X-Marsight-Tile-Cache": "miss"},
     )

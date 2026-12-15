@@ -8,7 +8,15 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from . import __version__
-from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, SUPPORTED_COLLECTIONS, Settings, get_settings
+from .config import (
+    ALL_DISCOVERY_COLLECTIONS,
+    CTX_DTM_COLLECTION,
+    HIRISE_DTM_COLLECTION,
+    HIRISE_OBS_COLLECTION,
+    SUPPORTED_COLLECTIONS,
+    Settings,
+    get_settings,
+)
 from .models import (
     CollectionStatus,
     DatasetQuery,
@@ -25,14 +33,28 @@ from .stac_client import StacClient, StacUnavailable
 
 router = APIRouter()
 
-CollectionChoice = Literal["all", "hirise_dtm", "ctx_dtm", "mro_hirise_socet_dtms", "mro_ctx_controlled_usgs_dtms"]
+CollectionChoice = Literal[
+    "all",
+    "dtm_all",
+    "all_with_obs",
+    "hirise_dtm",
+    "ctx_dtm",
+    "hirise_obs",
+    "mro_hirise_socet_dtms",
+    "mro_ctx_controlled_usgs_dtms",
+    "mro_hirise_uncontrolled_observations",
+]
 DtmCollectionChoice = Literal["hirise_dtm", "ctx_dtm", "mro_hirise_socet_dtms", "mro_ctx_controlled_usgs_dtms"]
 _COLLECTION_BY_CHOICE = {
     "hirise_dtm": (HIRISE_DTM_COLLECTION,),
     "mro_hirise_socet_dtms": (HIRISE_DTM_COLLECTION,),
     "ctx_dtm": (CTX_DTM_COLLECTION,),
     "mro_ctx_controlled_usgs_dtms": (CTX_DTM_COLLECTION,),
+    "hirise_obs": (HIRISE_OBS_COLLECTION,),
+    "mro_hirise_uncontrolled_observations": (HIRISE_OBS_COLLECTION,),
     "all": SUPPORTED_COLLECTIONS,
+    "dtm_all": SUPPORTED_COLLECTIONS,
+    "all_with_obs": ALL_DISCOVERY_COLLECTIONS,
 }
 _ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,159}$")
 
@@ -55,7 +77,10 @@ def close_stac_client() -> None:
         client.close()
 
 
-def parse_bbox(bbox: Annotated[str, Query(description="minLon,minLat,maxLon,maxLat in degrees (east-positive, -180..180).")]) -> list[float]:
+def parse_bbox(
+    bbox: Annotated[str, Query(description="minLon,minLat,maxLon,maxLat in degrees (east-positive, -180..180).")],
+    wrap_antimeridian: Annotated[bool, Query(description="Allow minLon > maxLon and split at +-180 degrees.")] = False,
+) -> list[float]:
     parts = [p.strip() for p in bbox.split(",")]
     if len(parts) != 4:
         raise HTTPException(422, "bbox must have exactly four comma-separated numbers: minLon,minLat,maxLon,maxLat")
@@ -70,9 +95,23 @@ def parse_bbox(bbox: Annotated[str, Query(description="minLon,minLat,maxLon,maxL
         raise HTTPException(422, "longitudes must be within -180..180 (east-positive)")
     if not (-90 <= min_lat <= 90 and -90 <= max_lat <= 90):
         raise HTTPException(422, "latitudes must be within -90..90")
-    if min_lon >= max_lon or min_lat >= max_lat:
+    if min_lat >= max_lat:
+        raise HTTPException(422, "bbox must satisfy minLat < maxLat")
+    if min_lon == max_lon or (min_lon > max_lon and not wrap_antimeridian):
         raise HTTPException(422, "bbox must satisfy minLon < maxLon and minLat < maxLat (boxes crossing the antimeridian are not supported)")
     return values
+
+
+def _split_antimeridian_boxes(bbox: list[float]) -> list[list[float]]:
+    min_lon, min_lat, max_lon, max_lat = bbox
+    if min_lon < max_lon:
+        return [bbox]
+    boxes: list[list[float]] = []
+    if min_lon < 180.0:
+        boxes.append([min_lon, min_lat, 180.0, max_lat])
+    if max_lon > -180.0:
+        boxes.append([-180.0, min_lat, max_lon, max_lat])
+    return boxes
 
 
 @router.get("/health", response_model=HealthResponse, tags=["system"])
@@ -85,39 +124,53 @@ def health() -> HealthResponse:
     response_model=DatasetsResponse,
     responses={503: {"model": ErrorResponse}},
     tags=["datasets"],
-    summary="Discover DTM products intersecting a bounding box",
+    summary="Discover DTM and orbital observation products intersecting a bounding box",
 )
 def list_datasets(
     bbox: Annotated[list[float], Depends(parse_bbox)],
-    collection: Annotated[CollectionChoice, Query(description="Which DTM collection(s) to search.")] = "all",
+    collection: Annotated[CollectionChoice, Query(description="Which collection(s) to search.")] = "all",
     limit: Annotated[int, Query(ge=1, le=50, description="Maximum items returned per collection.")] = 10,
     stac: StacClient = Depends(get_stac_client),
     page: Annotated[int, Query(ge=1, le=20, description="1-based page number passed to STAC.")] = 1,
 ) -> DatasetsResponse:
     retrieved_at = now_utc()
     collections = _COLLECTION_BY_CHOICE[collection]
+    search_boxes = _split_antimeridian_boxes(bbox)
     statuses: list[CollectionStatus] = []
     items = []
+    seen_keys: set[tuple[str, str]] = set()
     for cid in collections:
-        try:
-            result = stac.search(cid, bbox, limit, page=page) if page > 1 else stac.search(cid, bbox, limit)
-        except StacUnavailable as exc:
-            statuses.append(CollectionStatus(collection=cid, status="unavailable", error=str(exc)))
-            continue
-        features = result.get("features") or []
+        matched_total: int | None = None
         valid_count = 0
-        for feature in features:
-            if not isinstance(feature, dict):
-                continue
+        box_failed = False
+        last_error: str | None = None
+        for sub_box in search_boxes:
             try:
-                items.append(to_dataset_item(feature, cid, stac.item_url(cid, str(feature.get("id"))), retrieved_at))
-                valid_count += 1
-            except (KeyError, TypeError, ValueError):
-                continue  # skip a malformed STAC feature rather than failing the whole query
-        matched = result.get("numberMatched")
-        statuses.append(CollectionStatus(
-            collection=cid, status="ok", matched=matched if isinstance(matched, int) else None, returned=valid_count
-        ))
+                result = stac.search(cid, sub_box, limit, page=page) if page > 1 else stac.search(cid, sub_box, limit)
+            except StacUnavailable as exc:
+                box_failed = True
+                last_error = str(exc)
+                continue
+            features = result.get("features") or []
+            for feature in features:
+                if not isinstance(feature, dict):
+                    continue
+                item_key = (cid, str(feature.get("id")))
+                if item_key in seen_keys:
+                    continue
+                try:
+                    items.append(to_dataset_item(feature, cid, stac.item_url(cid, str(feature.get("id"))), retrieved_at))
+                    seen_keys.add(item_key)
+                    valid_count += 1
+                except (KeyError, TypeError, ValueError):
+                    continue  # skip a malformed STAC feature rather than failing the whole query
+            matched = result.get("numberMatched")
+            if isinstance(matched, int):
+                matched_total = (matched_total or 0) + matched
+        if box_failed and valid_count == 0 and matched_total is None:
+            statuses.append(CollectionStatus(collection=cid, status="unavailable", error=last_error))
+        else:
+            statuses.append(CollectionStatus(collection=cid, status="ok", matched=matched_total, returned=valid_count))
     if all(s.status == "unavailable" for s in statuses):
         raise HTTPException(503, "The USGS STAC service is unavailable: " + "; ".join(s.error or "" for s in statuses))
 

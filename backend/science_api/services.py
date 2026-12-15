@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
+from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, HIRISE_OBS_COLLECTION
 from .models import (
     AssetInfo,
     CrsInfo,
@@ -63,20 +63,56 @@ def _as_float(value: Any) -> Optional[float]:
         return None
 
 
+def _wrap_lon_deg(lon: float) -> float:
+    if -180.0 <= lon <= 180.0:
+        return lon
+    wrapped = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
+    if wrapped == -180.0 and lon > 0.0:
+        return 180.0
+    return wrapped
+
+
+def _normalize_degree_bbox(raw_bbox: Any) -> Optional[list[float]]:
+    if raw_bbox is None:
+        return None
+    if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+        raise ValueError("STAC bbox must be a 4-element numeric list when present")
+    vals = [float(v) for v in raw_bbox]
+    if any(not (-360.0 <= vals[i] <= 360.0) for i in (0, 2)) or any(not (-90.0 <= vals[i] <= 90.0) for i in (1, 3)):
+        return None
+    return [_wrap_lon_deg(vals[0]), vals[1], _wrap_lon_deg(vals[2]), vals[3]]
+
+
+def _valid_geojson_footprint(geometry: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(geometry, dict):
+        return None
+    if geometry.get("type") in {"Polygon", "MultiPolygon"} and isinstance(geometry.get("coordinates"), list):
+        return geometry
+    return None
+
+
 def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str, retrieved_at: datetime) -> DatasetItem:
     props = feature.get("properties") or {}
     item_id = str(feature.get("id"))
     assets = to_asset_infos(feature.get("assets") or {})
-    dtm = find_dtm_asset(assets, collection)
+    is_obs = collection == HIRISE_OBS_COLLECTION
+    dtm = None if is_obs else find_dtm_asset(assets, collection)
     crs = crs_from_stac_properties(props)
     resolution = _as_float(props.get("gsd"))
     date = props.get("start_datetime") or props.get("datetime")
+    bbox = _normalize_degree_bbox(feature.get("bbox"))
+    footprint = _valid_geojson_footprint(feature.get("geometry"))
+    lims = limitations_for(collection)
+    if feature.get("bbox") is not None and bbox is None:
+        lims = [*lims, "Source STAC bbox is non-geographic (e.g. projected metres); omitted from degree footprint box."]
     return DatasetItem(
         item_id=item_id,
         collection=collection,
+        product_kind="optical_observation" if (is_obs or dtm is None) else "dtm",
+        has_dtm_asset=dtm is not None,
         title=props.get("title"),
-        footprint=feature.get("geometry"),
-        bbox=[float(v) for v in feature["bbox"]] if feature.get("bbox") else None,
+        footprint=footprint,
+        bbox=bbox,
         acquisition_date=str(date) if date else None,
         acquisition_date_note=ACQUISITION_DATE_NOTE,
         mission=_first(props.get("missions")),
@@ -87,7 +123,7 @@ def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str
         assets=assets,
         stac_item_url=stac_item_url,
         license=props.get("license"),
-        limitations=limitations_for(collection),
+        limitations=lims,
         provenance=item_provenance(collection, item_id, dtm.href if dtm else None, crs, resolution, retrieved_at),
     )
 

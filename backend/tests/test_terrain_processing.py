@@ -296,6 +296,145 @@ class RasterFixture(unittest.TestCase):
             self.assertEqual(oob.exception.status_code, 422)
             self.assertIn("outside raster bounds", oob.exception.detail)
 
+    def test_cog_preview_png_transparency_cache_and_geology_relay(self):
+        import struct
+        import zlib
+        import httpx
+        from fastapi import HTTPException
+        from rasterio.crs import CRS
+        from rasterio.warp import transform as crs_transform
+        from backend.app.main import app
+        from backend.science_api import terrain_processing as tp
+        from backend.science_api.config import HIRISE_DTM_COLLECTION, Settings
+        from backend.science_api.terrain_routes import (
+            _geology_cache,
+            relay_mars_geology_tile,
+            remote_cog_preview_png,
+        )
+        from backend.tests.test_source_api import FakeStac, make_feature
+
+        api_paths = app.openapi()["paths"]
+        self.assertIn("/api/v1/dtm/{item_id}/cog-preview.png", api_paths)
+        self.assertIn("/api/v1/tiles/mars-geology/{z}/{y}/{x}.png", api_paths)
+
+        mars_eqc = CRS.from_proj4("+proj=eqc +lat_ts=0 +lat_0=0 +lon_0=0 +R=3396190 +units=m +no_defs")
+        cx, cy = crs_transform(mars_eqc.geodetic_crs, mars_eqc, [78.208], [18.155])
+        preview_tif = Path(self.temp.name) / "preview_nodata.tif"
+        elev = (np.indices((32, 32))[0] * 1.2 + np.indices((32, 32))[1] * 0.6).astype("float32")
+        elev[:8, :8] = NODATA  # Explicit NoData corner must render transparent
+        with rasterio.open(
+            preview_tif,
+            "w",
+            driver="GTiff",
+            width=32,
+            height=32,
+            count=1,
+            dtype="float32",
+            crs=mars_eqc,
+            transform=from_origin(cx[0] - 32.0, cy[0] + 32.0, 2.0, 2.0),
+            nodata=NODATA,
+        ) as dst:
+            dst.write(elev, 1)
+
+        stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_PREV"): make_feature("DTM_PREV", gsd=2.0)})
+        settings = Settings()
+        tp._preview_cache.clear()
+        _geology_cache.clear()
+
+        def local_runner(url, s, callback):
+            from backend.science_api.raster_meta import check_asset_url
+            check_asset_url(url, s)
+            with rasterio.open(preview_tif) as src:
+                return callback(src)
+
+        with patch("backend.science_api.terrain_processing._open_remote_and_run", side_effect=local_runner):
+            resp = remote_cog_preview_png("DTM_PREV", "hirise_dtm", "hillshade", 64, 315.0, 45.0, stac, settings)
+            self.assertEqual(resp.media_type, "image/png")
+            self.assertEqual(resp.headers["X-Marsight-Cache-Hit"], "false")
+            self.assertTrue(resp.body.startswith(b"\x89PNG\r\n\x1a\n"))
+            # Decode IHDR & IDAT to verify transparent corner and opaque data pixels
+            w, h = struct.unpack("!II", resp.body[16:24])
+            idat_start = resp.body.index(b"IDAT") + 4
+            idat_len = struct.unpack("!I", resp.body[idat_start - 8 : idat_start - 4])[0]
+            raw = zlib.decompress(resp.body[idat_start : idat_start + idat_len])
+            stride = 1 + w * 4
+            top_left_alpha = raw[4]
+            bottom_right_alpha = raw[(h - 1) * stride + 1 + (w - 1) * 4 + 3]
+            self.assertEqual(top_left_alpha, 0)
+            self.assertEqual(bottom_right_alpha, 255)
+
+            # Second request serves bounded cache hit
+            resp2 = remote_cog_preview_png("DTM_PREV", "hirise_dtm", "hillshade", 64, 315.0, 45.0, stac, settings)
+            self.assertEqual(resp2.headers["X-Marsight-Cache-Hit"], "true")
+
+            # Elevation relief mode also produces valid PNG
+            resp_rel = remote_cog_preview_png("DTM_PREV", "hirise_dtm", "elevation_relief", 64, 315.0, 45.0, stac, settings)
+            self.assertTrue(resp_rel.body.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # Geology tile relay validation, upstream fetch, and cache hit
+        with self.assertRaises(HTTPException) as bad_tile:
+            relay_mars_geology_tile(z=1, y=2, x=0)
+        self.assertEqual(bad_tile.exception.status_code, 422)
+
+        sample_png = tp.encode_rgba_png(np.full((4, 4, 4), 200, dtype=np.uint8))
+        mock_http = httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=sample_png, headers={"content-type": "image/png"})))
+        with patch("backend.science_api.terrain_routes._get_geology_client", return_value=mock_http):
+            t1 = relay_mars_geology_tile(z=2, y=1, x=2)
+            self.assertEqual(t1.headers["X-Marsight-Tile-Cache"], "miss")
+            self.assertEqual(t1.body, sample_png)
+            t2 = relay_mars_geology_tile(z=2, y=1, x=2)
+            self.assertEqual(t2.headers["X-Marsight-Tile-Cache"], "hit")
+
+    def test_geology_client_threadsafe_lifecycle_and_antimeridian_preview_error(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from fastapi import HTTPException
+        from backend.science_api import terrain_processing as tp
+        from backend.science_api import terrain_routes as tr
+        from backend.science_api.config import HIRISE_DTM_COLLECTION, Settings
+        from backend.tests.test_source_api import FakeStac, make_feature
+
+        # Safe when uninitialized
+        tr.close_geology_client()
+        self.assertEqual(tr._geology_http, [])
+
+        # Concurrent initialization creates exactly one client instance
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            clients = list(pool.map(lambda _: tr._get_geology_client(), range(16)))
+        self.assertEqual(len({id(c) for c in clients}), 1)
+        self.assertEqual(len(tr._geology_http), 1)
+        tr.close_geology_client()
+        self.assertEqual(tr._geology_http, [])
+        self.assertTrue(clients[0].is_closed)
+
+        # Antimeridian-crossing raster preview fails explicitly rather than rendering warped globe-wide image
+        stac = FakeStac(items={(HIRISE_DTM_COLLECTION, "DTM_ANTI"): make_feature("DTM_ANTI", gsd=2.0)})
+        tp._preview_cache.clear()
+        with (
+            patch("backend.science_api.terrain_processing.mars_lonlat_bounds", return_value=[178.0, -5.0, -178.0, 5.0]),
+            patch("backend.science_api.terrain_processing._open_remote_and_run", side_effect=lambda _u, _s, cb: cb(type("DummySrc", (), {"crs": object()})())),
+        ):
+            with self.assertRaises(HTTPException) as anti:
+                tr.remote_cog_preview_png("DTM_ANTI", "hirise_dtm", "hillshade", 64, 315.0, 45.0, stac, Settings())
+            self.assertEqual(anti.exception.status_code, 422)
+            self.assertIn("antimeridian", anti.exception.detail)
+
+        with (
+            patch("backend.science_api.terrain_processing.mars_lonlat_bounds", return_value=[10.0, 20.0, 20.0, 10.0]),
+            patch("backend.science_api.terrain_processing._open_remote_and_run", side_effect=lambda _u, _s, cb: cb(type("DummySrc", (), {"crs": object()})())),
+        ):
+            with self.assertRaises(HTTPException) as bad_lat:
+                tr.remote_cog_preview_png("DTM_ANTI", "hirise_dtm", "hillshade", 64, 315.0, 45.0, stac, Settings())
+            self.assertEqual(bad_lat.exception.status_code, 422)
+            self.assertIn("latitude", bad_lat.exception.detail)
+
+        # Nearest-valid-neighbor boundary propagation avoids flat 145 rim on steep raster
+        with rasterio.open(self.path) as src:
+            steep = np.tile(np.arange(16, dtype=np.float32) * 5.0, (16, 1))
+            hs_u8, valid_m = tp._compute_preview_layers(src, steep, 2.0, 315.0, 45.0)
+            self.assertTrue(np.all(valid_m))
+            # Top-left perimeter cell inherits real steep gradient rather than neutral 145
+            self.assertEqual(int(hs_u8[0, 0]), int(hs_u8[1, 1]))
+
     @unittest.skipUnless(os.environ.get("MARSIGHT_DTM_PATH"), "Set MARSIGHT_DTM_PATH to verify the real HiRISE DTM")
     def test_real_hirise_statistics_match_verified_reference(self):
         from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID

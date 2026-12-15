@@ -1,4 +1,4 @@
-import { apiFetchJson } from '../shared/apiClient'
+import { apiFetchJson, apiUrl } from '../shared/apiClient'
 
 export type TerrainProductInfo = {
   item_id: string
@@ -127,6 +127,24 @@ const LOCAL_TERRAIN_MESSAGES: Record<number, string> = {
   503: 'The API is online, but no local raster dataset (MARSIGHT_DTM_PATH) is configured for full-raster statistics.',
   404: 'This product is not registered by the backend.',
   422: 'The processing request was rejected. Check the pixel coordinates and window bounds.',
+}
+
+export function normalizeCogCollection(collection: string): 'hirise_dtm' | 'ctx_dtm' {
+  return collection === 'ctx_dtm' || collection === 'mro_ctx_controlled_usgs_dtms' ? 'ctx_dtm' : 'hirise_dtm'
+}
+
+export function buildCogPreviewUrl(params: {
+  itemId: string
+  collection: string
+  mode?: 'hillshade' | 'elevation_relief'
+  maxDim?: number
+}): string {
+  const query = new URLSearchParams({
+    collection: normalizeCogCollection(params.collection),
+    mode: params.mode ?? 'hillshade',
+    max_dim: String(params.maxDim ?? 384),
+  })
+  return apiUrl(`/api/v1/dtm/${encodeURIComponent(params.itemId)}/cog-preview.png?${query.toString()}`)
 }
 
 const REMOTE_COG_MESSAGES: Record<number, string> = {

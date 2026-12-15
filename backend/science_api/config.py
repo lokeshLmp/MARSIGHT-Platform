@@ -11,7 +11,9 @@ from functools import lru_cache
 
 HIRISE_DTM_COLLECTION = "mro_hirise_socet_dtms"
 CTX_DTM_COLLECTION = "mro_ctx_controlled_usgs_dtms"
+HIRISE_OBS_COLLECTION = "mro_hirise_uncontrolled_observations"
 SUPPORTED_COLLECTIONS = (HIRISE_DTM_COLLECTION, CTX_DTM_COLLECTION)
+ALL_DISCOVERY_COLLECTIONS = (HIRISE_DTM_COLLECTION, CTX_DTM_COLLECTION, HIRISE_OBS_COLLECTION)
 
 DEFAULT_CORS_ORIGINS = (
     "http://localhost:5173",
@@ -46,6 +48,8 @@ class Settings:
     # GDAL network timeouts, and an overall wall-clock cap for one raster header read.
     raster_http_timeout: float = 20.0
     raster_total_timeout: float = 45.0
+    stac_cache_ttl_sec: float = 300.0
+    stac_cache_max_entries: int = 128
     user_agent: str = "MARSIGHT-backend/0.1 (research prototype)"
     collections: tuple[str, ...] = field(default=SUPPORTED_COLLECTIONS)
 

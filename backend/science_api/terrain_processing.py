@@ -5,17 +5,23 @@ finite difference; edge cells and cells adjacent to NoData are returned invalid.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 import math
+import struct
+import threading
 import time
 from typing import Any
+import zlib
 
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
-from rasterio.warp import transform, transform_bounds
+from rasterio.enums import Resampling
+from rasterio.transform import from_bounds
+from rasterio.warp import reproject, transform, transform_bounds
 from rasterio.windows import Window
 
 from .config import Settings
@@ -149,11 +155,7 @@ def analyze_open_window(
     pad[pr0:pr1, pc0:pc1] = data
     pad_valid[pr0:pr1, pc0:pc1] = valid
     slope, aspect, derivative_valid = _derivatives(pad, pad_valid, src, resolution_m_per_pixel)
-    zenith = math.radians(90.0 - sun_altitude_deg)
-    azimuth = math.radians(sun_azimuth_deg)
-    with np.errstate(invalid="ignore"):
-        slope_r, aspect_r = np.radians(slope), np.radians(aspect)
-        shade = 255.0 * np.maximum(0.0, np.cos(zenith) * np.cos(slope_r) + np.sin(zenith) * np.sin(slope_r) * np.cos(azimuth - aspect_r))
+    shade = _shade_from_slope_aspect(slope, aspect, sun_azimuth_deg, sun_altitude_deg)
     derivative_valid &= inner_valid
     valid_slopes = slope[derivative_valid]
     if valid_slopes.size > 0:
@@ -506,3 +508,242 @@ def remote_cog_profile(
 
 def timestamp() -> datetime:
     return datetime.now(timezone.utc)
+
+
+MAX_PREVIEW_DIM = 512
+_PREVIEW_CACHE_MAX = 24
+_PREVIEW_CACHE_TTL_SEC = 1800.0
+_preview_cache_lock = threading.Lock()
+_preview_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+
+
+def preview_cache_stats() -> dict[str, int]:
+    with _preview_cache_lock:
+        return {"entries": len(_preview_cache), "max_entries": _PREVIEW_CACHE_MAX}
+
+
+def encode_rgba_png(rgba: np.ndarray) -> bytes:
+    """Encode an (H, W, 4) uint8 array as an RGBA PNG using Python stdlib zlib."""
+    if rgba.ndim != 3 or rgba.shape[2] != 4 or rgba.dtype != np.uint8:
+        raise ValueError("rgba must be an (H, W, 4) uint8 numpy array")
+    height, width, _ = rgba.shape
+    raw_rows = b"".join(b"\x00" + rgba[y].tobytes() for y in range(height))
+    compressed = zlib.compress(raw_rows, level=6)
+
+    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + chunk_type + data + struct.pack("!I", crc)
+
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b"")
+
+
+def _shade_from_slope_aspect(
+    slope: np.ndarray,
+    aspect: np.ndarray,
+    sun_azimuth_deg: float,
+    sun_altitude_deg: float,
+) -> np.ndarray:
+    zenith = math.radians(90.0 - sun_altitude_deg)
+    azimuth = math.radians(sun_azimuth_deg)
+    with np.errstate(invalid="ignore"):
+        slope_r, aspect_r = np.radians(slope), np.radians(aspect)
+        return 255.0 * np.maximum(
+            0.0,
+            np.cos(zenith) * np.cos(slope_r) + np.sin(zenith) * np.sin(slope_r) * np.cos(azimuth - aspect_r),
+        )
+
+
+def _compute_preview_layers(
+    src: rasterio.io.DatasetReader,
+    elev: np.ndarray,
+    spacing_m: float,
+    sun_azimuth_deg: float,
+    sun_altitude_deg: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute uint8 hillshade (0..255) and valid mask using Horn 3x3 derivatives on overview elevations."""
+    valid = np.isfinite(elev)
+    hs_u8 = np.zeros(elev.shape, dtype=np.uint8)
+    if not np.any(valid):
+        return hs_u8, valid
+
+    h, w = elev.shape
+    if h >= 3 and w >= 3:
+        pad = np.full((h + 2, w + 2), np.nan, dtype=np.float64)
+        pad_valid = np.zeros((h + 2, w + 2), dtype=bool)
+        pad[1:-1, 1:-1] = elev
+        pad_valid[1:-1, 1:-1] = valid
+        slope, aspect, derivative_valid = _derivatives(pad, pad_valid, src, spacing_m)
+        hs = _shade_from_slope_aspect(slope, aspect, sun_azimuth_deg, sun_altitude_deg)
+        valid_hs = derivative_valid & valid & np.isfinite(hs)
+        if np.any(valid_hs):
+            hs_filled = hs.copy()
+            missing_border = valid & ~valid_hs
+            if np.any(missing_border):
+                # Propagate nearest adjacent valid hillshade into valid 1-px border cells (no artificial flat rim)
+                hs_work = np.where(valid_hs, hs, np.nan)
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+                    still_missing = valid & ~np.isfinite(hs_work)
+                    if not np.any(still_missing):
+                        break
+                    shifted = np.roll(np.roll(hs_work, dr, axis=0), dc, axis=1)
+                    if dr == -1:
+                        shifted[-1, :] = np.nan
+                    elif dr == 1:
+                        shifted[0, :] = np.nan
+                    if dc == -1:
+                        shifted[:, -1] = np.nan
+                    elif dc == 1:
+                        shifted[:, 0] = np.nan
+                    take = still_missing & np.isfinite(shifted)
+                    hs_work = np.where(take, shifted, hs_work)
+                hs_filled = np.where(np.isfinite(hs_work), hs_work, 145.0)
+        else:
+            hs_filled = np.where(valid, 145.0, 0.0)
+        hs_u8 = np.clip(np.round(hs_filled), 0, 255).astype(np.uint8)
+    else:
+        hs_u8 = np.where(valid, 145, 0).astype(np.uint8)
+    return hs_u8, valid
+
+
+def render_remote_cog_preview(
+    url: str,
+    settings: Settings,
+    mode: str = "hillshade",
+    max_dim: int = 384,
+    sun_azimuth_deg: float = 315.0,
+    sun_altitude_deg: float = 45.0,
+    fallback_resolution_m: float | None = None,
+) -> dict[str, Any]:
+    """Read a bounded COG overview via /vsicurl/, warp to Mars geographic bounds, and encode RGBA PNG."""
+    if mode not in {"hillshade", "elevation_relief"}:
+        raise ValueError("Preview mode must be 'hillshade' or 'elevation_relief'")
+    clamped_dim = max(64, min(MAX_PREVIEW_DIM, int(max_dim)))
+    cache_key = (url, mode, clamped_dim, round(sun_azimuth_deg, 1), round(sun_altitude_deg, 1))
+    now = time.monotonic()
+    with _preview_cache_lock:
+        entry = _preview_cache.get(cache_key)
+        if entry is not None:
+            expires_at, cached_payload = entry
+            if now < expires_at:
+                _preview_cache.move_to_end(cache_key)
+                return {**cached_payload, "cache_hit": True}
+            del _preview_cache[cache_key]
+
+    def runner(src: rasterio.io.DatasetReader) -> dict[str, Any]:
+        started = time.perf_counter()
+        if src.crs is None:
+            raise ValueError("Raster has no CRS for geographic overlay reprojection")
+        bounds = mars_lonlat_bounds(src)
+        if not bounds or len(bounds) != 4:
+            raise ValueError("Could not transform raster bounds into Mars geographic coordinates")
+        west, south, east, north = bounds
+        if south >= north:
+            raise ValueError("Raster geographic latitude bounds are degenerate")
+        if west > east:
+            raise ValueError(
+                "Raster footprint crosses the ±180° antimeridian and cannot be rendered as a single geographic preview rectangle"
+            )
+        if west == east:
+            raise ValueError("Raster geographic bounds are degenerate")
+
+        scale = min(1.0, clamped_dim / max(src.width, src.height))
+        read_w = max(8, min(clamped_dim, int(round(src.width * scale))))
+        read_h = max(8, min(clamped_dim, int(round(src.height * scale))))
+
+        raw = src.read(1, out_shape=(read_h, read_w), resampling=Resampling.nearest).astype("float32")
+        valid_mask = _valid(raw, src.nodata)
+        elev = np.where(valid_mask, raw, np.nan).astype("float32")
+
+        native_spacing = _cog_spacing(src, fallback_resolution_m)
+        overview_spacing = max(1.0, native_spacing * (src.width / read_w))
+        hs_native, _ = _compute_preview_layers(src, elev, overview_spacing, sun_azimuth_deg, sun_altitude_deg)
+
+        mean_lat_rad = math.radians(0.5 * (south + north))
+        geo_w_span = max(1e-6, (east - west) * max(0.15, math.cos(mean_lat_rad)))
+        geo_h_span = max(1e-6, north - south)
+        if geo_w_span >= geo_h_span:
+            dst_w = clamped_dim
+            dst_h = max(16, min(clamped_dim, int(round(clamped_dim * (geo_h_span / geo_w_span)))))
+        else:
+            dst_h = clamped_dim
+            dst_w = max(16, min(clamped_dim, int(round(clamped_dim * (geo_w_span / geo_h_span)))))
+
+        src_scaled_transform = src.transform @ src.transform.scale(src.width / read_w, src.height / read_h)
+        geo_crs = _geodetic_crs_for(src)
+        dst_transform = from_bounds(west, south, east, north, dst_w, dst_h)
+
+        # Reproject elevation and metric-space hillshade using nearest sampling so NoData stays crisp
+        geo_elev = np.full((dst_h, dst_w), np.nan, dtype="float32")
+        reproject(
+            source=elev,
+            destination=geo_elev,
+            src_transform=src_scaled_transform,
+            src_crs=src.crs,
+            src_nodata=np.nan,
+            dst_transform=dst_transform,
+            dst_crs=geo_crs,
+            dst_nodata=np.nan,
+            resampling=Resampling.nearest,
+        )
+
+        # Pack hillshade inside 1..255 so 0 remains explicit NoData sentinel during uint8 reproject
+        hs_packed = np.where(valid_mask, np.clip(hs_native, 1, 255), 0).astype("uint8")
+        geo_hs = np.zeros((dst_h, dst_w), dtype="uint8")
+        reproject(
+            source=hs_packed,
+            destination=geo_hs,
+            src_transform=src_scaled_transform,
+            src_crs=src.crs,
+            src_nodata=0,
+            dst_transform=dst_transform,
+            dst_crs=geo_crs,
+            dst_nodata=0,
+            resampling=Resampling.nearest,
+        )
+
+        geo_valid = np.isfinite(geo_elev) & (geo_hs > 0)
+        rgba = np.zeros((dst_h, dst_w, 4), dtype=np.uint8)
+        if np.any(geo_valid):
+            lum = geo_hs.astype("float32") / 255.0
+            if mode == "elevation_relief":
+                vals = geo_elev[geo_valid]
+                lo, hi = np.percentile(vals, [2.0, 98.0])
+                span = float(hi - lo) if hi > lo else 1.0
+                t = np.clip((geo_elev - lo) / span, 0.0, 1.0)
+                t = np.where(geo_valid, t, 0.0)
+                # Hypsometric ramp: basin blue-slate -> Mars ochre -> bright highland buff
+                r = np.where(t < 0.5, 58.0 + (204.0 - 58.0) * (t * 2.0), 204.0 + (242.0 - 204.0) * ((t - 0.5) * 2.0))
+                g = np.where(t < 0.5, 92.0 + (118.0 - 92.0) * (t * 2.0), 118.0 + (212.0 - 118.0) * ((t - 0.5) * 2.0))
+                b = np.where(t < 0.5, 132.0 + (78.0 - 132.0) * (t * 2.0), 78.0 + (182.0 - 78.0) * ((t - 0.5) * 2.0))
+                shade = 0.48 + 0.52 * lum
+                rgba[..., 0] = np.clip(np.round(r * shade), 0, 255).astype(np.uint8)
+                rgba[..., 1] = np.clip(np.round(g * shade), 0, 255).astype(np.uint8)
+                rgba[..., 2] = np.clip(np.round(b * shade), 0, 255).astype(np.uint8)
+            else:
+                rgba[..., 0] = geo_hs
+                rgba[..., 1] = np.clip(np.round(geo_hs * 0.96), 0, 255).astype(np.uint8)
+                rgba[..., 2] = np.clip(np.round(geo_hs * 0.91), 0, 255).astype(np.uint8)
+            rgba[..., 3] = np.where(geo_valid, 255, 0).astype(np.uint8)
+
+        png_bytes = encode_rgba_png(rgba)
+        return {
+            "png_bytes": png_bytes,
+            "width": dst_w,
+            "height": dst_h,
+            "lonlat_bounds": [west, south, east, north],
+            "overview_resolution_m": round(overview_spacing, 2),
+            "valid_pixels": int(np.count_nonzero(geo_valid)),
+            "nodata_pixels": int(dst_w * dst_h - np.count_nonzero(geo_valid)),
+            "processing_ms": round((time.perf_counter() - started) * 1000.0, 2),
+            "cache_hit": False,
+        }
+
+    payload = _open_remote_and_run(url, settings, runner)
+    with _preview_cache_lock:
+        if cache_key in _preview_cache:
+            _preview_cache.move_to_end(cache_key)
+        _preview_cache[cache_key] = (time.monotonic() + _PREVIEW_CACHE_TTL_SEC, payload)
+        while len(_preview_cache) > _PREVIEW_CACHE_MAX:
+            _preview_cache.popitem(last=False)
+    return payload

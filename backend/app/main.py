@@ -19,7 +19,7 @@ try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.config import SUPPORTED_COLLECTIONS
     from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
     from backend.science_api.routers import close_stac_client, router as research_router
-    from backend.science_api.terrain_routes import router as terrain_router
+    from backend.science_api.terrain_routes import close_geology_client, router as terrain_router, tiles_router
     from backend.app.assistant import router as assistant_router
 except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn app.main:app
     if exc.name not in {"backend", "backend.science_api"}:
@@ -27,7 +27,7 @@ except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn a
     from science_api.config import SUPPORTED_COLLECTIONS
     from science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
     from science_api.routers import close_stac_client, router as research_router
-    from science_api.terrain_routes import router as terrain_router
+    from science_api.terrain_routes import close_geology_client, router as terrain_router, tiles_router
     from app.assistant import router as assistant_router
 
 
@@ -38,6 +38,7 @@ settings = get_settings()
 async def lifespan(_):
     yield
     close_stac_client()
+    close_geology_client()
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
 app.add_middleware(
@@ -46,6 +47,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Accept"],
+    expose_headers=["X-Marsight-Bounds", "X-Marsight-Dimensions", "X-Marsight-Resolution-M"],
 )
 
 
@@ -138,4 +140,5 @@ compatible_routes = APIRouter()
 compatible_routes.routes.extend(route for route in research_router.routes if getattr(route, "path", None) != "/health")
 app.include_router(compatible_routes)
 app.include_router(terrain_router)
+app.include_router(tiles_router)
 app.include_router(assistant_router)

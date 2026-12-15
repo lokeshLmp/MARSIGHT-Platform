@@ -197,7 +197,11 @@
 }
 
 .globe-hud-top-left {
-  padding: 5px 7px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--panel);
@@ -205,7 +209,33 @@
   font-size: 9.5px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
-  white-space: nowrap;
+  max-width: 100%;
+}
+
+.hud-level-badge {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(242, 117, 84, 0.16);
+  color: var(--accent);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+}
+
+.hud-layer-gsd {
+  color: var(--cool);
+  border-left: 1px solid var(--line);
+  padding-left: 6px;
+}
+
+.globe-layer-notice {
+  margin: 0 0 8px;
+  padding: 5px 9px;
+  border: 1px solid rgba(216, 165, 108, 0.45);
+  border-radius: 5px;
+  background: rgba(216, 165, 108, 0.1);
+  color: var(--amber);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .globe-controls {

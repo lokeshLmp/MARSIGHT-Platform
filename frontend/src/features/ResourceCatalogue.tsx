@@ -2,6 +2,15 @@ import './resource-catalogue.css'
 import { useEffect, useState } from 'react'
 import { discoverDatasets, getDtmMetadata, type DatasetItem, type DatasetsResponse, type DtmMetadata } from './resourceCatalogueApi'
 import { hiriseDtmReference } from './hiriseDtmReference'
+import { ALL_MARS_IMAGERY_LAYERS, type DatasetAvailabilityStatus } from './marsBasemaps'
+
+const layerStatusLabel: Record<DatasetAvailabilityStatus, string> = {
+  verified_available: 'Verified & available globally',
+  verified_limited: 'Verified · spatially bounded',
+  backend_relayed: 'Verified · backend CORS relay',
+  unavailable: 'Temporarily unavailable',
+  planned: 'Planned',
+}
 
 type Resource = {
   id: string
@@ -22,8 +31,8 @@ const resources: Resource[] = [
     organization: 'NASA Jet Propulsion Laboratory',
     scope: 'Mars',
     kind: 'Planetary map portal',
-    description: 'The overview and Mars intelligence map request both the Viking VIS Global Color Mosaic (232 m/px) and MGS MOLA Color Shaded Relief (463 m/px) through Mars Trek WMTS. Terrain Explorer processes HiRISE & CTX DTMs independently via the backend.',
-    access: 'Global globe basemap · connected',
+    description: 'The Mars globe streams NASA Mars Trek Viking VIS (232 m/px), MOLA Relief (463 m/px), MOLA+HRSC (200 m/px), THEMIS Day IR (100 m/px, ±65°), and bounded Jezero/Gale/InSight site mosaics via WMTS. Terrain Explorer & COG Previews process HiRISE & CTX DTMs independently.',
+    access: 'Multi-level globe mosaics · connected',
     url: 'https://trek.nasa.gov/mars/',
     reviewed: 'Source reviewed 15 Dec 2026',
   },
@@ -44,8 +53,8 @@ const resources: Resource[] = [
     organization: 'USGS Astrogeology · NASA planetary mapping program',
     scope: 'Mars',
     kind: 'Geologic map portal',
-    description: 'Standardized planetary geologic maps and interactive map resources. Open the source portal to inspect individual map products, coverage, and use conditions.',
-    access: 'External map portal · not connected',
+    description: 'Published planetary geologic unit map (USGS SIM 3292, Tanaka et al. 2014, 1:20M) is optionally overlaid in Map view via a bounded backend CORS relay. Open the USGS portal to inspect quadrangle map sheets and unit descriptions.',
+    access: 'SIM 3292 global map · backend CORS relay',
     url: 'https://astrogeology-usgs.hub.arcgis.com/pages/interactive-maps-mars',
     reviewed: 'Source reviewed 13 Nov 2026',
   },
@@ -151,7 +160,7 @@ export function ResourceCatalogue({
       <div className="dataset-discovery-heading"><div><span className="eyebrow">ON-DEMAND METADATA · READ ONLY</span><h2 id="dataset-discovery-title">Find Mars DTM products</h2><p>With a compatible metadata service configured, search USGS catalogue footprints using STAC metadata only; header details are fetched only when requested.</p></div><span className="catalogue-pill">NO ELEVATION PIXELS</span></div>
       <form className="dataset-query" onSubmit={searchDatasets}>
         <label className="bbox-field">Bounding box <span>(minLon, minLat, maxLon, maxLat · degrees)</span><input value={bbox} onChange={(event) => setBbox(event.target.value)} placeholder="76,17,79,20" aria-describedby="bbox-help" required /></label>
-        <label className="collection-field">Collection<select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="all">HiRISE + CTX DTMs</option><option value="hirise_dtm">HiRISE DTM</option><option value="ctx_dtm">CTX DTM</option></select></label>
+        <label className="collection-field">Collection<select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="all">HiRISE + CTX DTMs</option><option value="all_with_obs">All DTMs + HiRISE Observations</option><option value="hirise_dtm">HiRISE DTM</option><option value="ctx_dtm">CTX DTM</option><option value="hirise_obs">HiRISE Optical Observations (no elevation)</option></select></label>
         <button type="submit" disabled={busy}>{busy ? 'Loading…' : 'Discover datasets'}</button>
       </form>
       <p id="bbox-help" className="dataset-help">Coordinates use east-positive longitude. Antimeridian-crossing boxes are not supported. Results are research metadata and are not validated for mission or safety use.</p>
@@ -168,10 +177,12 @@ export function ResourceCatalogue({
           </div>
         )}
         {discovery.collections.some((entry) => entry.status === 'unavailable') && <p className="dataset-state error" role="status">Some collections are temporarily unavailable; the results below may be partial.</p>}
-        {discovery.items.length > 0 && <div className="dataset-results">{discovery.items.map((item) => <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
-          <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
-          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a><button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button></div>
-        </article>)}</div>}
+        {discovery.items.length > 0 && <div className="dataset-results">{discovery.items.map((item) => {
+          const isDtm = item.has_dtm_asset !== false && item.product_kind !== 'optical_observation'
+          return <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
+          <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection} · {isDtm ? 'DTM (elevation)' : 'Optical image only (no DTM)'}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
+          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{isDtm && onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a>{isDtm && <button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button>}</div>
+        </article>})}</div>}
         {selected && metadata && <section className="header-metadata" aria-label={`Raster header metadata for ${metadata.item_id}`}>
           <div className="header-metadata-title"><div><span className="eyebrow">HEADER ONLY · NO PIXEL VALUES</span><h3>{metadata.title || metadata.item_id}</h3></div><span>{metadata.provenance.experimental ? 'Experimental research metadata' : 'Metadata'}</span></div>
           <dl><div><dt>Raster</dt><dd>{metadata.raster.width} × {metadata.raster.height} · {metadata.raster.band_count} band{metadata.raster.band_count === 1 ? '' : 's'} · {metadata.raster.dtype}</dd></div><div><dt>Pixel size</dt><dd>{metadata.raster.pixel_size.x} × {metadata.raster.pixel_size.y} {metadata.raster.pixel_size.unit || '(unit not declared)'}</dd></div><div><dt>CRS</dt><dd>{metadata.raster.crs.name || 'Not declared'}{metadata.raster.crs.epsg != null ? ` · EPSG:${metadata.raster.crs.epsg}` : ''}</dd></div><div><dt>Elevation units</dt><dd>{metadata.elevation_units.confirmed ? metadata.elevation_units.value : `Unconfirmed — ${metadata.elevation_units.note}`}</dd></div><div><dt>Vertical reference</dt><dd>{metadata.vertical_reference.confirmed ? metadata.vertical_reference.value : `Unconfirmed — ${metadata.vertical_reference.note}`}</dd></div><div><dt>NoData</dt><dd>{metadata.raster.nodata ?? 'Not declared'} · {metadata.raster.nodata_source}</dd></div></dl>
@@ -181,13 +192,31 @@ export function ResourceCatalogue({
         </section>}
       </>}
     </section>
-    <div className="catalogue-summary"><span><i className="scope-dot mars"/> Mars sources</span><span><i className="scope-dot earth"/> Earth only</span><span><i className="scope-dot status"/> 1 global basemap connected · no mission feeds</span></div>
+    <div className="catalogue-summary"><span><i className="scope-dot mars"/> Mars sources</span><span><i className="scope-dot earth"/> Earth only</span><span><i className="scope-dot status"/> {ALL_MARS_IMAGERY_LAYERS.length} verified L1–L4 sources · STAC + COG pipelines active</span></div>
     <section className="resource-grid" aria-label="NASA and USGS resource catalogue">{resources.map((resource) => <article className="resource-card" key={resource.id}>
       <div className="resource-meta"><span className="resource-kind">{resource.kind}</span><span className={`scope-tag ${resource.scope === 'Earth only' ? 'earth' : ''}`}>{resource.scope}</span></div>
       <h2>{resource.title}</h2><p className="resource-org">{resource.organization}</p><p className="resource-description">{resource.description}</p>
       <div className="resource-access"><span className="access-mark"/> {resource.access}</div>
       <div className="resource-foot"><span>{resource.reviewed}</span><a href={resource.url} target="_blank" rel="noreferrer">Open source <span aria-hidden="true">↗</span></a></div>
     </article>)}</section>
+    <section className="header-metadata" aria-label="Progressive Mars globe imagery and map registry">
+      <div className="header-metadata-title"><div><span className="eyebrow">PROGRESSIVE GLOBE LAYER REGISTRY · {ALL_MARS_IMAGERY_LAYERS.length} VERIFIED SOURCES</span><h3>L1–L4 Orbital Imagery, Shaded Relief &amp; Geologic Layers</h3></div><span>Direct official feeds + bounded relay</span></div>
+      <div className="dataset-results">
+        {ALL_MARS_IMAGERY_LAYERS.map((layer) => (
+          <article className="dataset-result" key={layer.id}>
+            <div>
+              <h3>{layer.label} ({layer.resolutionLabel})</h3>
+              <p>{layer.provider} · {layer.mission} · {layer.instrument}</p>
+              <p>{layer.dataTypeLabel} · Coverage: {layer.coverageLabel} · CRS: {layer.crsLabel}</p>
+              <small>{layer.license} · Status: {layerStatusLabel[layer.status]} · Limitations: {layer.limitations.join(' ')}</small>
+            </div>
+            <div className="dataset-result-actions">
+              <a href={layer.sourceUrl} target="_blank" rel="noreferrer">Provider source ↗</a>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
     <section className="header-metadata" aria-label="HiRISE reference product metadata">
       <div className="header-metadata-title"><div><span className="eyebrow">SUPPLIED PRODUCT REFERENCE · NOT LIVE</span><h3>{hiriseDtmReference.product.productId}</h3></div><span>Retrieved at: unavailable</span></div>
       <dl>
@@ -203,6 +232,6 @@ export function ResourceCatalogue({
       <ul>{hiriseDtmReference.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}</ul>
       <p><a href={hiriseDtmReference.provenance.pdsProductDirectory} target="_blank" rel="noreferrer">PDS product directory ↗</a> · <a href={hiriseDtmReference.provenance.hiriseProductPage} target="_blank" rel="noreferrer">HiRISE product page ↗</a></p>
     </section>
-    <footer className="catalogue-footer">Source links were reviewed on 13 November 2026. Links open the provider’s site; source terms and attribution requirements apply. The Mars Trek globe layer is streamed for display; MARSIGHT has not ingested or modified it. No mission telemetry, terrain explorer basemap, or rover feed is connected.</footer>
+    <footer className="catalogue-footer">Source links were verified on 15 December 2026. Links open each provider’s official portal; source terms and attribution requirements apply. NASA Mars Trek &amp; USGS OnMars tile layers stream for display alongside bounded USGS STAC discovery and remote COG terrain reads; MARSIGHT has not fabricated or altered underlying planetary observations.</footer>
   </div>
 }
