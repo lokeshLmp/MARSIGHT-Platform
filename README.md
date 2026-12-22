@@ -10,7 +10,7 @@ A unified planetary exploration environment bringing together interactive 3D vis
 
 <br/>
 
-**[Live Platform](https://marsight-platform-web.onrender.com/)** &nbsp; | &nbsp; **[Backend API](https://marsight-platform-api.onrender.com/)** &nbsp; | &nbsp; **[Source Code](https://github.com/lokeshLmp/MARSIGHT-Platform)**
+**[Live Platform](https://marsight-platform-web.onrender.com/)** &nbsp; | &nbsp; **[Source Code](https://github.com/lokeshLmp/MARSIGHT-Platform)**
 
 <br/>
 
@@ -93,54 +93,46 @@ MARSIGHT follows a modular architecture integrating the frontend visualization e
 flowchart TB
     U["User"]
 
-    subgraph FRONTEND["Frontend Layer"]
+    subgraph FE["Frontend Layer"]
         UI["React + TypeScript"]
-        GLOBE["CesiumJS Mars Globe"]
-        PLAN["Mission Planning"]
-        INT["Intelligence Workspace"]
+        G["CesiumJS Mars Globe"]
+        MP["Mission Planning"]
+        IW["Intelligence Workspace"]
     end
 
-    subgraph BACKEND["Backend Layer"]
+    subgraph BE["Backend Layer"]
         API["FastAPI"]
         GEO["Geospatial Processing"]
-        TERRAIN["Terrain Analysis"]
-        DATA["Scientific Data Services"]
+        TA["Terrain Analysis"]
+        DS["Scientific Data Services"]
     end
 
-    subgraph DATA_LAYER["Planetary Data Infrastructure"]
+    subgraph DATA["Planetary Data Infrastructure"]
         STAC["USGS Astrogeology STAC"]
         COG["Cloud Optimized GeoTIFF"]
-        DTM["Mars Terrain Datasets"]
+        DTM["Mars DTM Datasets"]
     end
 
     AI["Optional AI Provider"]
 
     U --> UI
-    UI --> GLOBE
-    UI --> PLAN
-    UI --> INT
+    UI --> G
+    UI --> MP
+    UI --> IW
     UI <--> API
 
     API --> GEO
-    API --> TERRAIN
-    API --> DATA
+    API --> TA
+    API --> DS
 
-    DATA --> STAC
-    DATA --> COG
+    DS --> STAC
+    DS --> COG
     COG --> DTM
 
     API -.-> AI
-
-    classDef frontend fill:#17324d,stroke:#4d8db8,color:#ffffff
-    classDef backend fill:#263b35,stroke:#65a58a,color:#ffffff
-    classDef data fill:#49352b,stroke:#c58a65,color:#ffffff
-    classDef external fill:#343047,stroke:#9181c7,color:#ffffff
-
-    class UI,GLOBE,PLAN,INT frontend
-    class API,GEO,TERRAIN,DATA backend
-    class STAC,COG,DTM data
-    class AI external
 ```
+
+
 
 
 ## Technology Stack
