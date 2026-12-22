@@ -18,6 +18,8 @@ from .config import get_settings
 from .security import (
     MAX_REQUEST_BODY_BYTES,
     cog_rate_limiter,
+    ephemeris_rate_limiter,
+    geology_identify_rate_limiter,
     local_raster_rate_limiter,
     redact_secrets,
     resolve_client_ip_from_scope,
@@ -30,8 +32,14 @@ from .security import (
 try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.config import SUPPORTED_COLLECTIONS
     from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
+    from backend.science_api.mars_ephemeris import router as ephemeris_router
     from backend.science_api.routers import close_stac_client, router as research_router
-    from backend.science_api.terrain_routes import close_geology_client, router as terrain_router, tiles_router
+    from backend.science_api.terrain_routes import (
+        close_geology_client,
+        geology_router,
+        router as terrain_router,
+        tiles_router,
+    )
     from backend.science_api.route_evaluation import router as routes_router
     from backend.app.assistant import router as assistant_router
     from backend.app.intelligence import router as intelligence_router
@@ -40,8 +48,14 @@ except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn a
         raise
     from science_api.config import SUPPORTED_COLLECTIONS
     from science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
+    from science_api.mars_ephemeris import router as ephemeris_router
     from science_api.routers import close_stac_client, router as research_router
-    from science_api.terrain_routes import close_geology_client, router as terrain_router, tiles_router
+    from science_api.terrain_routes import (
+        close_geology_client,
+        geology_router,
+        router as terrain_router,
+        tiles_router,
+    )
     from science_api.route_evaluation import router as routes_router
     from app.assistant import router as assistant_router
     from app.intelligence import router as intelligence_router
@@ -87,6 +101,10 @@ def _rate_limiter_for_path(method: str, path: str):
         return None
     if path.startswith("/api/v1/routes/"):
         return routes_rate_limiter
+    if path == "/api/v1/geology/identify":
+        return geology_identify_rate_limiter
+    if path == "/api/v1/environment/ephemeris":
+        return ephemeris_rate_limiter
     if path.startswith("/api/v1/dtm/"):
         if "/cog-" in path:
             return cog_rate_limiter
@@ -367,5 +385,7 @@ app.include_router(compatible_routes)
 app.include_router(terrain_router)
 app.include_router(routes_router)
 app.include_router(tiles_router)
+app.include_router(geology_router)
+app.include_router(ephemeris_router)
 app.include_router(assistant_router)
 app.include_router(intelligence_router)

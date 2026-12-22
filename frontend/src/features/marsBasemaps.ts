@@ -5,6 +5,7 @@ export type MarsBasemapLayerId =
   | 'mola_shade'
   | 'mola_hrsc_blend'
   | 'themis_day_ir'
+  | 'themis_night_ir'
   | 'ctx_global_caltech'
 
 export type MarsOverlayLayerId = 'sim3292_geology'
@@ -193,6 +194,37 @@ export const MARS_BASEMAP_LAYERS: Record<MarsBasemapLayerId, MarsLayerDefinition
     credit: 'THEMIS Day IR Global Mosaic v2 (100 m/px, ±65°) · ASU / NASA / JPL via Mars Trek',
     description: '100 m/px daytime thermal-IR morphology mosaic highlighting thermal inertia and surface texture within ±65°.',
     limitations: ['Covers 65°S–65°N only; higher polar latitudes display underlying MOLA/Viking layers.'],
+  },
+  themis_night_ir: {
+    id: 'themis_night_ir',
+    label: 'THEMIS Night IR Controlled Mosaic',
+    shortLabel: 'THEMIS Night IR',
+    provider: 'ASU / NASA / JPL / USGS via Mars Trek',
+    mission: '2001 Mars Odyssey',
+    instrument: 'Thermal Emission Imaging System (THEMIS)',
+    sourceUrl: 'https://trek.nasa.gov/tiles/Mars/EQ/THEMIS_NightIR_ControlledMosaics_100m_v2_oct2018/1.0.0/WMTSCapabilities.xml',
+    url: 'https://trek.nasa.gov/tiles/Mars/EQ/THEMIS_NightIR_ControlledMosaics_100m_v2_oct2018/1.0.0/default/default028mm/{z}/{y}/{x}.png',
+    tileWidth: 256,
+    tileHeight: 256,
+    numberOfLevelZeroTilesX: 2,
+    numberOfLevelZeroTilesY: 1,
+    maxLevel: 9,
+    nativeResolutionM: 100,
+    resolutionLabel: '100 m/px',
+    dataType: 'thermal_ir_imagery',
+    dataTypeLabel: 'Nighttime thermal infrared brightness mosaic (not live temperature)',
+    coverageLabel: '65°S – 65°N latitude band only',
+    bounds: [-179.9999997, -65.0006576, 179.9998849, 65.0007535],
+    crsLabel: 'EPSG:104905 Mars 2000 Equirectangular (Trek default028mm)',
+    license: 'NASA / ASU Public Domain',
+    status: 'verified_limited',
+    credit: 'THEMIS Night IR Global Mosaic v2 (100 m/px, ±65°) · ASU / NASA / JPL via Mars Trek',
+    description:
+      '100 m/px nighttime infrared brightness mosaic highlighting relative surface thermal inertia and rocky vs dusty regions within ±65°. Not live temperature telemetry.',
+    limitations: [
+      'Covers 65°S–65°N only; polar latitudes fall back to MOLA/Viking layers.',
+      'Composited across seasons and local times — NOT live temperature telemetry or quantitative thermal inertia K.',
+    ],
   },
   ctx_global_caltech: {
     id: 'ctx_global_caltech',

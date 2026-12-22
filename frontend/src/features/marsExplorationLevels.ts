@@ -256,13 +256,14 @@ export function resolveProgressiveLayerStack(params: {
   const latOutsideThemis =
     (typeof centerLat === 'number' && Math.abs(centerLat) > 65) ||
     (viewportBounds != null && (viewportBounds[1] > 65 || viewportBounds[3] < -65))
-  if (activeBasemapId === 'themis_day_ir' && latOutsideThemis) {
+  if ((activeBasemapId === 'themis_day_ir' || activeBasemapId === 'themis_night_ir') && latOutsideThemis) {
     polarFallbackActive = true
     primaryLayer =
       orderedLayerIds.includes('mola_hrsc_blend')
         ? MARS_BASEMAP_LAYERS.mola_hrsc_blend
         : MARS_BASEMAP_LAYERS.viking_vis
-    notice = 'Polar latitude (>65°): outside THEMIS Day IR coverage; displaying global MOLA/Viking underneath.'
+    const themisLabel = activeBasemapId === 'themis_night_ir' ? 'THEMIS Night IR' : 'THEMIS Day IR'
+    notice = `Polar latitude (>65°): outside ${themisLabel} coverage; displaying global MOLA/Viking underneath.`
   }
 
   // Attach bounded site mosaics ONLY when in L3/L4 (or manual CTX) and intersecting current region

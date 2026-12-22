@@ -26,6 +26,8 @@ import {
 } from './marsExplorationLevels'
 import type { ActiveCogOverlaySpec, ViewportExploreEvent } from './MarsGlobe'
 import { discoverDatasets, getDtmMetadata, type DatasetItem, type DtmMetadata } from './resourceCatalogueApi'
+import { identifyGeologyUnit, type GeologyIdentifyResult } from './terrainApi'
+import { formatGeologyIdentifyState } from './missionState'
 
 export type MarsRegionPreset = {
   id: string
@@ -224,6 +226,45 @@ export function MarsIntelligencePanel({
   const [headerLoadingId, setHeaderLoadingId] = useState<string | null>(null)
   const [inlineHeader, setInlineHeader] = useState<DtmMetadata | null>(null)
   const [headerError, setHeaderError] = useState<string | null>(null)
+  const [geologyBusy, setGeologyBusy] = useState(false)
+  const [geologyError, setGeologyError] = useState<string | null>(null)
+  const [geologyResult, setGeologyResult] = useState<GeologyIdentifyResult | null>(null)
+  const geologyAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    geologyAbortRef.current?.abort()
+    geologyAbortRef.current = null
+    setGeologyBusy(false)
+    setGeologyError(null)
+    setGeologyResult(null)
+  }, [selectedCoord?.latDeg, selectedCoord?.lonDeg])
+
+  useEffect(() => {
+    return () => geologyAbortRef.current?.abort()
+  }, [])
+
+  async function runGeologyIdentify(target: MarsCoordinate) {
+    geologyAbortRef.current?.abort()
+    const controller = new AbortController()
+    geologyAbortRef.current = controller
+    setGeologyBusy(true)
+    setGeologyError(null)
+    try {
+      const res = await identifyGeologyUnit(target.lonDeg, target.latDeg, controller.signal)
+      if (!controller.signal.aborted) setGeologyResult(res)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      setGeologyError(error instanceof Error ? error.message : 'SIM 3292 geology identify unavailable.')
+    } finally {
+      if (!controller.signal.aborted) setGeologyBusy(false)
+    }
+  }
+
+  const geologyDisplay = formatGeologyIdentifyState({
+    loading: geologyBusy,
+    error: geologyError,
+    result: geologyResult,
+  })
 
   const abortRef = useRef<AbortController | null>(null)
   const lastAutoQueryRef = useRef<{ centerLon: number; centerLat: number; spanLon: number; spanLat: number } | null>(null)
@@ -488,9 +529,9 @@ export function MarsIntelligencePanel({
               </small>
               <small style={{ display: 'block', color: 'var(--muted)', marginTop: 2 }}>{layerItem.coverageNote}</small>
               <small style={{ display: 'block', color: 'var(--faint)', marginTop: 2 }}>{layerItem.limitation}</small>
-              {layerItem.status !== 'unavailable' && (layerItem.basemapId || layerItem.isGeologyOverlay || layerItem.stacCollection) && (
+              {layerItem.status !== 'unavailable' && (layerItem.basemapId || layerItem.siteMosaicId || layerItem.isGeologyOverlay || layerItem.stacCollection) && (
                 <div style={{ marginTop: 5, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {layerItem.basemapId && (
+                  {(layerItem.basemapId || layerItem.siteMosaicId) && (
                     <button
                       type="button"
                       className="secondary-action"
@@ -499,12 +540,18 @@ export function MarsIntelligencePanel({
                         if (layerItem.basemapId === 'themis_day_ir') {
                           onExplorationModeChange('auto')
                           onRegionalStyleChange('thermal')
+                        } else if (layerItem.basemapId === 'themis_night_ir') {
+                          onExplorationModeChange('manual')
+                          onBasemapLayerChange('themis_night_ir')
                         } else if (layerItem.basemapId === 'mola_hrsc_blend') {
                           onExplorationModeChange('auto')
                           onRegionalStyleChange('topography')
-                        } else {
+                        } else if (layerItem.basemapId) {
                           onExplorationModeChange('manual')
-                          onBasemapLayerChange(layerItem.basemapId!)
+                          onBasemapLayerChange(layerItem.basemapId)
+                        } else if (layerItem.siteMosaicId) {
+                          onExplorationModeChange('auto')
+                          onRegionalStyleChange('optical')
                         }
                       }}
                     >
@@ -608,6 +655,16 @@ export function MarsIntelligencePanel({
                   {label}
                 </button>
               ))}
+              <button
+                type="button"
+                title="Controlled 100 m/px nighttime IR brightness mosaic (±65° only; NOT live temperature telemetry)"
+                onClick={() => {
+                  onExplorationModeChange('manual')
+                  onBasemapLayerChange('themis_night_ir')
+                }}
+              >
+                Night IR
+              </button>
             </div>
             <div className="layer-switch" style={{ marginTop: 7 }} role="group" aria-label="Jump to exploration altitude level">
               {(
@@ -771,7 +828,47 @@ export function MarsIntelligencePanel({
           <button type="button" className="secondary-action" onClick={() => onAddWaypointFromMap(coord)}>
             + Add to route
           </button>
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={geologyBusy || !geologyAvailable}
+            onClick={() => void runGeologyIdentify(coord)}
+            title="Query generalized USGS SIM 3292 (1:20M) geologic unit at active coordinate"
+          >
+            {geologyBusy ? 'Identifying…' : 'Identify SIM 3292 unit'}
+          </button>
         </div>
+        {(geologyBusy || geologyError || geologyResult) && (
+          <div
+            style={{
+              marginTop: 8,
+              padding: '8px 9px',
+              borderRadius: 6,
+              border: '1px solid var(--line)',
+              background: 'var(--bg-elevated)',
+              fontSize: 11,
+              lineHeight: 1.45,
+            }}
+            aria-live="polite"
+          >
+            <strong
+              style={{
+                display: 'block',
+                color:
+                  geologyDisplay.status === 'error'
+                    ? 'var(--accent)'
+                    : geologyDisplay.status === 'unavailable'
+                      ? 'var(--amber)'
+                      : 'var(--text)',
+              }}
+            >
+              {geologyDisplay.headline}
+            </strong>
+            <span style={{ display: 'block', color: 'var(--muted)', marginTop: 2 }}>
+              {geologyDisplay.detail}
+            </span>
+          </div>
+        )}
         <div
           aria-label="Map symbology legend"
           style={{

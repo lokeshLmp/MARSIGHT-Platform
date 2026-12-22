@@ -74,6 +74,7 @@ const CANONICAL_LAYER_ORDER: AnyMarsLayerId[] = [
   'mola_shade',
   'mola_hrsc_blend',
   'themis_day_ir',
+  'themis_night_ir',
   'ctx_global_caltech',
   ...SITE_HIGHRES_MOSAICS.map((s) => s.id),
   GEOLOGY_OVERLAY_LAYER.id,

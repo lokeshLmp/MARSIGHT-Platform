@@ -310,6 +310,330 @@ class RouteEvaluationUnitTests(unittest.TestCase):
         self.assertFalse(verified)
         self.assertEqual(status, "unavailable")
 
+    def test_p2a1_deterministic_candidate_ranking_and_hirise_ctx_transition(self):
+        from backend.science_api.config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
+        from backend.science_api.routers import get_stac_client
+
+        # Two HiRISE items: FIRST hit covers only leg 1 partially; SECOND covers 100% of leg 1.
+        # CTX item covers leg 2 only (zero HiRISE intersection on leg 2).
+        hi_weak = {
+            "id": "DTEEC_000001_WEAK",
+            "bbox": [77.40, 18.40, 77.42, 18.42],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.40, 18.40], [77.42, 18.40], [77.42, 18.42], [77.40, 18.42], [77.40, 18.40]]]},
+            "properties": {"gsd": 1.0, "proj:projjson": {"name": "Mars 2015 Equirectangular"}},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/weak.tif"}},
+        }
+        hi_best = {
+            "id": "DTEEC_000002_BEST",
+            "bbox": [77.38, 18.38, 77.47, 18.48],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.38, 18.38], [77.47, 18.38], [77.47, 18.48], [77.38, 18.48], [77.38, 18.38]]]},
+            "properties": {"gsd": 1.02, "proj:projjson": {"name": "Mars 2015 Equirectangular"}},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/best.tif"}},
+        }
+        ctx_leg2 = {
+            "id": "J10_CTX_LEG2",
+            "bbox": [77.50, 18.38, 77.65, 18.48],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.50, 18.38], [77.65, 18.38], [77.65, 18.48], [77.50, 18.48], [77.50, 18.38]]]},
+            "properties": {"gsd": 20.1, "proj:projjson": {"name": "Mars 2015 Equirectangular"}},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/ctx.tif"}},
+        }
+
+        class RankedStac:
+            def search(self, cid, *_args, **_kwargs):
+                if cid == HIRISE_DTM_COLLECTION:
+                    return {"features": [hi_weak, hi_best]}
+                if cid == CTX_DTM_COLLECTION:
+                    return {"features": [ctx_leg2]}
+                return {"features": []}
+
+            def get_item(self, *_args):
+                return None
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        # Deterministic selection MUST pick DTEEC_000002_BEST for leg 1 (not arbitrary first hit)
+        # and J10_CTX_LEG2 for leg 2 (only because HiRISE has zero intersection on leg 2).
+        raw_legs = [
+            (1000.0, 90.0, [(0.0, 18.41, 77.41), (500.0, 18.43, 77.43), (1000.0, 18.45, 77.45)]),
+            (2000.0, 90.0, [(0.0, 18.45, 77.52), (1000.0, 18.45, 77.56), (2000.0, 18.45, 77.60)]),
+        ]
+        req = reval.RouteEvaluateRequest(
+            route_name="Transition Test",
+            waypoints=[
+                reval.RouteWaypointIn(label="A", lat_deg=18.41, lon_deg=77.41),
+                reval.RouteWaypointIn(label="B", lat_deg=18.45, lon_deg=77.45),
+                reval.RouteWaypointIn(label="C", lat_deg=18.45, lon_deg=77.60),
+            ],
+            auto_discover_dtm=True,
+        )
+        assignments, summaries, _, _ = reval._select_dtm_candidates_for_route(req, raw_legs, RankedStac())
+        self.assertEqual(assignments[0]["item_id"], "DTEEC_000002_BEST")
+        self.assertEqual(assignments[0]["selection_mode"], "auto_stac_ranked_hirise")
+        self.assertEqual(assignments[1]["item_id"], "J10_CTX_LEG2")
+        self.assertEqual(assignments[1]["selection_mode"], "auto_stac_ranked_ctx_fallback")
+        self.assertEqual(len(summaries), 3)
+
+        # Now assemble response via evaluate_route_from_leg_samples and verify transition & no-blend note.
+        leg_dtms = [
+            reval.LegDtmSelection(
+                item_id=a["item_id"],
+                collection=a["collection"],
+                resolution_m=a["resolution_m"],
+                overview_factor_used=1,
+                crs_declared=a["crs_declared"],
+                vertical_reference=a["vertical_reference"],
+                stac_item_url=a["stac_item_url"],
+                selection_mode=a["selection_mode"],
+                footprint_intersection_fraction=a["footprint_intersection_fraction"],
+                candidate_count_evaluated=a["candidate_count_evaluated"],
+            )
+            for a in assignments
+        ]
+        leg_geoms = [
+            (
+                1000.0,
+                90.0,
+                [
+                    reval.TerrainSamplePoint(distance_m=0.0, lat_deg=18.41, lon_deg=77.41, elevation_m=-2500.0, in_dtm_bounds=True),
+                    reval.TerrainSamplePoint(distance_m=500.0, lat_deg=18.43, lon_deg=77.43, elevation_m=None, in_dtm_bounds=True),
+                    reval.TerrainSamplePoint(distance_m=1000.0, lat_deg=18.45, lon_deg=77.45, elevation_m=-2490.0, in_dtm_bounds=True),
+                ],
+            ),
+            (
+                2000.0,
+                90.0,
+                [
+                    reval.TerrainSamplePoint(distance_m=0.0, lat_deg=18.45, lon_deg=77.52, elevation_m=-2480.0, in_dtm_bounds=True),
+                    reval.TerrainSamplePoint(distance_m=1000.0, lat_deg=18.45, lon_deg=77.56, elevation_m=-2470.0, in_dtm_bounds=True),
+                    reval.TerrainSamplePoint(distance_m=2000.0, lat_deg=18.45, lon_deg=77.60, elevation_m=None, in_dtm_bounds=False),
+                ],
+            ),
+        ]
+        ev = reval.evaluate_route_from_leg_samples(req, leg_geoms, None, 0.0, leg_dtms=leg_dtms, dtm_candidates_evaluated=summaries)
+        self.assertEqual(len(ev.dataset_transitions), 1)
+        tr = ev.dataset_transitions[0]
+        self.assertEqual(tr.between_legs, (1, 2))
+        self.assertEqual(tr.from_item_id, "DTEEC_000002_BEST")
+        self.assertEqual(tr.to_item_id, "J10_CTX_LEG2")
+        self.assertIn("no interpolation", tr.note.lower())
+        self.assertEqual([s.state for s in ev.legs[0].coverage_segments], ["valid", "nodata", "valid"])
+        self.assertEqual([s.state for s in ev.legs[1].coverage_segments], ["valid", "out_of_coverage"])
+        self.assertEqual(ev.evidence_basis, "derived_terrain_measurement")
+        self.assertEqual(len(ev.scientific_records), 2)
+        # Cross-DTM route totals must be non-comparable while per-leg stats stay preserved.
+        self.assertFalse(ev.route_totals_comparable)
+        self.assertIsNotNone(ev.non_comparable_reason)
+        self.assertEqual(ev.effort_status, "non_comparable_cross_dtm")
+        self.assertIsNone(ev.measured_terrain_effort_index)
+        self.assertIsNone(ev.cost_breakdown.measured_terrain["elevation_gain_m"])
+        self.assertIsNone(ev.cost_breakdown.measured_terrain["elevation_loss_m"])
+        self.assertIsNone(ev.cost_breakdown.measured_terrain["min_elevation_m"])
+        self.assertIsNone(ev.cost_breakdown.measured_terrain["max_elevation_m"])
+        self.assertIsNone(ev.cost_breakdown.measured_terrain["mean_slope_deg"])
+        self.assertIsNone(ev.cost_breakdown.derived_terrain["terrain_effort_index"])
+        # Leg 0 has [valid, nodata, valid] -> no adjacent valid pair (no interpolation across NoData).
+        self.assertIsNone(ev.legs[0].elevation_gain_m)
+        # Leg 1 has [valid, valid, out_of_coverage] -> 10.0 m gain preserved independently.
+        self.assertAlmostEqual(ev.legs[1].elevation_gain_m or 0.0, 10.0, places=2)
+
+        # Ensure empty CTX collection produces None / Not evaluated rather than assuming CTX coverage.
+        class EmptyStac:
+            def search(self, *_args, **_kwargs):
+                return {"features": []}
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        empty_assigns, empty_cands, empty_stats, empty_skipped = reval._select_dtm_candidates_for_route(req, raw_legs, EmptyStac())
+        self.assertEqual(empty_assigns, [None, None])
+        self.assertEqual(empty_cands, [])
+        self.assertEqual(len(empty_stats), 2)
+        self.assertEqual(empty_skipped, [])
+
+        # Explicit dtm_item_id must never be silently swapped.
+        class ExplicitStac:
+            def get_item(self, col, iid):
+                return hi_weak if iid == "DTEEC_000001_WEAK" else None
+
+            def search(self, *_args, **_kwargs):
+                raise AssertionError("search must not run when dtm_item_id is explicit")
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        explicit_req = req.model_copy(update={"dtm_item_id": "DTEEC_000001_WEAK"})
+        exp_assigns, exp_cands, _, _ = reval._select_dtm_candidates_for_route(explicit_req, raw_legs, ExplicitStac())
+        self.assertTrue(all(a["item_id"] == "DTEEC_000001_WEAK" and a["selection_mode"] == "explicit" for a in exp_assigns))
+        self.assertEqual(exp_cands[0].selected_for_legs, [1, 2])
+        app.dependency_overrides.pop(get_stac_client, None)
+
+    def test_p2_jezero_a_whole_route_coherence_prevents_3mm_seam(self):
+        from backend.science_api.config import HIRISE_DTM_COLLECTION
+
+        hi_leg1_only = {
+            "id": "DTEEC_045994_1985_046060_1985_U01",
+            "bbox": [77.40, 18.43, 77.46, 18.51],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.40, 18.43], [77.46, 18.43], [77.46, 18.51], [77.40, 18.51], [77.40, 18.43]]]},
+            "properties": {"gsd": 1.01655},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/045994.tif"}},
+        }
+        hi_whole = {
+            "id": "DTEEC_002387_1985_003798_1985_A01",
+            "bbox": [77.35, 18.43, 77.46, 18.53],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.35, 18.43], [77.46, 18.43], [77.46, 18.53], [77.35, 18.53], [77.35, 18.43]]]},
+            "properties": {"gsd": 1.01962},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/002387.tif"}},
+        }
+
+        class JezeroAStac:
+            def search(self, cid, *_args, **_kwargs):
+                if cid == HIRISE_DTM_COLLECTION:
+                    return {"numberMatched": 2, "features": [hi_leg1_only, hi_whole]}
+                return {"numberMatched": 0, "features": []}
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        req = reval.RouteEvaluateRequest(
+            route_name="Jezero A Coherence",
+            waypoints=[
+                reval.RouteWaypointIn(label="Butler", lat_deg=18.4446, lon_deg=77.4509),
+                reval.RouteWaypointIn(label="Three Forks", lat_deg=18.498, lon_deg=77.402),
+                reval.RouteWaypointIn(label="Bright Angel", lat_deg=18.514, lon_deg=77.362),
+            ],
+            auto_discover_dtm=True,
+        )
+        raw_legs = [
+            (1000.0, 315.0, [(0.0, 18.4446, 77.4509), (500.0, 18.47, 77.425), (1000.0, 18.498, 77.402)]),
+            (1000.0, 290.0, [(0.0, 18.498, 77.402), (500.0, 18.506, 77.382), (1000.0, 18.514, 77.362)]),
+        ]
+        assigns, _, stats, skipped = reval._select_dtm_candidates_for_route(req, raw_legs, JezeroAStac())
+        self.assertEqual([a["item_id"] for a in assigns], ["DTEEC_002387_1985_003798_1985_A01"] * 2)
+        self.assertTrue(all(a["selection_mode"] == "auto_stac_coherent_hirise" for a in assigns))
+        self.assertEqual(skipped, [])
+        self.assertFalse(stats[0].truncated)
+
+    def test_p2_jezero_b_partial_hirise_yields_to_ctx_coverage_fallback(self):
+        from backend.science_api.config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
+
+        hi_partial = {
+            "id": "DTEEC_002387_1985_003798_1985_A01",
+            "bbox": [77.35, 18.48, 77.42, 18.54],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.35, 18.48], [77.42, 18.48], [77.42, 18.54], [77.35, 18.54], [77.35, 18.48]]]},
+            "properties": {"gsd": 1.02},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/002387.tif"}},
+        }
+        ctx_full = {
+            "id": "P18_007925_1987_XN_18N282W__P19_008650_1987_XI_18N282W",
+            "bbox": [77.28, 18.48, 77.42, 18.56],
+            "geometry": {"type": "Polygon", "coordinates": [[[77.28, 18.48], [77.42, 18.48], [77.42, 18.56], [77.28, 18.56], [77.28, 18.48]]]},
+            "properties": {"gsd": 20.1},
+            "assets": {"dtm": {"href": "https://astrogeo-ard.s3-us-west-2.amazonaws.com/ctx.tif"}},
+        }
+
+        class JezeroBStac:
+            def search(self, cid, *_args, **_kwargs):
+                if cid == HIRISE_DTM_COLLECTION:
+                    return {"numberMatched": 1, "features": [hi_partial]}
+                if cid == CTX_DTM_COLLECTION:
+                    return {"numberMatched": 36, "features": [ctx_full]}
+                return {"features": []}
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        req = reval.RouteEvaluateRequest(
+            route_name="Jezero B Fallback",
+            waypoints=[
+                reval.RouteWaypointIn(label="Three Forks", lat_deg=18.498, lon_deg=77.402),
+                reval.RouteWaypointIn(label="Bright Angel", lat_deg=18.514, lon_deg=77.362),
+                reval.RouteWaypointIn(label="Western Rim", lat_deg=18.545, lon_deg=77.315),
+            ],
+            auto_discover_dtm=True,
+        )
+        raw_legs = [
+            (1000.0, 290.0, [(0.0, 18.498, 77.402), (500.0, 18.506, 77.382), (1000.0, 18.514, 77.362)]),
+            (1000.0, 300.0, [(0.0, 18.514, 77.362), (333.0, 18.524, 77.345), (666.0, 18.535, 77.330), (1000.0, 18.545, 77.315)]),
+        ]
+        assigns, _, stats, _ = reval._select_dtm_candidates_for_route(req, raw_legs, JezeroBStac())
+        self.assertEqual(assigns[0]["item_id"], "DTEEC_002387_1985_003798_1985_A01")
+        self.assertEqual(assigns[0]["selection_mode"], "auto_stac_ranked_hirise")
+        self.assertEqual(assigns[1]["item_id"], "P18_007925_1987_XN_18N282W__P19_008650_1987_XI_18N282W")
+        self.assertEqual(assigns[1]["selection_mode"], "auto_stac_ranked_ctx_fallback")
+        ctx_stat = next(s for s in stats if s.collection == CTX_DTM_COLLECTION)
+        self.assertEqual(ctx_stat.matched, 36)
+        self.assertEqual(ctx_stat.returned, 1)
+        self.assertTrue(ctx_stat.truncated)
+
+    def test_p2_stac_unknown_matched_count_and_two_cog_cap_disclosure(self):
+        from backend.science_api.config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
+
+        def _make_hi(idx: int, w: float, e: float) -> dict:
+            return {
+                "id": f"DTEEC_CAP_{idx}",
+                "bbox": [w, 18.4, e, 18.5],
+                "geometry": {"type": "Polygon", "coordinates": [[[w, 18.4], [e, 18.4], [e, 18.5], [w, 18.5], [w, 18.4]]]},
+                "properties": {"gsd": 1.0},
+                "assets": {"dtm": {"href": f"https://astrogeo-ard.s3-us-west-2.amazonaws.com/cap_{idx}.tif"}},
+            }
+
+        items = [_make_hi(1, 77.0, 77.1), _make_hi(2, 77.2, 77.3), _make_hi(3, 77.4, 77.5)]
+
+        class CapStac:
+            def search(self, cid, *_args, **_kwargs):
+                if cid == HIRISE_DTM_COLLECTION:
+                    # Omit numberMatched intentionally to prove we never invent it.
+                    return {"features": items}
+                return {"numberMatched": 4566, "features": []}
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        req = reval.RouteEvaluateRequest(
+            route_name="Cap Disclosure",
+            waypoints=[
+                reval.RouteWaypointIn(label="W1", lat_deg=18.45, lon_deg=77.01),
+                reval.RouteWaypointIn(label="W2", lat_deg=18.45, lon_deg=77.21),
+                reval.RouteWaypointIn(label="W3", lat_deg=18.45, lon_deg=77.41),
+                reval.RouteWaypointIn(label="W4", lat_deg=18.45, lon_deg=77.49),
+            ],
+            auto_discover_dtm=True,
+        )
+        raw_legs = [
+            (500.0, 90.0, [(0.0, 18.45, 77.02), (500.0, 18.45, 77.08)]),
+            (500.0, 90.0, [(0.0, 18.45, 77.22), (500.0, 18.45, 77.28)]),
+            (500.0, 90.0, [(0.0, 18.45, 77.42), (500.0, 18.45, 77.48)]),
+        ]
+        assigns, summaries, stats, skipped = reval._select_dtm_candidates_for_route(req, raw_legs, CapStac())
+        self.assertEqual(assigns[0]["item_id"], "DTEEC_CAP_1")
+        self.assertEqual(assigns[1]["item_id"], "DTEEC_CAP_2")
+        self.assertIsNone(assigns[2])
+        self.assertEqual(skipped, ["DTEEC_CAP_3"])
+        s3 = next(s for s in summaries if s.item_id == "DTEEC_CAP_3")
+        self.assertTrue(s3.skipped_due_to_cap)
+        hi_stat = next(s for s in stats if s.collection == HIRISE_DTM_COLLECTION)
+        self.assertIsNone(hi_stat.matched)
+        self.assertEqual(hi_stat.returned, 3)
+        self.assertFalse(hi_stat.truncated)
+        ctx_stat = next(s for s in stats if s.collection == CTX_DTM_COLLECTION)
+        self.assertEqual(ctx_stat.matched, 4566)
+        self.assertTrue(ctx_stat.truncated)
+
+    def test_p2_missing_terrain_never_reports_measured_effort(self):
+        empty_pts = _sample_points([(False, None)] * 6, total_dist=1200.0)
+        ev = reval.evaluate_route_from_leg_samples(_base_req("No DTM"), [(1200.0, 90.0, empty_pts)], None, 0.0)
+        self.assertEqual(ev.overall_classification, "Not evaluated")
+        self.assertAlmostEqual(ev.total_distance_m, 1200.0, places=2)
+        self.assertFalse(ev.route_totals_comparable)
+        self.assertIsNotNone(ev.non_comparable_reason)
+        self.assertEqual(ev.effort_status, "assumption_flat_geodesic_only")
+        self.assertIsNone(ev.measured_terrain_effort_index)
+        self.assertIsNone(ev.cost_breakdown.derived_terrain["terrain_effort_index"])
+        self.assertIsNone(ev.cost_breakdown.derived_terrain["slope_impedance_multiplier"])
+        self.assertGreater(ev.estimated_eva.flat_time_h, 0.0)
+        self.assertIn("assumption-based", ev.estimated_eva.note.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

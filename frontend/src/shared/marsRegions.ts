@@ -1,4 +1,4 @@
-import type { MarsBasemapLayerId } from '../features/marsBasemaps'
+import type { MarsBasemapLayerId, MarsSiteMosaicId } from '../features/marsBasemaps'
 import type { MarsCoordinate } from './planetaryMath'
 
 export type MarsRegionId = 'jezero' | 'gale' | 'south-polar'
@@ -18,6 +18,7 @@ export interface RegionLayerCoverage {
   limitation: string
   sourceUrl: string
   basemapId?: MarsBasemapLayerId
+  siteMosaicId?: MarsSiteMosaicId
   isGeologyOverlay?: boolean
   stacCollection?: string
 }
@@ -111,7 +112,7 @@ export const CATEGORY_META: Record<ScientificCategoryId, { label: string; descri
   },
   thermal: {
     label: 'C · Thermal IR',
-    description: 'Odyssey THEMIS daytime infrared morphology (±65° band only; temporal thermal limits).',
+    description: 'Odyssey THEMIS daytime and nighttime infrared brightness mosaics (±65° band only; not live temperature telemetry).',
   },
   geological: {
     label: 'D · Geological Context',
@@ -173,7 +174,7 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
           coverageNote: 'Strictly bounded 77.22°–77.58° E, 18.31°–18.67° N (Mars Trek WMTS z≤17).',
           limitation: 'Optical reflectance mosaic only; supplies visual morphology, not pixel elevation.',
           sourceUrl: 'https://trek.nasa.gov/mars/',
-          basemapId: 'ctx_global_caltech',
+          siteMosaicId: 'jez_hirise',
         },
         {
           id: 'jez-ctx-mosaic',
@@ -247,9 +248,22 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
           status: 'available',
           coverageNote: 'Jezero (18.4° N) is fully within the 65°S–65°N THEMIS coverage band.',
           limitation:
-            'Daytime IR radiometric brightness only (~100 m/px, season/solar local time composited); no nighttime thermal inertia COG ingested.',
+            'Daytime IR radiometric brightness only (~100 m/px, season/solar local time composited); not live temperature telemetry.',
           sourceUrl: 'https://trek.nasa.gov/mars/',
           basemapId: 'themis_day_ir',
+        },
+        {
+          id: 'jez-themis-night',
+          category: 'thermal',
+          title: 'THEMIS Night IR Controlled Mosaic v2',
+          instrument: 'Mars Odyssey THEMIS',
+          resolutionLabel: '100 m/px',
+          status: 'available',
+          coverageNote: 'Verified WMTS (EPSG:104905, maxLevel 9, ±65° band) covers 100% of Jezero.',
+          limitation:
+            'Composited nighttime IR brightness only (not live temperature telemetry or quantitative thermal inertia).',
+          sourceUrl: 'https://trek.nasa.gov/tiles/Mars/EQ/THEMIS_NightIR_ControlledMosaics_100m_v2_oct2018/1.0.0/WMTSCapabilities.xml',
+          basemapId: 'themis_night_ir',
         },
       ],
       geological: [
@@ -358,7 +372,7 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         regionId: 'jezero',
         name: 'Route B · Three Forks to Western Rim',
         summary:
-          'Extends west toward the Western Rim Candidate (5.65 km): partial coverage on HiRISE DTEEC_002387 (58% sampled; 17 OOB / 4 NoData), full sampled context only on coarser ~20 m/px CTX J10_048842.',
+          'Extends west toward the Western Rim Candidate (5.65 km): partial coverage on explicit HiRISE DTEEC_002387 (58% sampled; 17 OOB / 4 NoData). Manual CTX reference alternative is J10_048842 (~20 m/px); automatic STAC discovery ranks intersecting HiRISE/CTX products dynamically per leg and does not guarantee selecting J10_048842 (e.g., DTEEC_002387 + CTX P18_007925 observed in live STAC evaluation).',
         waypoints: [
           { label: 'Three Forks Delta', latDeg: 18.498, lonDeg: 77.402, targetId: 'jez-three-forks' },
           { label: 'Bright Angel Margin', latDeg: 18.514, lonDeg: 77.362, targetId: 'jez-neretva-bright-angel' },
@@ -516,9 +530,21 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
           resolutionLabel: '100 m/px',
           status: 'available',
           coverageNote: 'Gale (-4.9° N) sits inside the equatorial ±65° THEMIS band.',
-          limitation: 'Daytime IR relative brightness only; nocturnal Bagnold dune thermal inertia maps not ingested.',
+          limitation: 'Daytime IR relative brightness only; not live temperature telemetry.',
           sourceUrl: 'https://trek.nasa.gov/mars/',
           basemapId: 'themis_day_ir',
+        },
+        {
+          id: 'gale-themis-night',
+          category: 'thermal',
+          title: 'THEMIS Night IR Controlled Mosaic v2',
+          instrument: 'Mars Odyssey THEMIS',
+          resolutionLabel: '100 m/px',
+          status: 'available',
+          coverageNote: 'Verified WMTS (EPSG:104905, ±65° band) covers Gale floor and Mount Sharp.',
+          limitation: 'Composited nighttime IR brightness only; not live temperature telemetry or quantitative thermal inertia.',
+          sourceUrl: 'https://trek.nasa.gov/tiles/Mars/EQ/THEMIS_NightIR_ControlledMosaics_100m_v2_oct2018/1.0.0/WMTSCapabilities.xml',
+          basemapId: 'themis_night_ir',
         },
       ],
       geological: [
@@ -757,6 +783,17 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
           coverageNote: 'THEMIS Day IR stops strictly at ±65° latitude.',
           limitation: 'South Polar Cap (-87.9°S) is outside THEMIS mosaic bounds; globe displays MOLA+HRSC polar fallback automatically.',
           sourceUrl: 'https://trek.nasa.gov/mars/',
+        },
+        {
+          id: 'sp-themis-night-unavailable',
+          category: 'thermal',
+          title: 'THEMIS Night IR Mosaic (Coverage Gap)',
+          instrument: 'Mars Odyssey THEMIS',
+          resolutionLabel: '100 m/px (Unavailable)',
+          status: 'unavailable',
+          coverageNote: 'THEMIS Night IR stops strictly at ±65° latitude.',
+          limitation: 'South Polar Cap (-87.9°S) is outside THEMIS Night IR bounds; polar fallback uses MOLA+HRSC.',
+          sourceUrl: 'https://trek.nasa.gov/tiles/Mars/EQ/THEMIS_NightIR_ControlledMosaics_100m_v2_oct2018/1.0.0/WMTSCapabilities.xml',
         },
       ],
       geological: [

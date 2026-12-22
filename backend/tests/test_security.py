@@ -369,6 +369,108 @@ class SecurityHardeningTests(unittest.TestCase):
                 pass
         self.assertLessEqual(len(limiter._buckets), 512)
 
+    def test_geology_identify_validation_cache_ratelimit_and_failures(self) -> None:
+        import httpx
+
+        terrain_routes.reset_geology_identify_cache()
+
+        class _OkResp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "results": [
+                        {
+                            "layerId": 0,
+                            "layerName": "SIM3292_Global_Geology",
+                            "value": "HNt",
+                            "attributes": {
+                                "Unit": "HNt",
+                                "UnitDesc": "Hesperian and Noachian transition unit",
+                                "SphArea_km": "67495.296875",
+                            },
+                        }
+                    ]
+                }
+
+        class _EmptyResp:
+            status_code = 200
+
+            def json(self):
+                return {"results": []}
+
+        class _FakeClient:
+            def __init__(self, resp=None, exc=None):
+                self.resp = resp
+                self.exc = exc
+                self.calls = 0
+
+            def get(self, url, params=None):
+                self.calls += 1
+                if self.exc is not None:
+                    raise self.exc
+                return self.resp
+
+        fake_ok = _FakeClient(resp=_OkResp())
+        with patch.object(terrain_routes, "_get_geology_client", return_value=fake_ok):
+            r1 = self.client.get("/api/v1/geology/identify?lon_deg=77.4509&lat_deg=18.4446")
+            r2 = self.client.get("/api/v1/geology/identify?lon_deg=77.4509&lat_deg=18.4446")
+        self.assertEqual(r1.status_code, 200)
+        body = r1.json()
+        self.assertTrue(body["found"])
+        self.assertEqual(body["unit_code"], "HNt")
+        self.assertEqual(body["evidence_basis"], "interpreted_geological_mapping")
+        self.assertFalse(body["cache_hit"])
+        self.assertTrue(r2.json()["cache_hit"])
+        self.assertEqual(fake_ok.calls, 1)
+        self.assertIn("NOT a local terrain hazard", " ".join(body["limitations"]))
+
+        terrain_routes.reset_geology_identify_cache()
+        with patch.object(terrain_routes, "_get_geology_client", return_value=_FakeClient(resp=_EmptyResp())):
+            re_empty = self.client.get("/api/v1/geology/identify?lon_deg=10.0&lat_deg=10.0")
+        self.assertEqual(re_empty.status_code, 200)
+        self.assertFalse(re_empty.json()["found"])
+        self.assertEqual(re_empty.json()["evidence_basis"], "unavailable")
+
+        terrain_routes.reset_geology_identify_cache()
+        with patch.object(terrain_routes, "_get_geology_client", return_value=_FakeClient(exc=httpx.ReadTimeout("timeout"))):
+            r_timeout = self.client.get("/api/v1/geology/identify?lon_deg=12.0&lat_deg=12.0")
+        self.assertEqual(r_timeout.status_code, 504)
+
+        with patch.object(terrain_routes, "_get_geology_client", return_value=_FakeClient(exc=httpx.ConnectError("down"))):
+            r_err = self.client.get("/api/v1/geology/identify?lon_deg=13.0&lat_deg=13.0")
+        self.assertEqual(r_err.status_code, 502)
+
+        # Out-of-bounds latitude rejected with 422
+        self.assertEqual(self.client.get("/api/v1/geology/identify?lon_deg=0&lat_deg=95").status_code, 422)
+
+        # Rate limit returns 429 with CORS and Retry-After
+        with patch.dict(os.environ, {"MARSIGHT_RATE_LIMIT_GEOLOGY_IDENTIFY_PER_MIN": "1"}):
+            reset_api_rate_limits()
+            with patch.object(terrain_routes, "_get_geology_client", return_value=_FakeClient(resp=_OkResp())):
+                self.assertEqual(
+                    self.client.get("/api/v1/geology/identify?lon_deg=20&lat_deg=20", headers={"Origin": "http://localhost:5173"}).status_code,
+                    200,
+                )
+                r_rl = self.client.get("/api/v1/geology/identify?lon_deg=20&lat_deg=20", headers={"Origin": "http://localhost:5173"})
+        self.assertEqual(r_rl.status_code, 429)
+        self.assertEqual(r_rl.headers.get("access-control-allow-origin"), "http://localhost:5173")
+        self.assertIn("retry-after", r_rl.headers.get("access-control-expose-headers", "").lower())
+
+    def test_ephemeris_api_route_and_validation(self) -> None:
+        resp = self.client.get("/api/v1/environment/ephemeris?timestamp=2000-01-06T00:00:00Z&lon_deg=0&lat_deg=0")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertAlmostEqual(body["ls_deg"], 277.18758, places=3)
+        self.assertEqual(body["mst_hms"], "23:59:39")
+        self.assertEqual(body["evidence_basis"], "derived_deterministic_calculation")
+        self.assertEqual(body["earth_mars_distance_status"], "unavailable_not_computed")
+        _assert_security_headers(self, dict(resp.headers), "default-src 'none'")
+
+        # Missing timezone rejected
+        bad = self.client.get("/api/v1/environment/ephemeris?timestamp=2000-01-06T00:00:00")
+        self.assertEqual(bad.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

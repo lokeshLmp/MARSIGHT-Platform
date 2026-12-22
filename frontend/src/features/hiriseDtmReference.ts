@@ -134,7 +134,7 @@ export const hiriseDtmReference: HiRiseDtmReference = {
     'PDS MAP_SCALE (2 m/pixel) and the approximate STAC/GeoTIFF header pixel size (~2.01184 m) are preserved as separate source values; their difference is not resolved or attributed here.',
     'The exact header CRS WKT was not retained; no EPSG identifier is asserted.',
     'The supplied statistics describe this product only and are not live backend results.',
-    'The terrain surface and route sketch remain illustrative mocks; no route cost, distance, or safety assessment is calculated.',
+    'Static South Polar reference metadata is separate from live terrain windows, profiles, and Marswalk COG route evaluations executed by the backend API; none of these outputs certify crew or landing safety.',
   ],
 }
 

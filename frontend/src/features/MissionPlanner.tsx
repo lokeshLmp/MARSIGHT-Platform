@@ -15,7 +15,15 @@ import {
 import {
   createRequestSequence,
   formatComparisonDtmLabel,
+  formatComparisonEffortDisplay,
+  formatEffortStatusLabel,
+  formatEphemerisState,
+  formatLegCoverageBreakdown,
+  formatLegDtmLabel,
+  formatMeasuredEffortDisplay,
+  formatStacCandidateStatLine,
   getBriefingDtmLine,
+  getDistinctEvaluationDtms,
   getScopedTerrainWindow,
   isAbortError,
 } from './missionState'
@@ -23,7 +31,9 @@ import { discoverDatasets, type DatasetsResponse } from './resourceCatalogueApi'
 import {
   compareRouteAlternatives,
   evaluateRouteTerrain,
+  fetchMarsEphemeris,
   normalizeCogCollection,
+  type MarsEphemerisResult,
   type RouteClassification,
   type RouteComparisonResult,
   type RouteEvaluationResult,
@@ -164,6 +174,13 @@ export function MissionPlanner({
   const [powerMarginPct, setPowerMarginPct] = useState('25')
   const [briefingCopied, setBriefingCopied] = useState(false)
 
+  const [ephemTimestamp, setEphemTimestamp] = useState('')
+  const [ephemBusy, setEphemBusy] = useState(false)
+  const [ephemError, setEphemError] = useState<string | null>(null)
+  const [ephemResult, setEphemResult] = useState<MarsEphemerisResult | null>(null)
+  const ephemAbortRef = useRef<AbortController | null>(null)
+  const ephemSeqRef = useRef(createRequestSequence())
+
   const summary = useMemo(() => summarizeMarsRoute(waypoints), [waypoints])
 
   const evaSimulation = useMemo(() => {
@@ -189,8 +206,12 @@ export function MissionPlanner({
     evalAbortRef.current = null
     compareAbortRef.current?.abort()
     compareAbortRef.current = null
+    ephemSeqRef.current.invalidate()
+    ephemAbortRef.current?.abort()
+    ephemAbortRef.current = null
     setEvalBusy(false)
     setCompareBusy(false)
+    setEphemBusy(false)
   }, [])
 
   useEffect(() => {
@@ -221,6 +242,8 @@ export function MissionPlanner({
     setEvalError(null)
     setComparisonResult(null)
     setCompareError(null)
+    setEphemResult(null)
+    setEphemError(null)
     setLatInput(activeRegion.center.latDeg.toFixed(4))
     setLonInput(activeRegion.center.lonDeg.toFixed(4))
   }, [activeRegionId, activeRegion.center.latDeg, activeRegion.center.lonDeg, invalidatePendingRequests])
@@ -396,6 +419,38 @@ export function MissionPlanner({
     }
   }
 
+  async function runMarsEphemeris() {
+    ephemAbortRef.current?.abort()
+    const controller = new AbortController()
+    ephemAbortRef.current = controller
+    const token = ephemSeqRef.current.next()
+    setEphemBusy(true)
+    setEphemError(null)
+    try {
+      const trimmedTs = ephemTimestamp.trim()
+      const res = await fetchMarsEphemeris(
+        {
+          timestampUtc: trimmedTs || undefined,
+          lonDeg: activeRegion.center.lonDeg,
+          latDeg: activeRegion.center.latDeg,
+        },
+        controller.signal,
+      )
+      if (!ephemSeqRef.current.isLatest(token) || controller.signal.aborted) return
+      setEphemResult(res)
+    } catch (cause) {
+      if (isAbortError(cause) || !ephemSeqRef.current.isLatest(token)) return
+      setEphemError(cause instanceof Error ? cause.message : 'Mars24 ephemeris service could not be reached.')
+    } finally {
+      if (ephemSeqRef.current.isLatest(token)) setEphemBusy(false)
+    }
+  }
+
+  const ephemState = useMemo(
+    () => formatEphemerisState({ loading: ephemBusy, error: ephemError, result: ephemResult }),
+    [ephemBusy, ephemError, ephemResult],
+  )
+
   const hiriseCount = coverage?.items.filter((i) => i.collection === 'mro_hirise_socet_dtms').length ?? 0
   const ctxCount = coverage?.items.filter((i) => i.collection === 'mro_ctx_controlled_usgs_dtms').length ?? 0
   const dataConfidenceLabel = !coverage
@@ -411,7 +466,16 @@ export function MissionPlanner({
     return activeRegion.scienceTargets.filter((t) => ids.has(t.id))
   }, [activeRegion.scienceTargets, waypoints])
 
+  const distinctRouteDtms = useMemo(() => getDistinctEvaluationDtms(routeEvaluation), [routeEvaluation])
+
   const briefingText = useMemo(() => {
+    const dtmAnalyzedLine = !routeEvaluation
+      ? 'None (Not evaluated)'
+      : distinctRouteDtms.length > 1
+        ? `Multiple DTMs (${distinctRouteDtms.length}): ${distinctRouteDtms.map((d) => `${d.item_id} (${d.collection}, legs ${d.legs.join(',')})`).join('; ')}`
+        : routeEvaluation.dtm_used
+          ? `${routeEvaluation.dtm_used.item_id} (${routeEvaluation.dtm_used.collection}, effective posting ~${routeEvaluation.dtm_used.resolution_m ?? 'unknown'} m)`
+          : 'None (Not evaluated)'
     const lines = [
       '# MARSIGHT MISSION PLANNING BRIEFING (EXPERIMENTAL)',
       `Generated: ${new Date().toISOString()}`,
@@ -441,14 +505,27 @@ export function MissionPlanner({
       routeEvaluation
         ? [
             `- Overall Classification: **${routeEvaluation.overall_classification}**`,
-            `- DTM Analyzed: ${routeEvaluation.dtm_used ? `${routeEvaluation.dtm_used.item_id} (${routeEvaluation.dtm_used.collection}, effective posting ~${routeEvaluation.dtm_used.resolution_m ?? 'unknown'} m)` : 'None (Not evaluated)'}`,
-            `- Valid Sampled Coverage: ${(routeEvaluation.coverage_fraction * 100).toFixed(1)}% (${routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/${routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} samples · sampled points do not certify continuous corridor coverage)`,
+            `- DTM Analyzed: ${dtmAnalyzedLine}`,
+            `- Sampled Valid-Pixel Coverage: ${(routeEvaluation.coverage_fraction * 100).toFixed(1)}% (${routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/${routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} samples · distinct from STAC footprint intersection and continuous corridor coverage)`,
             `- Elevation Gain / Loss: ${routeEvaluation.cost_breakdown.measured_terrain.elevation_gain_m ?? 'N/A'} m gain / ${routeEvaluation.cost_breakdown.measured_terrain.elevation_loss_m ?? 'N/A'} m loss`,
+            `- Route Totals Comparable: ${routeEvaluation.route_totals_comparable === false ? `NO — ${routeEvaluation.non_comparable_reason ?? 'Cross-DTM or unavailable data'}` : routeEvaluation.route_totals_comparable === true ? 'YES (single DTM)' : 'UNKNOWN (not reported)'}`,
             `- Slope Range: mean ${routeEvaluation.cost_breakdown.measured_terrain.mean_slope_deg ?? 'N/A'}° · peak ${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg ?? 'N/A'}°`,
-            `- Terrain Effort Index: ${routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index ?? 'N/A'}`,
-            ...routeEvaluation.legs.map(
-              (l) => `  * Leg ${l.leg_index} (${l.from_label} → ${l.to_label}): ${l.classification} · ${formatDistance(l.distance_m)} · cov ${(l.coverage_fraction * 100).toFixed(0)}% · peak slope ${l.max_slope_deg ?? 'N/A'}°`,
+            `- Effort Status: ${formatEffortStatusLabel(routeEvaluation.effort_status)}`,
+            `- Measured Terrain Effort Index: ${formatMeasuredEffortDisplay(routeEvaluation.measured_terrain_effort_index ?? routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index)}`,
+            ...routeEvaluation.legs.map((l) => {
+              const cov = formatLegCoverageBreakdown(l)
+              return `  * Leg ${l.leg_index} (${l.from_label} → ${l.to_label}): ${l.classification} · ${formatLegDtmLabel(l)} · ${formatDistance(l.distance_m)} · ${cov.validLine} · ${cov.footprintLine} · ${cov.gapLine} · peak slope ${l.max_slope_deg ?? 'N/A'}°`
+            }),
+            `- Selection Policy Note: 95% whole-route HiRISE coherence and 75% per-leg fallback thresholds are deterministic software selection policies, NOT scientific accuracy guarantees.`,
+            ...(routeEvaluation.dataset_transitions ?? []).map(
+              (tr) => `  * Transition Leg ${tr.between_legs[0]} → ${tr.between_legs[1]}: ${tr.from_item_id ?? 'None'} → ${tr.to_item_id ?? 'None'} (${tr.note})`,
             ),
+            ...(routeEvaluation.stac_candidate_stats ?? []).map(
+              (st) => `  * STAC ${formatStacCandidateStatLine(st)}`,
+            ),
+            ...((routeEvaluation.dtm_cap_skipped_candidates ?? []).length > 0
+              ? [`  * 2-COG Cap Skipped: ${(routeEvaluation.dtm_cap_skipped_candidates ?? []).join(', ')}`]
+              : []),
           ].join('\n')
         : coverage
           ? `- STAC Corridor Check: ${coverage.items.length} catalogued DTMs (${hiriseCount} HiRISE, ${ctxCount} CTX) — ${dataConfidenceLabel}`
@@ -488,6 +565,7 @@ export function MissionPlanner({
     waypoints,
     summary,
     routeEvaluation,
+    distinctRouteDtms,
     selectedDtm,
     coverage,
     hiriseCount,
@@ -888,28 +966,55 @@ export function MissionPlanner({
                   {routeEvaluation.overall_classification}
                 </span>
                 <small>
-                  DTM: <strong>{routeEvaluation.dtm_used?.item_id ?? 'None found'}</strong>
-                  {routeEvaluation.dtm_used?.resolution_m
+                  DTM:{' '}
+                  <strong>
+                    {distinctRouteDtms.length > 1
+                      ? `Multiple DTMs (${distinctRouteDtms.length} — see legs)`
+                      : routeEvaluation.dtm_used?.item_id ?? 'None found'}
+                  </strong>
+                  {distinctRouteDtms.length <= 1 && routeEvaluation.dtm_used?.resolution_m
                     ? ` (~${routeEvaluation.dtm_used.resolution_m} m posting${
                         (routeEvaluation.dtm_used.overview_factor_used ?? 1) > 1
                           ? `, ${routeEvaluation.dtm_used.overview_factor_used}× COG overview`
                           : ''
                       })`
                     : ''}{' '}
-                  · Sampled coverage <strong>{(routeEvaluation.coverage_fraction * 100).toFixed(1)}%</strong> ({routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/{routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} pts; ≠ continuous corridor coverage) ·{' '}
-                  {routeEvaluation.processing_ms.toFixed(0)} ms
+                  · Sampled valid pixels: <strong>{(routeEvaluation.coverage_fraction * 100).toFixed(1)}%</strong> (
+                  {routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/
+                  {routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} pts; ≠ STAC footprint
+                  intersection or continuous corridor coverage) · {routeEvaluation.processing_ms.toFixed(0)} ms
                 </small>
               </div>
 
               <RouteElevationChart evaluation={routeEvaluation} />
 
+              {routeEvaluation.route_totals_comparable === false && routeEvaluation.non_comparable_reason && (
+                <div className="evidence-callout concern" role="note" aria-label="Route aggregate comparability notice">
+                  <strong>Route-level elevation totals unavailable / non-comparable</strong>
+                  <span>{routeEvaluation.non_comparable_reason}</span>
+                </div>
+              )}
+
+              {(routeEvaluation.dataset_transitions ?? []).length > 0 && (
+                <div className="evidence-callout" role="note" aria-label="Dataset transitions along route">
+                  <strong>Dataset transitions detected ({routeEvaluation.dataset_transitions!.length})</strong>
+                  {routeEvaluation.dataset_transitions!.map((tr, i) => (
+                    <span key={i}>
+                      Leg {tr.between_legs[0]} → {tr.between_legs[1]}:{' '}
+                      <code>{tr.from_item_id ?? 'None'}</code> ({tr.from_resolution_m != null ? `~${tr.from_resolution_m} m` : 'N/A'}) →{' '}
+                      <code>{tr.to_item_id ?? 'None'}</code> ({tr.to_resolution_m != null ? `~${tr.to_resolution_m} m` : 'N/A'}) — {tr.note}
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <div className="legs-table-wrap">
                 <table className="legs-table">
                   <thead>
                     <tr>
-                      <th>Leg</th>
+                      <th>Leg &amp; DTM Source</th>
                       <th>Dist</th>
-                      <th>Cov %</th>
+                      <th>Cov / Segments</th>
                       <th>Gain / Loss</th>
                       <th>Max Slope</th>
                       <th>RMS</th>
@@ -920,13 +1025,27 @@ export function MissionPlanner({
                     {routeEvaluation.legs.map((leg) => (
                       <tr key={leg.leg_index}>
                         <td>
-                          {leg.from_label} → {leg.to_label}
+                          <div>
+                            {leg.from_label} → {leg.to_label}
+                          </div>
+                          <span className="leg-dtm-meta">{formatLegDtmLabel(leg)}</span>
                         </td>
                         <td>{formatDistance(leg.distance_m)}</td>
-                        <td>{(leg.coverage_fraction * 100).toFixed(0)}%</td>
+                        <td>
+                          {(() => {
+                            const cov = formatLegCoverageBreakdown(leg)
+                            return (
+                              <>
+                                <div>{cov.validLine}</div>
+                                <span className="leg-dtm-meta">{cov.footprintLine}</span>
+                                <span className="leg-seg-meta">{cov.gapLine}</span>
+                              </>
+                            )
+                          })()}
+                        </td>
                         <td>
                           {leg.elevation_gain_m != null
-                            ? `+${leg.elevation_gain_m.toFixed(0)} / -${leg.elevation_loss_m?.toFixed(0) ?? 0} m`
+                            ? `+${leg.elevation_gain_m.toFixed(0)} / -${leg.elevation_loss_m?.toFixed(0) ?? 'N/A'} m`
                             : 'N/A'}
                         </td>
                         <td>{leg.max_slope_deg != null ? `${leg.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
@@ -942,7 +1061,7 @@ export function MissionPlanner({
                 </table>
               </div>
 
-              {/* Transparent Explainable Cost Breakdown (P0.3) */}
+              {/* Transparent Explainable Cost Breakdown (P0.3 + P2-A3) */}
               <div className="cost-breakdown-grid">
                 <div>
                   <strong>1. Measured &amp; Derived Attributes</strong>
@@ -953,9 +1072,23 @@ export function MissionPlanner({
                     {routeEvaluation.cost_breakdown.measured_terrain.out_of_coverage_samples ?? 0}
                   </small>
                   <small>
-                    Slope impedance ×
-                    {routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier ?? 1} · Effort index{' '}
-                    <strong>{routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index ?? 0}</strong>
+                    Effort status:{' '}
+                    <span className={routeEvaluation.effort_status === 'measured_terrain_adjusted' ? 'eval-mini-pill tone-ok' : 'eval-mini-pill tone-warn'}>
+                      {formatEffortStatusLabel(routeEvaluation.effort_status)}
+                    </span>
+                  </small>
+                  <small>
+                    Slope impedance:{' '}
+                    {routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier != null
+                      ? `×${routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier}`
+                      : 'N/A'}{' '}
+                    · Measured effort index:{' '}
+                    <strong>
+                      {formatMeasuredEffortDisplay(
+                        routeEvaluation.measured_terrain_effort_index ??
+                          routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index,
+                      )}
+                    </strong>
                   </small>
                 </div>
                 <div>
@@ -976,6 +1109,45 @@ export function MissionPlanner({
                   </ul>
                 </div>
               </div>
+
+              {((routeEvaluation.stac_candidate_stats ?? []).length > 0 ||
+                (routeEvaluation.dtm_candidates_evaluated ?? []).length > 0 ||
+                (routeEvaluation.dtm_cap_skipped_candidates ?? []).length > 0) && (
+                <details className="evidence-details">
+                  <summary>
+                    STAC candidate transparency &amp; processing caps
+                    {(routeEvaluation.stac_candidate_stats ?? []).some((s) => s.truncated) ? ' · TRUNCATED' : ''}
+                  </summary>
+                  <div className="evidence-details-body">
+                    {(routeEvaluation.stac_candidate_stats ?? []).map((st) => (
+                      <div key={st.collection}>
+                        <span className={st.truncated ? 'eval-mini-pill tone-warn' : 'eval-mini-pill tone-muted'}>
+                          {st.truncated ? 'TRUNCATED' : 'COMPLETE'}
+                        </span>{' '}
+                        {formatStacCandidateStatLine(st)}
+                      </div>
+                    ))}
+                    {(routeEvaluation.dtm_cap_skipped_candidates ?? []).length > 0 && (
+                      <div style={{ color: 'var(--amber)' }}>
+                        Skipped due to automatic 2-COG cap: {(routeEvaluation.dtm_cap_skipped_candidates ?? []).join(', ')}
+                      </div>
+                    )}
+                    {(routeEvaluation.dtm_candidates_evaluated ?? []).length > 0 && (
+                      <div style={{ color: 'var(--faint)' }}>
+                        Evaluated {routeEvaluation.dtm_candidates_evaluated!.length} candidate(s) deterministically
+                        (truncated searches did not inspect every upstream product).
+                      </div>
+                    )}
+                    <div style={{ color: 'var(--muted)' }}>
+                      <strong>Selection policy (not scientific accuracy guarantees):</strong> Whole-route coherence
+                      prefers a single HiRISE DTM only when its STAC footprint intersects ≥95% of every leg. Otherwise,
+                      each leg selects from HiRISE ≥75%, then CTX ≥75%, then best available partial intersection,
+                      capped at 2 distinct remote COGs per route. <strong>STAC footprint intersection</strong> measures
+                      polygon overlap only and does not guarantee valid (non-NoData) elevation pixels.
+                    </div>
+                  </div>
+                </details>
+              )}
             </div>
           )}
 
@@ -1031,7 +1203,7 @@ export function MissionPlanner({
                   <th>Alternative</th>
                   <th>DTM Evaluated</th>
                   <th>Dist</th>
-                  <th>Sampled Cov.</th>
+                  <th>Sampled Valid Pixels</th>
                   <th>Elev Gain</th>
                   <th>Peak Slope</th>
                   <th>Effort Index</th>
@@ -1041,24 +1213,51 @@ export function MissionPlanner({
                 </tr>
               </thead>
               <tbody>
-                {comparisonResult.comparisons.map((row) => (
-                  <tr key={`${row.route_name}-${row.dtm_item_id ?? 'none'}`}>
-                    <td><strong>{row.route_name}</strong></td>
-                    <td><small>{formatComparisonDtmLabel(row)}</small></td>
-                    <td>{formatDistance(row.total_distance_m)}</td>
-                    <td>{(row.coverage_fraction * 100).toFixed(0)}%</td>
+                {comparisonResult.comparisons.map((row, idx) => {
+                  const rowEval = comparisonResult.evaluations[idx]
+                  const rowDistinct = getDistinctEvaluationDtms(rowEval)
+                  return (
+                    <tr key={`${row.route_name}-${row.dtm_item_id ?? 'none'}`}>
+                      <td><strong>{row.route_name}</strong></td>
+                      <td>
+                        <small>{formatComparisonDtmLabel(row, rowEval)}</small>
+                        {rowDistinct.length > 1 && rowEval && (
+                          <details className="evidence-details" style={{ marginTop: 4, padding: '4px 7px', fontSize: 10.5 }}>
+                            <summary>View {rowDistinct.length} products</summary>
+                            <div className="evidence-details-body">
+                              {rowEval.legs.map((leg) => {
+                                const cov = formatLegCoverageBreakdown(leg)
+                                return (
+                                  <div key={leg.leg_index}>
+                                    <strong>Leg {leg.leg_index}:</strong> {formatLegDtmLabel(leg)} · {cov.validLine} ·{' '}
+                                    {cov.footprintLine} · {cov.gapLine}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </details>
+                        )}
+                      </td>
+                      <td>{formatDistance(row.total_distance_m)}</td>
+                      <td>{(row.coverage_fraction * 100).toFixed(1)}%</td>
                     <td>{row.elevation_gain_m != null ? `${row.elevation_gain_m.toFixed(0)} m` : 'N/A'}</td>
                     <td>{row.max_slope_deg != null ? `${row.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
-                    <td>{row.terrain_effort_index.toFixed(2)}</td>
-                    <td>{row.estimated_hours_with_contingency.toFixed(2)} h</td>
+                    <td>{formatComparisonEffortDisplay(row)}</td>
+                    <td>
+                      {row.estimated_hours_with_contingency.toFixed(2)} h
+                      {row.effort_status && row.effort_status !== 'measured_terrain_adjusted' ? (
+                        <span className="leg-seg-meta">flat baseline</span>
+                      ) : null}
+                    </td>
                     <td>
                       <span className={`eval-mini-pill tone-${classificationTone(row.overall_classification)}`}>
                         {row.overall_classification}
                       </span>
                     </td>
                     <td>{row.tradeoff_notes.join(' ')}</td>
-                  </tr>
-                ))}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -1100,21 +1299,83 @@ export function MissionPlanner({
           ))}
         </div>
 
+        <div className="ephemeris-panel" aria-label="Mars24 solar time and season ephemeris">
+          <div className="control-head">
+            <div>
+              <span className="eyebrow">NASA GISS MARS24 · DERIVED DETERMINISTIC CALCULATION</span>
+              <h3>Mars solar time, season &amp; local Sun angle ({activeRegion.shortName})</h3>
+            </div>
+            <span className={ephemResult ? 'eval-mini-pill tone-ok' : 'eval-mini-pill tone-muted'}>
+              {ephemResult ? 'DERIVED · NOT LIVE WEATHER' : 'ON DEMAND'}
+            </span>
+          </div>
+          <div className="ephemeris-controls">
+            <label>
+              Optional UTC timestamp (ISO-8601 with Z; blank = current UTC)
+              <input
+                type="text"
+                placeholder="2000-01-06T00:00:00Z"
+                value={ephemTimestamp}
+                onChange={(e) => setEphemTimestamp(e.target.value)}
+              />
+            </label>
+            <button type="button" className="secondary-action" disabled={ephemBusy} onClick={() => void runMarsEphemeris()}>
+              {ephemBusy ? 'Computing…' : 'Compute Mars24 ephemeris'}
+            </button>
+          </div>
+          {ephemError && (
+            <small style={{ color: 'var(--accent)' }} role="alert">
+              {ephemState.headline}: {ephemState.detail}
+            </small>
+          )}
+          {ephemResult && (
+            <>
+              <div className="ephemeris-grid">
+                <div><span>Solar Longitude (Ls)</span><strong>{ephemResult.ls_deg.toFixed(3)}°</strong></div>
+                <div><span>Martian Season</span><strong>{ephemResult.season_label}</strong></div>
+                <div><span>Mars Sol Date / Sol</span><strong>{ephemResult.msd.toFixed(3)} · Sol {ephemResult.sol_number}</strong></div>
+                <div><span>Declination (δs)</span><strong>{ephemResult.solar_declination_deg.toFixed(3)}°</strong></div>
+                <div><span>MST (Prime Meridian)</span><strong>{ephemResult.mst_hms}</strong></div>
+                <div><span>LMST (Local Mean)</span><strong>{ephemResult.lmst_hms}</strong></div>
+                <div><span>LTST (Local True)</span><strong>{ephemResult.ltst_hms}</strong></div>
+                <div>
+                  <span>Local Sun Elev / Zenith</span>
+                  <strong>
+                    {ephemResult.solar_elevation_deg != null && ephemResult.solar_zenith_deg != null
+                      ? `${ephemResult.solar_elevation_deg.toFixed(1)}° / ${ephemResult.solar_zenith_deg.toFixed(1)}°`
+                      : 'N/A'}
+                  </strong>
+                </div>
+              </div>
+              <small style={{ color: 'var(--muted)', lineHeight: 1.5 }}>
+                UTC {ephemResult.timestamp_utc} · {ephemResult.coordinate_convention} · {ephemResult.timestamp_assumption}{' '}
+                <strong>Earth–Mars distance &amp; one-way light time: unavailable (not computed by Mars24).</strong>
+              </small>
+            </>
+          )}
+        </div>
+
         {/* Mission Simulation / EVA Traverse Model */}
         <div className="eva-sim-box">
           <div className="control-head">
             <div>
               <span className="eyebrow">MISSION SIMULATION / EVA TRAVERSE MODEL</span>
-              <h3>{routeEvaluation ? 'Terrain-adjusted EVA effort estimate' : 'Illustrative traverse duration & sol budget'}</h3>
+              <h3>
+                {routeEvaluation?.effort_status === 'measured_terrain_adjusted'
+                  ? 'Terrain-adjusted EVA effort estimate'
+                  : 'Illustrative flat-geodesic traverse duration & sol budget'}
+              </h3>
             </div>
-            <span className="tag-illustrative">ILLUSTRATIVE MODEL · NOT VALIDATED</span>
+            <span className="tag-illustrative">
+              {routeEvaluation ? formatEffortStatusLabel(routeEvaluation.effort_status).toUpperCase() : 'ILLUSTRATIVE MODEL · NOT VALIDATED'}
+            </span>
           </div>
           <p>
             Combines exact Mars 2000 geodesic distance ({evaSimulation.distanceKm.toFixed(2)} km)
-            {routeEvaluation
+            {routeEvaluation?.cost_breakdown.derived_terrain.slope_impedance_multiplier != null
               ? ` and live DTM slope/gain multipliers (×${routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier})`
-              : ' without terrain slope penalties (run Evaluate route on real DTM above to include measured slopes)'}{' '}
-            with explicit crew planning assumptions below.
+              : ' with flat-geodesic assumption only (no comparable measured terrain impedance applied)'}{' '}
+            and explicit crew planning assumptions below.
           </p>
           <div className="eva-inputs">
             <label>
@@ -1158,7 +1419,11 @@ export function MissionPlanner({
             </div>
             <div>
               <span>
-                {routeEvaluation ? 'Terrain-adjusted + ' : 'With '}
+                {routeEvaluation?.cost_breakdown.derived_terrain.slope_impedance_multiplier != null
+                  ? 'Terrain-adjusted + '
+                  : routeEvaluation
+                    ? 'Flat baseline + '
+                    : 'With '}
                 {evaSimulation.reserve}% contingency
               </span>
               <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.effectiveHours.toFixed(2)} h` : '—'}</strong>
@@ -1176,9 +1441,11 @@ export function MissionPlanner({
               <strong>
                 {routeEvaluation?.cost_breakdown.measured_terrain.max_slope_deg != null
                   ? `${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg.toFixed(1)}° (route COG)`
-                  : scopedTerrainWindow?.slope_distribution?.max_slope_deg != null
-                    ? `${scopedTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (window sample)`
-                    : 'Evaluate route or window'}
+                  : routeEvaluation?.route_totals_comparable === false
+                    ? 'N/A (cross-DTM — see legs)'
+                    : scopedTerrainWindow?.slope_distribution?.max_slope_deg != null
+                      ? `${scopedTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (window sample)`
+                      : 'Evaluate route or window'}
               </strong>
             </div>
           </div>

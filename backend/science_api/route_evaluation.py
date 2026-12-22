@@ -14,11 +14,19 @@ from rasterio.warp import transform
 from rasterio.windows import Window
 
 from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, Settings, get_settings
+from .evidence import EvidenceCategory, ScientificEvidenceRecord
+from .provenance import COLLECTION_LIMITATIONS, STAC_DOCS, crs_from_stac_properties
 from .raster_meta import AssetHostNotAllowed, RasterUnavailable
 from .routers import get_stac_client
 from .services import find_dtm_asset, to_asset_infos
 from .stac_client import StacClient, StacUnavailable
 from .terrain_processing import _geodetic_crs_for, _open_remote_and_run, _valid
+
+MAX_AUTO_DTMS_PER_ROUTE = 2
+MAX_CANDIDATES_PER_COLLECTION = 10
+# Selection-policy thresholds (NOT scientific accuracy guarantees):
+COHERENT_HIRISE_MIN_COVERAGE = 0.95
+LEG_SUITABLE_MIN_COVERAGE = 0.75
 
 MARS_EQUATORIAL_RADIUS_M = 3_396_190.0
 MARS_POLAR_RADIUS_M = 3_376_200.0
@@ -82,6 +90,69 @@ class TerrainSamplePoint(StrictModel):
     in_dtm_bounds: bool
 
 
+class LegDtmSelection(StrictModel):
+    item_id: str
+    collection: str
+    resolution_m: float | None = None
+    overview_factor_used: int = 1
+    crs_declared: str | None = None
+    vertical_reference: str
+    stac_item_url: str
+    selection_mode: Literal[
+        "explicit",
+        "auto_stac_coherent_hirise",
+        "auto_stac_ranked_hirise",
+        "auto_stac_ranked_ctx_fallback",
+        "auto_stac_partial_fallback",
+    ]
+    footprint_intersection_fraction: float | None = None
+    candidate_count_evaluated: int = 0
+
+
+class StacCollectionCandidateStats(StrictModel):
+    collection: str
+    matched: int | None = None
+    returned: int
+    truncated: bool
+    query_limit: int
+    note: str
+
+
+class CoverageSegment(StrictModel):
+    state: Literal["valid", "nodata", "out_of_coverage"]
+    start_distance_m: float
+    end_distance_m: float
+    sample_count: int
+    dtm_item_id: str | None = None
+
+
+class DtmCandidateSummary(StrictModel):
+    item_id: str
+    collection: str
+    resolution_m: float | None = None
+    crs_declared: str | None = None
+    stac_item_url: str
+    route_intersection_fraction: float
+    per_leg_intersection: dict[int, float]
+    selected_for_legs: list[int] = Field(default_factory=list)
+    skipped_due_to_cap: bool = False
+    selection_note: str
+
+
+class DatasetTransition(StrictModel):
+    between_legs: tuple[int, int]
+    from_item_id: str | None
+    from_collection: str | None
+    from_resolution_m: float | None
+    to_item_id: str | None
+    to_collection: str | None
+    to_resolution_m: float | None
+    note: str = (
+        "Distinct terrain products meet at this waypoint; no interpolation or cross-DTM "
+        "elevation/slope blending was performed across dataset boundaries."
+    )
+
+
 class LegEvaluation(StrictModel):
     leg_index: int
     from_label: str
@@ -105,6 +176,9 @@ class LegEvaluation(StrictModel):
     classification: RouteClassification
     uncertainty_notes: list[str]
     samples: list[TerrainSamplePoint]
+    selected_dtm: LegDtmSelection | None = None
+    coverage_segments: list[CoverageSegment] = Field(default_factory=list)
+    evidence_basis: EvidenceCategory = "unavailable"
 
 
 class RouteCostBreakdown(StrictModel):
@@ -136,6 +210,20 @@ class RouteEvaluateResponse(StrictModel):
     processing_ms: float
     processed_at: datetime
     limitations: list[str]
+    dtm_candidates_evaluated: list[DtmCandidateSummary] = Field(default_factory=list)
+    stac_candidate_stats: list[StacCollectionCandidateStats] = Field(default_factory=list)
+    dtm_cap_skipped_candidates: list[str] = Field(default_factory=list)
+    dataset_transitions: list[DatasetTransition] = Field(default_factory=list)
+    route_totals_comparable: bool = True
+    non_comparable_reason: str | None = None
+    effort_status: Literal[
+        "measured_terrain_adjusted",
+        "assumption_flat_geodesic_only",
+        "non_comparable_cross_dtm",
+    ] = "assumption_flat_geodesic_only"
+    measured_terrain_effort_index: float | None = None
+    evidence_basis: EvidenceCategory = "unavailable"
+    scientific_records: list[ScientificEvidenceRecord] = Field(default_factory=list)
 
 
 class RouteComparisonRow(StrictModel):
@@ -147,6 +235,14 @@ class RouteComparisonRow(StrictModel):
     max_slope_deg: float | None
     roughness_rms_m: float | None
     terrain_effort_index: float
+    measured_terrain_effort_index: float | None = None
+    effort_status: Literal[
+        "measured_terrain_adjusted",
+        "assumption_flat_geodesic_only",
+        "non_comparable_cross_dtm",
+    ] = "assumption_flat_geodesic_only"
+    route_totals_comparable: bool = True
+    non_comparable_reason: str | None = None
     estimated_hours_with_contingency: float
     dtm_item_id: str | None
     dtm_collection: str | None = None
@@ -364,6 +460,54 @@ def _sample_points_on_open_raster(
     return out, used_overview_factor
 
 
+def _build_coverage_segments(
+    samples: list[TerrainSamplePoint],
+    dtm_item_id: str | None,
+) -> list[CoverageSegment]:
+    if not samples:
+        return []
+    segments: list[CoverageSegment] = []
+
+    def _state(s: TerrainSamplePoint) -> Literal["valid", "nodata", "out_of_coverage"]:
+        if not s.in_dtm_bounds:
+            return "out_of_coverage"
+        return "valid" if s.elevation_m is not None else "nodata"
+
+    cur_state = _state(samples[0])
+    cur_start = samples[0].distance_m
+    cur_end = samples[0].distance_m
+    cur_count = 1
+    for s in samples[1:]:
+        st = _state(s)
+        if st == cur_state:
+            cur_end = s.distance_m
+            cur_count += 1
+        else:
+            segments.append(
+                CoverageSegment(
+                    state=cur_state,
+                    start_distance_m=round(cur_start, 2),
+                    end_distance_m=round(cur_end, 2),
+                    sample_count=cur_count,
+                    dtm_item_id=dtm_item_id if cur_state != "out_of_coverage" else None,
+                )
+            )
+            cur_state = st
+            cur_start = s.distance_m
+            cur_end = s.distance_m
+            cur_count = 1
+    segments.append(
+        CoverageSegment(
+            state=cur_state,
+            start_distance_m=round(cur_start, 2),
+            end_distance_m=round(cur_end, 2),
+            sample_count=cur_count,
+            dtm_item_id=dtm_item_id if cur_state != "out_of_coverage" else None,
+        )
+    )
+    return segments
+
+
 def evaluate_leg_samples(
     leg_index: int,
     from_label: str,
@@ -373,6 +517,7 @@ def evaluate_leg_samples(
     samples: list[TerrainSamplePoint],
     dtm_posting_m: float | None,
     slope_concern_deg: float,
+    selected_dtm: LegDtmSelection | None = None,
 ) -> LegEvaluation:
     """Evaluate terrain gain, slope, roughness, gaps, and explainable status on one leg."""
     requested = len(samples)
@@ -443,6 +588,13 @@ def evaluate_leg_samples(
     else:
         classification = "Evaluated with available terrain data"
 
+    if valid_count == 0:
+        leg_evidence: EvidenceCategory = "unavailable"
+    elif slope_vals:
+        leg_evidence = "derived_terrain_measurement"
+    else:
+        leg_evidence = "measured_terrain_product"
+
     return LegEvaluation(
         leg_index=leg_index,
         from_label=from_label,
@@ -466,6 +618,9 @@ def evaluate_leg_samples(
         classification=classification,
         uncertainty_notes=notes or ["No coverage gaps detected at requested sample interval."],
         samples=samples,
+        selected_dtm=selected_dtm,
+        coverage_segments=_build_coverage_segments(samples, selected_dtm.item_id if selected_dtm else None),
+        evidence_basis=leg_evidence,
     )
 
 
@@ -474,11 +629,17 @@ def evaluate_route_from_leg_samples(
     leg_geometries: list[tuple[float, float, list[TerrainSamplePoint]]],
     dtm_meta: dict[str, Any] | None,
     started_perf: float,
+    leg_dtms: list[LegDtmSelection | None] | None = None,
+    dtm_candidates_evaluated: list[DtmCandidateSummary] | None = None,
+    stac_candidate_stats: list[StacCollectionCandidateStats] | None = None,
+    dtm_cap_skipped_candidates: list[str] | None = None,
 ) -> RouteEvaluateResponse:
     """Assemble full route evaluation, explainable cost breakdown, and EVA estimate."""
-    dtm_posting_m = float(dtm_meta["resolution_m"]) if dtm_meta and dtm_meta.get("resolution_m") else None
+    default_posting_m = float(dtm_meta["resolution_m"]) if dtm_meta and dtm_meta.get("resolution_m") else None
     legs: list[LegEvaluation] = []
     for idx, (dist_m, bearing_deg, pts) in enumerate(leg_geometries):
+        sel_dtm = leg_dtms[idx] if leg_dtms and idx < len(leg_dtms) else None
+        posting_m = sel_dtm.resolution_m if (sel_dtm and sel_dtm.resolution_m is not None) else default_posting_m
         legs.append(
             evaluate_leg_samples(
                 leg_index=idx + 1,
@@ -487,8 +648,9 @@ def evaluate_route_from_leg_samples(
                 distance_m=dist_m,
                 bearing_deg=bearing_deg,
                 samples=pts,
-                dtm_posting_m=dtm_posting_m,
+                dtm_posting_m=posting_m,
                 slope_concern_deg=req.slope_concern_deg,
+                selected_dtm=sel_dtm,
             )
         )
 
@@ -507,11 +669,49 @@ def evaluate_route_from_leg_samples(
     max_slopes = [leg.max_slope_deg for leg in legs if leg.max_slope_deg is not None]
     roughs = [leg.roughness_rms_m for leg in legs if leg.roughness_rms_m is not None]
 
-    total_gain = round(sum(gains), 2) if gains else None
-    total_loss = round(sum(losses), 2) if losses else None
-    route_mean_slope = round(sum(mean_slopes) / len(mean_slopes), 2) if mean_slopes else None
-    route_max_slope = round(max(max_slopes), 2) if max_slopes else None
-    mean_roughness = round(sum(roughs) / len(roughs), 2) if roughs else None
+    # Determine cross-DTM comparability from actual per-leg DTM metadata.
+    distinct_dtms: dict[str, LegDtmSelection] = {}
+    for leg in legs:
+        if leg.selected_dtm is not None and leg.valid_samples > 0:
+            distinct_dtms[leg.selected_dtm.item_id] = leg.selected_dtm
+
+    route_totals_comparable = True
+    non_comparable_reason: str | None = None
+    if tot_valid == 0:
+        route_totals_comparable = False
+        non_comparable_reason = (
+            "No valid DTM elevation samples exist along the route; route-level elevation "
+            "totals and terrain-adjusted effort are unavailable."
+        )
+    elif len(distinct_dtms) > 1:
+        dtm_desc = ", ".join(
+            f"{d.item_id} ({d.collection}, {d.resolution_m if d.resolution_m is not None else '?'} m)"
+            for d in distinct_dtms.values()
+        )
+        route_totals_comparable = False
+        non_comparable_reason = (
+            f"Legs rely on {len(distinct_dtms)} independently controlled DTMs ({dtm_desc}); "
+            "strip-specific MOLA control offsets (~100 m horizontal control uncertainty), CRS/datum "
+            "differences, or resolution differences prevent demonstrating cross-DTM vertical "
+            "comparability. Individual per-leg statistics remain preserved."
+        )
+
+    if route_totals_comparable:
+        total_gain: float | None = round(sum(gains), 2) if gains else None
+        total_loss: float | None = round(sum(losses), 2) if losses else None
+        route_min_elev: float | None = min(mins) if mins else None
+        route_max_elev: float | None = max(maxs) if maxs else None
+        route_mean_slope: float | None = round(sum(mean_slopes) / len(mean_slopes), 2) if mean_slopes else None
+        route_max_slope: float | None = round(max(max_slopes), 2) if max_slopes else None
+        mean_roughness: float | None = round(sum(roughs) / len(roughs), 2) if roughs else None
+    else:
+        total_gain = None
+        total_loss = None
+        route_min_elev = None
+        route_max_elev = None
+        route_mean_slope = None
+        route_max_slope = None
+        mean_roughness = None
 
     statuses = {leg.classification for leg in legs}
     if statuses == {"Not evaluated"}:
@@ -525,32 +725,142 @@ def evaluate_route_from_leg_samples(
     else:
         overall = "Evaluated with available terrain data"
 
-    slope_imp = (
-        1.0
-        + 0.03 * (route_mean_slope or 0.0)
-        + 0.015 * max(0.0, (route_max_slope or 0.0) - req.slope_concern_deg)
-    )
-    gain_penalty_km = (total_gain or 0.0) * 0.005
     distance_km = total_distance_m / 1000.0
-    effort_index = round(distance_km * slope_imp + gain_penalty_km, 3)
-
     flat_h = distance_km / req.nominal_speed_kmh if req.nominal_speed_kmh > 0 else 0.0
-    terrain_adj_h = (distance_km * slope_imp + gain_penalty_km * 0.5) / req.nominal_speed_kmh
-    contingency_h = terrain_adj_h * (1.0 + req.reserve_pct / 100.0)
-    sols = math.ceil(contingency_h / req.eva_shift_hours) if total_distance_m > 0 else 0
 
-    eva_note = (
-        "Illustrative model combining exact Mars 2000 geodesic distance, measured DTM slope/gain multipliers, and user parameters."
-        if cov_frac >= 0.75
-        else f"Partial or absent DTM coverage ({cov_frac * 100:.0f}% valid): uncovered segments use flat distance without measured terrain impedance."
-    )
+    # Never silently coerce missing or non-comparable slope/gain to zero-valued terrain measurements.
+    if tot_valid == 0:
+        effort_status: Literal[
+            "measured_terrain_adjusted",
+            "assumption_flat_geodesic_only",
+            "non_comparable_cross_dtm",
+        ] = "assumption_flat_geodesic_only"
+        slope_imp: float | None = None
+        gain_penalty_km: float | None = None
+        measured_effort_index: float | None = None
+        terrain_adj_h = flat_h
+        contingency_h = flat_h * (1.0 + req.reserve_pct / 100.0)
+        eva_note = (
+            "No valid DTM samples exist: timing uses flat Mars 2000 geodesic distance only "
+            "(assumption-based; NOT a measured terrain-adjusted effort estimate)."
+        )
+    elif not route_totals_comparable or route_mean_slope is None or route_max_slope is None:
+        effort_status = "non_comparable_cross_dtm"
+        slope_imp = None
+        gain_penalty_km = None
+        measured_effort_index = None
+        terrain_adj_h = flat_h
+        contingency_h = flat_h * (1.0 + req.reserve_pct / 100.0)
+        eva_note = (
+            "Cross-DTM route totals are non-comparable (or insufficient adjacent valid samples): "
+            "legacy timing reflects flat geodesic distance + reserve only; inspect individual leg metrics."
+        )
+    else:
+        effort_status = "measured_terrain_adjusted"
+        slope_imp = (
+            1.0
+            + 0.03 * route_mean_slope
+            + 0.015 * max(0.0, route_max_slope - req.slope_concern_deg)
+        )
+        gain_penalty_km = (total_gain or 0.0) * 0.005
+        measured_effort_index = round(distance_km * slope_imp + gain_penalty_km, 3)
+        terrain_adj_h = (distance_km * slope_imp + gain_penalty_km * 0.5) / req.nominal_speed_kmh
+        contingency_h = terrain_adj_h * (1.0 + req.reserve_pct / 100.0)
+        eva_note = (
+            "Illustrative model combining exact Mars 2000 geodesic distance, measured DTM slope/gain multipliers, and user parameters."
+            if cov_frac >= 0.75
+            else f"Partial DTM coverage ({cov_frac * 100:.0f}% valid): uncovered segments use flat distance without measured terrain impedance."
+        )
+
+    sols = math.ceil(contingency_h / req.eva_shift_hours) if total_distance_m > 0 else 0
 
     limitations = [
         "Terrain metrics come strictly from bounded USGS DTM pixels where available; uncovered segments are flagged rather than assumed flat.",
         "DTM resolution (~1-20 m) cannot detect sub-pixel boulders, loose sand traps, or regolith bearing strength.",
         "Classification never certifies astronaut survival, mobility safety, or landing clearance.",
+        "Policy thresholds (95% coherent HiRISE, 75% per-leg threshold) are deterministic selection rules, not scientific accuracy guarantees.",
     ]
+    if non_comparable_reason:
+        limitations.append(non_comparable_reason)
+    if stac_candidate_stats:
+        for st in stac_candidate_stats:
+            if st.truncated:
+                limitations.append(
+                    f"STAC discovery for {st.collection} was truncated ({st.returned} returned"
+                    + (f" of {st.matched} matched" if st.matched is not None else " — total matched unknown")
+                    + f"); higher-coverage candidates may exist beyond limit {st.query_limit}."
+                )
+    if dtm_cap_skipped_candidates:
+        limitations.append(
+            f"Automatic {MAX_AUTO_DTMS_PER_ROUTE}-COG route cap skipped candidate(s): {', '.join(dtm_cap_skipped_candidates)}."
+        )
 
+    transitions: list[DatasetTransition] = []
+    for i in range(len(legs) - 1):
+        a_sel, b_sel = legs[i].selected_dtm, legs[i + 1].selected_dtm
+        a_id = a_sel.item_id if a_sel else None
+        b_id = b_sel.item_id if b_sel else None
+        if a_id != b_id:
+            transitions.append(
+                DatasetTransition(
+                    between_legs=(legs[i].leg_index, legs[i + 1].leg_index),
+                    from_item_id=a_id,
+                    from_collection=a_sel.collection if a_sel else None,
+                    from_resolution_m=a_sel.resolution_m if a_sel else None,
+                    to_item_id=b_id,
+                    to_collection=b_sel.collection if b_sel else None,
+                    to_resolution_m=b_sel.resolution_m if b_sel else None,
+                )
+            )
+
+    if transitions:
+        limitations.append(
+            "Multiple terrain products or uncovered segments meet along this route; per-leg metrics are reported "
+            "independently with no interpolation or seamless blending across dataset boundaries."
+        )
+
+    scientific_records: list[ScientificEvidenceRecord] = []
+    seen_rec_ids: set[str] = set()
+    for leg in legs:
+        sel = leg.selected_dtm
+        if sel is None or sel.item_id in seen_rec_ids:
+            continue
+        seen_rec_ids.add(sel.item_id)
+        scientific_records.append(
+            ScientificEvidenceRecord(
+                category="derived_terrain_measurement" if leg.evidence_basis == "derived_terrain_measurement" else "measured_terrain_product",
+                source=sel.stac_item_url,
+                product_or_collection_id=f"{sel.collection}:{sel.item_id}",
+                spatial_coverage=f"Route leg intersection (leg {leg.leg_index}: {leg.coverage_fraction * 100:.1f}% sampled valid)",
+                resolution=f"~{sel.resolution_m:g} m posting" + (f" ({sel.overview_factor_used}× COG overview)" if sel.overview_factor_used > 1 else "") if sel.resolution_m is not None else "Not declared",
+                crs=sel.crs_declared,
+                vertical_reference=sel.vertical_reference,
+                processing_method="Bounded remote GDAL /vsicurl/ point sampling along Mars 2000 Vincenty geodesic legs; NoData excluded.",
+                limitations=list(COLLECTION_LIMITATIONS.get(sel.collection, [])),
+                missing_data_state="none" if leg.coverage_fraction >= 0.999 else "partial_or_nodata_gaps",
+            )
+        )
+    if not scientific_records:
+        scientific_records.append(
+            ScientificEvidenceRecord(
+                category="unavailable",
+                source="https://stac.astrogeology.usgs.gov/",
+                product_or_collection_id=None,
+                spatial_coverage="No intersecting HiRISE or CTX DTM asset found for route waypoints",
+                processing_method="Bounded STAC spatial intersection search across supported DTM collections.",
+                limitations=["Zero elevation pixels available; route hazard and terrain effort remain unverified."],
+                missing_data_state="no_intersecting_dtm",
+            )
+        )
+
+    if tot_valid == 0:
+        route_evidence: EvidenceCategory = "unavailable"
+    elif any(leg.evidence_basis == "derived_terrain_measurement" for leg in legs):
+        route_evidence = "derived_terrain_measurement"
+    else:
+        route_evidence = "measured_terrain_product"
+
+    dtm_posting_m = default_posting_m
     cost_breakdown = RouteCostBreakdown(
         measured_terrain={
             "total_distance_m": round(total_distance_m, 2),
@@ -561,16 +871,17 @@ def evaluate_route_from_leg_samples(
             "out_of_coverage_samples": tot_ooc,
             "elevation_gain_m": total_gain,
             "elevation_loss_m": total_loss,
-            "min_elevation_m": min(mins) if mins else None,
-            "max_elevation_m": max(maxs) if maxs else None,
+            "min_elevation_m": route_min_elev,
+            "max_elevation_m": route_max_elev,
             "mean_slope_deg": route_mean_slope,
             "max_slope_deg": route_max_slope,
+            "route_totals_comparable": route_totals_comparable,
         },
         derived_terrain={
             "roughness_rms_m": mean_roughness,
-            "slope_impedance_multiplier": round(slope_imp, 3),
-            "elevation_gain_penalty_km_equiv": round(gain_penalty_km, 3),
-            "terrain_effort_index": effort_index,
+            "slope_impedance_multiplier": round(slope_imp, 3) if slope_imp is not None else None,
+            "elevation_gain_penalty_km_equiv": round(gain_penalty_km, 3) if gain_penalty_km is not None else None,
+            "terrain_effort_index": measured_effort_index,
         },
         user_preferences={
             "nominal_speed_kmh": req.nominal_speed_kmh,
@@ -620,13 +931,120 @@ def evaluate_route_from_leg_samples(
         processing_ms=round((time.perf_counter() - started_perf) * 1000.0, 2),
         processed_at=datetime.now(timezone.utc),
         limitations=limitations,
+        dtm_candidates_evaluated=dtm_candidates_evaluated or [],
+        stac_candidate_stats=stac_candidate_stats or [],
+        dtm_cap_skipped_candidates=dtm_cap_skipped_candidates or [],
+        dataset_transitions=transitions,
+        route_totals_comparable=route_totals_comparable,
+        non_comparable_reason=non_comparable_reason,
+        effort_status=effort_status,
+        measured_terrain_effort_index=measured_effort_index,
+        evidence_basis=route_evidence,
+        scientific_records=scientific_records,
     )
 
 
-def _resolve_route_dtm(
+def _point_in_ring_lonlat(lon: float, lat: float, ring: list[Any]) -> bool:
+    if len(ring) < 4:
+        return False
+    pts: list[tuple[float, float]] = []
+    prev_lon: float | None = None
+    for raw in ring:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            continue
+        x, y = float(raw[0]), float(raw[1])
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        if prev_lon is not None:
+            while x - prev_lon > 180.0:
+                x -= 360.0
+            while x - prev_lon < -180.0:
+                x += 360.0
+        prev_lon = x
+        pts.append((x, y))
+    if len(pts) < 4:
+        return False
+    # Align test longitude to ring's unwrapped meridian window
+    ring_lons = [p[0] for p in pts]
+    min_rl, max_rl = min(ring_lons), max(ring_lons)
+    test_lon = lon
+    while test_lon < min_rl - 180.0:
+        test_lon += 360.0
+    while test_lon > max_rl + 180.0:
+        test_lon -= 360.0
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > lat) != (yj > lat):
+            x_int = (xj - xi) * (lat - yi) / ((yj - yi) or 1e-18) + xi
+            if test_lon < x_int:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _point_in_stac_feature(lon: float, lat: float, feature: dict[str, Any]) -> bool:
+    geom = feature.get("geometry")
+    if isinstance(geom, dict):
+        gtype = geom.get("type")
+        coords = geom.get("coordinates")
+        if gtype == "Polygon" and isinstance(coords, list) and coords:
+            if _point_in_ring_lonlat(lon, lat, coords[0]):
+                if any(_point_in_ring_lonlat(lon, lat, hole) for hole in coords[1:]):
+                    return False
+                return True
+            return False
+        if gtype == "MultiPolygon" and isinstance(coords, list) and coords:
+            for poly in coords:
+                if isinstance(poly, list) and poly and _point_in_ring_lonlat(lon, lat, poly[0]):
+                    if not any(_point_in_ring_lonlat(lon, lat, hole) for hole in poly[1:]):
+                        return True
+            return False
+
+    bbox = feature.get("bbox")
+    if isinstance(bbox, list) and len(bbox) == 4 and all(isinstance(v, (int, float)) for v in bbox):
+        w, s, e, n = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+        if not (s <= lat <= n):
+            return False
+        nlon = _normalize_lon_deg(lon)
+        nw, ne = _normalize_lon_deg(w), _normalize_lon_deg(e)
+        if nw < ne:
+            return nw <= nlon <= ne
+        return nlon >= nw or nlon <= ne
+    return False
+
+
+def _deterministic_candidate_sort_key(cand: dict[str, Any], coverage_frac: float) -> tuple[int, float, float, str]:
+    col_rank = 0 if cand["collection"] == HIRISE_DTM_COLLECTION else 1
+    gsd = cand["resolution_m"]
+    gsd_key = float(gsd) if isinstance(gsd, (int, float)) and math.isfinite(gsd) else float("inf")
+    return (col_rank, -round(coverage_frac, 4), gsd_key, str(cand["item_id"]))
+
+
+def _select_dtm_candidates_for_route(
     req: RouteEvaluateRequest,
+    raw_legs: list[tuple[float, float, list[tuple[float, float, float]]]],
     stac: StacClient,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[
+    list[dict[str, Any] | None],
+    list[DtmCandidateSummary],
+    list[StacCollectionCandidateStats],
+    list[str],
+]:
+    """Deterministically evaluate STAC DTM candidates per leg with coherence and coverage tiers.
+
+    Policy (selection-policy thresholds, NOT scientific accuracy guarantees):
+      1. Whole-route coherence: if one HiRISE DTM covers >=95% of EVERY leg, select it for all
+         legs to avoid splitting a coherent route over millimetre-scale GSD differences.
+      2. Otherwise, per leg select from the first non-empty tier:
+           (a) HiRISE with >=75% leg coverage
+           (b) CTX with >=75% leg coverage
+           (c) Best available partial HiRISE/CTX (>0% leg coverage)
+           (d) None (Not evaluated)
+      3. Enforce MAX_AUTO_DTMS_PER_ROUTE (2) and explicitly report candidates skipped by the cap.
+    """
     col_map = {
         "hirise_dtm": HIRISE_DTM_COLLECTION,
         "mro_hirise_socet_dtms": HIRISE_DTM_COLLECTION,
@@ -649,6 +1067,16 @@ def _resolve_route_dtm(
             raise HTTPException(404, f"Item '{req.dtm_item_id}' has no supported DTM elevation asset")
         props = item.get("properties") or {}
         gsd = props.get("gsd")
+        crs_info = crs_from_stac_properties(props)
+        per_leg_cov: dict[int, float] = {}
+        total_pts = 0
+        hit_pts = 0
+        for leg_idx, (_, _, pts) in enumerate(raw_legs, start=1):
+            hits = sum(1 for _, lat, lon in pts if _point_in_stac_feature(lon, lat, item))
+            per_leg_cov[leg_idx] = round(hits / len(pts), 4) if pts else 0.0
+            total_pts += len(pts)
+            hit_pts += hits
+        route_cov = round(hit_pts / total_pts, 4) if total_pts > 0 else 0.0
         meta = {
             "item_id": req.dtm_item_id,
             "collection": target_col,
@@ -656,34 +1084,243 @@ def _resolve_route_dtm(
             "stac_item_url": stac.item_url(target_col, req.dtm_item_id),
             "asset_url": asset.href,
             "selection_mode": "explicit",
+            "crs_declared": crs_info.name if crs_info else None,
+            "vertical_reference": "MOLA Mars 2000 equipotential datum (per USGS DTM product control; unverified per-pixel).",
+            "footprint_intersection_fraction": route_cov,
+            "per_leg_intersection": per_leg_cov,
+            "candidate_count_evaluated": 1,
         }
-        return meta, asset.href
+        summary = DtmCandidateSummary(
+            item_id=req.dtm_item_id,
+            collection=target_col,
+            resolution_m=meta["resolution_m"],
+            crs_declared=meta["crs_declared"],
+            stac_item_url=meta["stac_item_url"],
+            route_intersection_fraction=route_cov,
+            per_leg_intersection=per_leg_cov,
+            selected_for_legs=list(range(1, len(raw_legs) + 1)),
+            selection_note="Explicitly selected by caller; not replaced automatically.",
+        )
+        return [meta for _ in raw_legs], [summary], [], []
 
     if not req.auto_discover_dtm:
-        return None, None
+        return [None for _ in raw_legs], [], [], []
 
     lons = [w.lon_deg for w in req.waypoints]
     lats = [w.lat_deg for w in req.waypoints]
-    bbox = [max(-180.0, min(lons) - 0.05), max(-90.0, min(lats) - 0.05), min(180.0, max(lons) + 0.05), min(90.0, max(lats) + 0.05)]
+    bbox = [
+        max(-180.0, min(lons) - 0.05),
+        max(-90.0, min(lats) - 0.05),
+        min(180.0, max(lons) + 0.05),
+        min(90.0, max(lats) + 0.05),
+    ]
+
+    candidates: list[dict[str, Any]] = []
+    collection_stats: list[StacCollectionCandidateStats] = []
+    seen_ids: set[tuple[str, str]] = set()
     for cid in (HIRISE_DTM_COLLECTION, CTX_DTM_COLLECTION):
-        res = stac.search(cid, bbox, 4)
-        for feat in res.get("features") or []:
+        res = stac.search(cid, bbox, MAX_CANDIDATES_PER_COLLECTION)
+        features = res.get("features") or []
+        returned_count = len(features)
+        raw_matched = res.get("numberMatched")
+        matched_count = int(raw_matched) if isinstance(raw_matched, int) and not isinstance(raw_matched, bool) else None
+        is_truncated = (
+            (matched_count is not None and matched_count > returned_count)
+            or (matched_count is None and returned_count >= MAX_CANDIDATES_PER_COLLECTION)
+        )
+        if matched_count is None:
+            stat_note = (
+                f"Upstream STAC omitted numberMatched; {returned_count} returned "
+                f"(limit {MAX_CANDIDATES_PER_COLLECTION})."
+            )
+        elif is_truncated:
+            stat_note = (
+                f"Truncated: inspected {returned_count} of {matched_count} upstream STAC items "
+                f"(limit {MAX_CANDIDATES_PER_COLLECTION})."
+            )
+        else:
+            stat_note = f"Complete: inspected all {returned_count} of {matched_count} matching items."
+        collection_stats.append(
+            StacCollectionCandidateStats(
+                collection=cid,
+                matched=matched_count,
+                returned=returned_count,
+                truncated=is_truncated,
+                query_limit=MAX_CANDIDATES_PER_COLLECTION,
+                note=stat_note,
+            )
+        )
+        for feat in features:
             if not isinstance(feat, dict):
                 continue
             iid = str(feat.get("id") or "")
+            if not iid or (cid, iid) in seen_ids:
+                continue
             asset = find_dtm_asset(to_asset_infos(feat.get("assets") or {}), cid)
-            if iid and asset is not None:
-                props = feat.get("properties") or {}
-                gsd = props.get("gsd")
-                return {
+            if asset is None:
+                continue
+            seen_ids.add((cid, iid))
+            props = feat.get("properties") or {}
+            gsd = props.get("gsd")
+            crs_info = crs_from_stac_properties(props)
+            per_leg_cov = {}
+            total_pts = 0
+            hit_pts = 0
+            for leg_idx, (_, _, pts) in enumerate(raw_legs, start=1):
+                hits = sum(1 for _, lat, lon in pts if _point_in_stac_feature(lon, lat, feat))
+                per_leg_cov[leg_idx] = round(hits / len(pts), 4) if pts else 0.0
+                total_pts += len(pts)
+                hit_pts += hits
+            route_cov = round(hit_pts / total_pts, 4) if total_pts > 0 else 0.0
+            candidates.append(
+                {
                     "item_id": iid,
                     "collection": cid,
                     "resolution_m": float(gsd) if isinstance(gsd, (int, float)) else None,
                     "stac_item_url": stac.item_url(cid, iid),
                     "asset_url": asset.href,
-                    "selection_mode": "auto_stac_discovery",
-                }, asset.href
-    return None, None
+                    "crs_declared": crs_info.name if crs_info else None,
+                    "vertical_reference": "MOLA Mars 2000 equipotential datum (per USGS DTM product control; unverified per-pixel).",
+                    "route_intersection_fraction": route_cov,
+                    "per_leg_intersection": per_leg_cov,
+                    "candidate_count_evaluated": 0,
+                }
+            )
+
+    total_cands = len(candidates)
+    for c in candidates:
+        c["candidate_count_evaluated"] = total_cands
+
+    def _rounded_gsd(cand: dict[str, Any]) -> float:
+        g = cand["resolution_m"]
+        return round(float(g), 1) if isinstance(g, (int, float)) and math.isfinite(g) else float("inf")
+
+    def _leg_sort_key(cand: dict[str, Any], leg_idx: int) -> tuple[float, float, int, float, str]:
+        leg_cov = cand["per_leg_intersection"].get(leg_idx, 0.0)
+        col_rank = 0 if cand["collection"] == HIRISE_DTM_COLLECTION else 1
+        return (-round(leg_cov, 4), -round(cand["route_intersection_fraction"], 4), col_rank, _rounded_gsd(cand), str(cand["item_id"]))
+
+    leg_assignments: list[dict[str, Any] | None] = [None for _ in raw_legs]
+    selected_legs_by_cand: dict[tuple[str, str], list[int]] = {}
+    cap_skipped_keys: set[tuple[str, str]] = set()
+    cap_skipped_ids: list[str] = []
+
+    # Step 1: Whole-route coherence — one HiRISE covering >=95% of every leg beats splitting legs.
+    coherent_hirise = [
+        c
+        for c in candidates
+        if c["collection"] == HIRISE_DTM_COLLECTION
+        and c["route_intersection_fraction"] >= COHERENT_HIRISE_MIN_COVERAGE
+        and all(c["per_leg_intersection"].get(i, 0.0) >= COHERENT_HIRISE_MIN_COVERAGE for i in range(1, len(raw_legs) + 1))
+    ]
+    if coherent_hirise and len(raw_legs) > 0:
+        coherent_hirise.sort(key=lambda c: (-round(c["route_intersection_fraction"], 4), _rounded_gsd(c), str(c["item_id"])))
+        winner = coherent_hirise[0]
+        w_key = (winner["collection"], winner["item_id"])
+        selected_legs_by_cand[w_key] = list(range(1, len(raw_legs) + 1))
+        for leg_idx in range(1, len(raw_legs) + 1):
+            leg_assignments[leg_idx - 1] = {
+                **winner,
+                "selection_mode": "auto_stac_coherent_hirise",
+                "footprint_intersection_fraction": winner["per_leg_intersection"][leg_idx],
+            }
+    else:
+        # Step 2: Coverage-aware per-leg selection respecting MAX_AUTO_DTMS_PER_ROUTE cap.
+        chosen_keys: set[tuple[str, str]] = set()
+        for leg_idx in range(1, len(raw_legs) + 1):
+            intersecting = [c for c in candidates if c["per_leg_intersection"].get(leg_idx, 0.0) > 0.0]
+            if not intersecting:
+                continue
+            hi_suitable = [
+                c for c in intersecting
+                if c["collection"] == HIRISE_DTM_COLLECTION and c["per_leg_intersection"][leg_idx] >= LEG_SUITABLE_MIN_COVERAGE
+            ]
+            ctx_suitable = [
+                c for c in intersecting
+                if c["collection"] == CTX_DTM_COLLECTION and c["per_leg_intersection"][leg_idx] >= LEG_SUITABLE_MIN_COVERAGE
+            ]
+            if hi_suitable:
+                tier = sorted(hi_suitable, key=lambda c: _leg_sort_key(c, leg_idx))
+                tier_mode = "auto_stac_ranked_hirise"
+            elif ctx_suitable:
+                tier = sorted(ctx_suitable, key=lambda c: _leg_sort_key(c, leg_idx))
+                tier_mode = "auto_stac_ranked_ctx_fallback"
+            else:
+                tier = sorted(intersecting, key=lambda c: _leg_sort_key(c, leg_idx))
+                tier_mode = "auto_stac_partial_fallback"
+
+            top = tier[0]
+            top_key = (top["collection"], top["item_id"])
+            picked = top
+            mode_tag = tier_mode
+            if top_key not in chosen_keys and len(chosen_keys) >= MAX_AUTO_DTMS_PER_ROUTE:
+                cap_skipped_keys.add(top_key)
+                if top["item_id"] not in cap_skipped_ids:
+                    cap_skipped_ids.append(top["item_id"])
+                reusable = sorted(
+                    [c for c in intersecting if (c["collection"], c["item_id"]) in chosen_keys],
+                    key=lambda c: _leg_sort_key(c, leg_idx),
+                )
+                picked = reusable[0] if reusable else None
+                if picked is not None:
+                    mode_tag = (
+                        "auto_stac_ranked_hirise"
+                        if picked["collection"] == HIRISE_DTM_COLLECTION
+                        and picked["per_leg_intersection"][leg_idx] >= LEG_SUITABLE_MIN_COVERAGE
+                        else (
+                            "auto_stac_ranked_ctx_fallback"
+                            if picked["collection"] == CTX_DTM_COLLECTION
+                            and picked["per_leg_intersection"][leg_idx] >= LEG_SUITABLE_MIN_COVERAGE
+                            else "auto_stac_partial_fallback"
+                        )
+                    )
+
+            if picked is None:
+                continue
+            key = (picked["collection"], picked["item_id"])
+            chosen_keys.add(key)
+            selected_legs_by_cand.setdefault(key, []).append(leg_idx)
+            leg_assignments[leg_idx - 1] = {
+                **picked,
+                "selection_mode": mode_tag,
+                "footprint_intersection_fraction": picked["per_leg_intersection"][leg_idx],
+            }
+
+    # Build deterministic sorted candidate summary list.
+    candidates.sort(key=lambda c: _deterministic_candidate_sort_key(c, c["route_intersection_fraction"]))
+    summaries: list[DtmCandidateSummary] = []
+    for c in candidates:
+        key = (c["collection"], c["item_id"])
+        sel_legs = selected_legs_by_cand.get(key, [])
+        is_cap_skipped = key in cap_skipped_keys and not sel_legs
+        if sel_legs:
+            role = (
+                "whole-route coherent HiRISE"
+                if coherent_hirise and key == (coherent_hirise[0]["collection"], coherent_hirise[0]["item_id"])
+                else ("HiRISE selected" if c["collection"] == HIRISE_DTM_COLLECTION else "CTX coverage fallback (~20 m/px)")
+            )
+            note = f"Selected for leg(s) {sel_legs} ({role}; {c['route_intersection_fraction'] * 100:.0f}% route intersection)."
+        elif is_cap_skipped:
+            note = f"Skipped: automatic {MAX_AUTO_DTMS_PER_ROUTE}-COG route opening cap reached."
+        elif c["route_intersection_fraction"] == 0.0:
+            note = "Excluded: STAC footprint did not intersect any sampled route coordinate."
+        else:
+            note = "Evaluated but not selected (coherent/higher-coverage candidate selected)."
+        summaries.append(
+            DtmCandidateSummary(
+                item_id=c["item_id"],
+                collection=c["collection"],
+                resolution_m=c["resolution_m"],
+                crs_declared=c["crs_declared"],
+                stac_item_url=c["stac_item_url"],
+                route_intersection_fraction=c["route_intersection_fraction"],
+                per_leg_intersection=c["per_leg_intersection"],
+                selected_for_legs=sel_legs,
+                skipped_due_to_cap=is_cap_skipped,
+                selection_note=note,
+            )
+        )
+    return leg_assignments, summaries, collection_stats, cap_skipped_ids
 
 
 def evaluate_single_route(
@@ -692,10 +1329,6 @@ def evaluate_single_route(
     settings: Settings,
 ) -> RouteEvaluateResponse:
     started = time.perf_counter()
-    try:
-        dtm_meta, asset_href = _resolve_route_dtm(req, stac)
-    except StacUnavailable as exc:
-        raise HTTPException(503, f"USGS STAC discovery unavailable during route evaluation: {exc}") from exc
 
     # Build geodesic legs & sample coordinates
     raw_legs: list[tuple[float, float, list[tuple[float, float, float]]]] = []
@@ -705,61 +1338,64 @@ def evaluate_single_route(
         pts = _interpolate_leg_coords(a.lat_deg, a.lon_deg, b.lat_deg, b.lon_deg, dist_m, req.sample_interval_m)
         raw_legs.append((dist_m, bearing_deg, pts))
 
-    if asset_href is None:
-        empty_legs = [
-            (
-                dist_m,
-                bearing_deg,
-                [
-                    TerrainSamplePoint(
-                        distance_m=round(d, 2),
-                        lat_deg=round(lat, 6),
-                        lon_deg=round(lon, 6),
-                        elevation_m=None,
-                        in_dtm_bounds=False,
-                    )
-                    for d, lat, lon in pts
-                ],
-            )
-            for dist_m, bearing_deg, pts in raw_legs
-        ]
-        return evaluate_route_from_leg_samples(req, empty_legs, None, started)
-
-    def runner(src: rasterio.io.DatasetReader) -> dict[str, Any]:
-        flat_coords: list[tuple[float, float]] = []
-        leg_slices: list[slice] = []
-        cursor = 0
-        for _, _, pts in raw_legs:
-            n = len(pts)
-            flat_coords.extend((lon, lat) for _, lat, lon in pts)
-            leg_slices.append(slice(cursor, cursor + n))
-            cursor += n
-        sampled, ov_factor = _sample_points_on_open_raster(src, flat_coords)
-        unit = (getattr(src.crs, "linear_units", None) or "").lower() if src.crs else ""
-        res_m = float(src.res[0]) if src.crs and src.crs.is_projected and unit in {"metre", "meter", "m"} else None
-        return {
-            "leg_samples": [sampled[sl] for sl in leg_slices],
-            "raster_res_m": res_m * ov_factor if res_m else None,
-            "overview_factor": ov_factor,
-            "crs_name": src.crs.to_wkt()[:120] if src.crs else None,
-        }
-
     try:
-        sampled_out = _open_remote_and_run(asset_href, settings, runner)
-    except AssetHostNotAllowed as exc:
-        raise HTTPException(502, f"Refusing to sample untrusted DTM host: {exc}") from exc
-    except RasterUnavailable as exc:
-        raise HTTPException(504 if exc.timeout else 502, f"Remote DTM raster could not be sampled: {exc}") from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        leg_assignments, candidate_summaries, stac_stats, cap_skipped = _select_dtm_candidates_for_route(req, raw_legs, stac)
+    except StacUnavailable as exc:
+        raise HTTPException(503, f"USGS STAC discovery unavailable during route evaluation: {exc}") from exc
 
-    if dtm_meta is not None:
-        if sampled_out.get("raster_res_m"):
-            dtm_meta["resolution_m"] = round(float(sampled_out["raster_res_m"]), 3)
-        dtm_meta["overview_factor_used"] = sampled_out.get("overview_factor", 1)
+    # Group legs by selected COG asset URL so each distinct raster is opened at most once.
+    legs_by_asset: dict[str, list[int]] = {}
+    for idx, assign in enumerate(leg_assignments):
+        if assign is not None:
+            legs_by_asset.setdefault(assign["asset_url"], []).append(idx)
+
+    sampled_by_leg: list[list[tuple[bool, float | None]]] = [
+        [(False, None) for _ in pts] for _, _, pts in raw_legs
+    ]
+    resolved_res_by_asset: dict[str, tuple[float | None, int, str | None]] = {}
+
+    for asset_href, leg_indices in legs_by_asset.items():
+        def runner(src: rasterio.io.DatasetReader, _leg_indices: list[int] = leg_indices) -> dict[str, Any]:
+            flat_coords: list[tuple[float, float]] = []
+            leg_slices: list[tuple[int, slice]] = []
+            cursor = 0
+            for l_idx in _leg_indices:
+                pts = raw_legs[l_idx][2]
+                flat_coords.extend((lon, lat) for _, lat, lon in pts)
+                leg_slices.append((l_idx, slice(cursor, cursor + len(pts))))
+                cursor += len(pts)
+            sampled, ov_factor = _sample_points_on_open_raster(src, flat_coords)
+            unit = (getattr(src.crs, "linear_units", None) or "").lower() if src.crs else ""
+            res_m = float(src.res[0]) if src.crs and src.crs.is_projected and unit in {"metre", "meter", "m"} else None
+            return {
+                "by_leg": {l_idx: sampled[sl] for l_idx, sl in leg_slices},
+                "raster_res_m": res_m * ov_factor if res_m else None,
+                "overview_factor": ov_factor,
+                "crs_name": src.crs.to_wkt()[:120] if src.crs else None,
+            }
+
+        try:
+            sampled_out = _open_remote_and_run(asset_href, settings, runner)
+        except AssetHostNotAllowed as exc:
+            raise HTTPException(502, f"Refusing to sample untrusted DTM host: {exc}") from exc
+        except RasterUnavailable as exc:
+            raise HTTPException(504 if exc.timeout else 502, f"Remote DTM raster could not be sampled: {exc}") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        for l_idx, leg_vals in sampled_out["by_leg"].items():
+            sampled_by_leg[l_idx] = leg_vals
+        resolved_res_by_asset[asset_href] = (
+            float(sampled_out["raster_res_m"]) if sampled_out.get("raster_res_m") else None,
+            int(sampled_out.get("overview_factor", 1)),
+            sampled_out.get("crs_name"),
+        )
 
     leg_geoms: list[tuple[float, float, list[TerrainSamplePoint]]] = []
-    for (dist_m, bearing_deg, pts), leg_vals in zip(raw_legs, sampled_out["leg_samples"]):
+    leg_dtm_models: list[LegDtmSelection | None] = []
+    primary_dtm_meta: dict[str, Any] | None = None
+    for idx, ((dist_m, bearing_deg, pts), assign) in enumerate(zip(raw_legs, leg_assignments)):
+        leg_vals = sampled_by_leg[idx]
         sample_models = [
             TerrainSamplePoint(
                 distance_m=round(d, 2),
@@ -771,8 +1407,45 @@ def evaluate_single_route(
             for (d, lat, lon), (in_b, elev) in zip(pts, leg_vals)
         ]
         leg_geoms.append((dist_m, bearing_deg, sample_models))
+        if assign is None:
+            leg_dtm_models.append(None)
+            continue
+        r_res, ov_factor, crs_wkt = resolved_res_by_asset.get(assign["asset_url"], (None, 1, None))
+        eff_res = round(r_res, 3) if r_res is not None else assign.get("resolution_m")
+        sel_model = LegDtmSelection(
+            item_id=assign["item_id"],
+            collection=assign["collection"],
+            resolution_m=eff_res,
+            overview_factor_used=ov_factor,
+            crs_declared=assign.get("crs_declared") or crs_wkt,
+            vertical_reference=assign["vertical_reference"],
+            stac_item_url=assign["stac_item_url"],
+            selection_mode=assign["selection_mode"],
+            footprint_intersection_fraction=assign.get("footprint_intersection_fraction"),
+            candidate_count_evaluated=assign.get("candidate_count_evaluated", 0),
+        )
+        leg_dtm_models.append(sel_model)
+        if primary_dtm_meta is None:
+            primary_dtm_meta = {
+                "item_id": assign["item_id"],
+                "collection": assign["collection"],
+                "resolution_m": eff_res,
+                "stac_item_url": assign["stac_item_url"],
+                "asset_url": assign["asset_url"],
+                "selection_mode": assign["selection_mode"],
+                "overview_factor_used": ov_factor,
+            }
 
-    return evaluate_route_from_leg_samples(req, leg_geoms, dtm_meta, started)
+    return evaluate_route_from_leg_samples(
+        req,
+        leg_geoms,
+        primary_dtm_meta,
+        started,
+        leg_dtms=leg_dtm_models,
+        dtm_candidates_evaluated=candidate_summaries,
+        stac_candidate_stats=stac_stats,
+        dtm_cap_skipped_candidates=cap_skipped,
+    )
 
 
 @router.post("/evaluate", response_model=RouteEvaluateResponse, summary="Evaluate route against real USGS DTM coverage")
@@ -794,6 +1467,10 @@ def compare_routes_endpoint(
     rows: list[RouteComparisonRow] = []
     for ev in evaluations:
         notes: list[str] = []
+        if not ev.route_totals_comparable and ev.non_comparable_reason:
+            notes.append(ev.non_comparable_reason)
+        if ev.effort_status == "assumption_flat_geodesic_only":
+            notes.append("No valid terrain samples: legacy effort/timing values reflect flat geodesic distance only.")
         if ev.coverage_fraction < 0.75:
             notes.append(f"Incomplete elevation coverage ({ev.coverage_fraction * 100:.0f}%).")
         max_slope = ev.cost_breakdown.measured_terrain.get("max_slope_deg")
@@ -801,6 +1478,11 @@ def compare_routes_endpoint(
             notes.append(f"Peak slope {max_slope:.1f}° reaches elevated terrain concern.")
         if not notes:
             notes.append("Full covered segments remain below user slope concern threshold.")
+        legacy_effort = (
+            ev.measured_terrain_effort_index
+            if ev.measured_terrain_effort_index is not None
+            else round(ev.total_distance_m / 1000.0, 3)
+        )
         rows.append(
             RouteComparisonRow(
                 route_name=ev.route_name,
@@ -810,7 +1492,11 @@ def compare_routes_endpoint(
                 elevation_gain_m=ev.cost_breakdown.measured_terrain.get("elevation_gain_m"),
                 max_slope_deg=max_slope,
                 roughness_rms_m=ev.cost_breakdown.derived_terrain.get("roughness_rms_m"),
-                terrain_effort_index=ev.cost_breakdown.derived_terrain["terrain_effort_index"],
+                terrain_effort_index=legacy_effort,
+                measured_terrain_effort_index=ev.measured_terrain_effort_index,
+                effort_status=ev.effort_status,
+                route_totals_comparable=ev.route_totals_comparable,
+                non_comparable_reason=ev.non_comparable_reason,
                 estimated_hours_with_contingency=ev.estimated_eva.with_contingency_h,
                 dtm_item_id=ev.dtm_used.get("item_id") if ev.dtm_used else None,
                 dtm_collection=ev.dtm_used.get("collection") if ev.dtm_used else None,

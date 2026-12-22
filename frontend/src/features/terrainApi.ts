@@ -1,4 +1,5 @@
 import { apiFetchJson, apiUrl } from '../shared/apiClient'
+import type { EvidenceCategory, ScientificEvidenceRecord } from '../shared/scientificEvidence'
 
 export type TerrainProductInfo = {
   item_id: string
@@ -434,6 +435,31 @@ export type LegEvaluation = {
     elevation_m: number | null
     in_dtm_bounds: boolean
   }>
+  selected_dtm?: {
+    item_id: string
+    collection: string
+    resolution_m: number | null
+    overview_factor_used: number
+    crs_declared: string | null
+    vertical_reference: string
+    stac_item_url: string
+    selection_mode:
+      | 'explicit'
+      | 'auto_stac_coherent_hirise'
+      | 'auto_stac_ranked_hirise'
+      | 'auto_stac_ranked_ctx_fallback'
+      | 'auto_stac_partial_fallback'
+    footprint_intersection_fraction: number | null
+    candidate_count_evaluated: number
+  } | null
+  coverage_segments?: Array<{
+    state: 'valid' | 'nodata' | 'out_of_coverage'
+    start_distance_m: number
+    end_distance_m: number
+    sample_count: number
+    dtm_item_id: string | null
+  }>
+  evidence_basis?: EvidenceCategory
 }
 
 export type RouteEvaluationResult = {
@@ -474,6 +500,128 @@ export type RouteEvaluationResult = {
   processing_ms: number
   processed_at: string
   limitations: string[]
+  dtm_candidates_evaluated?: Array<{
+    item_id: string
+    collection: string
+    resolution_m: number | null
+    crs_declared: string | null
+    stac_item_url: string
+    route_intersection_fraction: number
+    per_leg_intersection: Record<string, number>
+    selected_for_legs: number[]
+    skipped_due_to_cap?: boolean
+    selection_note: string
+  }>
+  stac_candidate_stats?: Array<{
+    collection: string
+    matched: number | null
+    returned: number
+    truncated: boolean
+    query_limit: number
+    note: string
+  }>
+  dtm_cap_skipped_candidates?: string[]
+  dataset_transitions?: Array<{
+    between_legs: [number, number]
+    from_item_id: string | null
+    from_collection: string | null
+    from_resolution_m: number | null
+    to_item_id: string | null
+    to_collection: string | null
+    to_resolution_m: number | null
+    note: string
+  }>
+  route_totals_comparable?: boolean
+  non_comparable_reason?: string | null
+  effort_status?: 'measured_terrain_adjusted' | 'assumption_flat_geodesic_only' | 'non_comparable_cross_dtm'
+  measured_terrain_effort_index?: number | null
+  evidence_basis?: EvidenceCategory
+  scientific_records?: ScientificEvidenceRecord[]
+}
+
+export interface GeologyIdentifyResult {
+  lon_deg: number
+  lat_deg: number
+  crs_queried: string
+  found: boolean
+  unit_code: string | null
+  unit_description: string | null
+  spherical_area_km2: number | null
+  layer_name: string
+  source_scale: string
+  citation: string
+  source_url: string
+  evidence_basis: EvidenceCategory
+  retrieved_at: string
+  cache_hit: boolean
+  limitations: string[]
+  provenance: ScientificEvidenceRecord
+}
+
+export interface MarsEphemerisResult {
+  algorithm: string
+  evidence_basis: EvidenceCategory
+  timestamp_utc: string
+  julian_date_ut: number
+  julian_date_tt: number
+  tt_minus_utc_sec: number
+  delta_t_j2000_days: number
+  mean_anomaly_deg: number
+  fictitious_mean_sun_deg: number
+  perturbers_pbs_deg: number
+  equation_of_center_deg: number
+  ls_deg: number
+  season_label: string
+  msd: number
+  sol_number: number
+  eot_deg: number
+  eot_hours: number
+  mst_hours: number
+  mst_hms: string
+  lmst_hours: number
+  lmst_hms: string
+  ltst_hours: number
+  ltst_hms: string
+  solar_declination_deg: number
+  subsolar_lat_deg: number
+  subsolar_lon_west_deg: number
+  subsolar_lon_east_deg: number
+  longitude_input_east_deg: number
+  longitude_input_west_deg: number
+  latitude_input_deg: number | null
+  solar_zenith_deg: number | null
+  solar_elevation_deg: number | null
+  solar_azimuth_deg: number | null
+  earth_mars_distance_status: 'unavailable_not_computed'
+  earth_mars_light_time_status: 'unavailable_not_computed'
+  coordinate_convention: string
+  timestamp_assumption: string
+  accuracy_note: string
+  provenance: ScientificEvidenceRecord
+}
+
+export async function identifyGeologyUnit(
+  lonDeg: number,
+  latDeg: number,
+  signal?: AbortSignal,
+): Promise<GeologyIdentifyResult> {
+  const query = new URLSearchParams({
+    lon_deg: lonDeg.toFixed(6),
+    lat_deg: latDeg.toFixed(6),
+  })
+  return apiFetchJson<GeologyIdentifyResult>(`/api/v1/geology/identify?${query.toString()}`, { signal })
+}
+
+export async function fetchMarsEphemeris(
+  params: { timestampUtc?: string; lonDeg?: number; latDeg?: number } = {},
+  signal?: AbortSignal,
+): Promise<MarsEphemerisResult> {
+  const query = new URLSearchParams()
+  if (params.timestampUtc) query.set('timestamp', params.timestampUtc)
+  if (params.lonDeg !== undefined) query.set('lon_deg', String(params.lonDeg))
+  if (params.latDeg !== undefined) query.set('lat_deg', String(params.latDeg))
+  const qs = query.toString()
+  return apiFetchJson<MarsEphemerisResult>(qs ? `/api/v1/environment/ephemeris?${qs}` : '/api/v1/environment/ephemeris', { signal })
 }
 
 export type RouteComparisonRow = {
@@ -485,6 +633,10 @@ export type RouteComparisonRow = {
   max_slope_deg: number | null
   roughness_rms_m: number | null
   terrain_effort_index: number
+  measured_terrain_effort_index?: number | null
+  effort_status?: 'measured_terrain_adjusted' | 'assumption_flat_geodesic_only' | 'non_comparable_cross_dtm'
+  route_totals_comparable?: boolean
+  non_comparable_reason?: string | null
   estimated_hours_with_contingency: number
   dtm_item_id: string | null
   dtm_collection?: string | null

@@ -172,6 +172,8 @@ cog_rate_limiter = SlidingWindowRateLimiter("terrain COG processing", 30, "MARSI
 local_raster_rate_limiter = SlidingWindowRateLimiter("local raster processing", 60, "MARSIGHT_RATE_LIMIT_LOCAL_RASTER_PER_MIN")
 routes_rate_limiter = SlidingWindowRateLimiter("route evaluation", 20, "MARSIGHT_RATE_LIMIT_ROUTES_PER_MIN")
 stac_rate_limiter = SlidingWindowRateLimiter("STAC discovery", 40, "MARSIGHT_RATE_LIMIT_STAC_PER_MIN")
+geology_identify_rate_limiter = SlidingWindowRateLimiter("SIM 3292 geology identify", 40, "MARSIGHT_RATE_LIMIT_GEOLOGY_IDENTIFY_PER_MIN")
+ephemeris_rate_limiter = SlidingWindowRateLimiter("Mars24 ephemeris", 120, "MARSIGHT_RATE_LIMIT_EPHEMERIS_PER_MIN")
 
 
 def reset_api_rate_limits() -> None:
@@ -179,6 +181,8 @@ def reset_api_rate_limits() -> None:
     local_raster_rate_limiter.reset()
     routes_rate_limiter.reset()
     stac_rate_limiter.reset()
+    geology_identify_rate_limiter.reset()
+    ephemeris_rate_limiter.reset()
 
 
 def make_rate_limit_dependency(limiter: SlidingWindowRateLimiter) -> Callable[[Request], None]:

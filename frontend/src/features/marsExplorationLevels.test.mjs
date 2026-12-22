@@ -20,6 +20,10 @@ test('registry enforces verified Viking maxLevel=7 and 512px Murray Lab CTX conf
   assert.equal(MARS_BASEMAP_LAYERS.mola_hrsc_blend.maxLevel, 8)
   assert.equal(MARS_BASEMAP_LAYERS.themis_day_ir.maxLevel, 9)
   assert.deepEqual(MARS_BASEMAP_LAYERS.themis_day_ir.bounds, [-179.9999997, -65.0006576, 179.9998849, 65.0007535])
+  assert.equal(MARS_BASEMAP_LAYERS.themis_night_ir.maxLevel, 9)
+  assert.ok(MARS_BASEMAP_LAYERS.themis_night_ir.url.endsWith('.png'))
+  assert.deepEqual(MARS_BASEMAP_LAYERS.themis_night_ir.bounds, [-179.9999997, -65.0006576, 179.9998849, 65.0007535])
+  assert.match(MARS_BASEMAP_LAYERS.themis_night_ir.description.toLowerCase(), /not live temperature/)
   assert.equal(MARS_BASEMAP_LAYERS.ctx_global_caltech.tileWidth, 512)
   assert.equal(MARS_BASEMAP_LAYERS.ctx_global_caltech.tileHeight, 512)
   assert.equal(MARS_BASEMAP_LAYERS.ctx_global_caltech.maxLevel, 12)
@@ -74,6 +78,20 @@ test('bounded site mosaics only activate over their actual landing-site coverage
   assert.equal(polarStack.polarFallbackActive, true)
   assert.equal(polarStack.primaryLayer.id, 'mola_hrsc_blend')
   assert.ok(polarStack.notice?.includes('65°'))
+
+  const polarNightStack = resolveProgressiveLayerStack({
+    mode: 'map',
+    explorationMode: 'manual',
+    level: 'L2',
+    manualBasemap: 'themis_night_ir',
+    regionalStyle: 'thermal',
+    showGeologyOverlay: false,
+    geologyAvailable: false,
+    focusCoord: { latDeg: -87.9, lonDeg: -114.5 },
+  })
+  assert.equal(polarNightStack.polarFallbackActive, true)
+  assert.equal(polarNightStack.primaryLayer.id, 'viking_vis')
+  assert.ok(polarNightStack.notice?.includes('THEMIS Night IR'))
 })
 
 test('L3 stack layers Jezero HiRISE above Jezero CTX above Global CTX above Viking', () => {

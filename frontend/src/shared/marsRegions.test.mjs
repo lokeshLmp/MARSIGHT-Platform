@@ -31,6 +31,25 @@ test('multi-region registry defines Jezero primary, Gale, and South Polar with h
     ['jez-butler-site', 'jez-three-forks', 'jez-neretva-bright-angel'],
   )
 
+  // Hygiene fix: jez-hirise-mosaic must link siteMosaicId jez_hirise (not global CTX)
+  const jezHirise = MARS_REGIONS.jezero.categories.optical.find((c) => c.id === 'jez-hirise-mosaic')
+  assert.equal(jezHirise?.siteMosaicId, 'jez_hirise')
+  assert.equal(jezHirise?.basemapId, undefined)
+
+  // Jezero & Gale register verified THEMIS Night IR; South Polar marks both Day and Night IR unavailable
+  assert.equal(
+    MARS_REGIONS.jezero.categories.thermal.some((item) => item.basemapId === 'themis_night_ir' && item.status === 'available'),
+    true,
+  )
+  assert.equal(
+    MARS_REGIONS.gale.categories.thermal.some((item) => item.basemapId === 'themis_night_ir' && item.status === 'available'),
+    true,
+  )
+  assert.equal(
+    MARS_REGIONS['south-polar'].categories.thermal.filter((item) => item.status === 'unavailable').length >= 2,
+    true,
+  )
+
   // South Polar must explicitly declare THEMIS IR and CTX DTM unavailability
   assert.equal(
     MARS_REGIONS['south-polar'].categories.thermal.some((item) => item.status === 'unavailable'),
@@ -40,6 +59,17 @@ test('multi-region registry defines Jezero primary, Gale, and South Polar with h
     MARS_REGIONS['south-polar'].categories.topographic.some((item) => item.status === 'unavailable'),
     true,
   )
+
+  // Thermal category metadata covers both daytime and nighttime IR, not live telemetry
+  assert.match(CATEGORY_META.thermal.description, /daytime/i)
+  assert.match(CATEGORY_META.thermal.description, /nighttime/i)
+  assert.match(CATEGORY_META.thermal.description, /not live temperature/i)
+
+  // Jezero Route B summary distinguishes manual CTX reference from dynamic STAC discovery
+  const routeB = MARS_REGIONS.jezero.routeAlternatives[1]
+  assert.match(routeB.summary, /manual CTX reference/i)
+  assert.match(routeB.summary, /J10_048842/)
+  assert.match(routeB.summary, /does not guarantee/i)
 
   assert.equal(getMarsRegionById('unknown-region').id, 'jezero')
 })

@@ -16,6 +16,7 @@ import numpy as np
 import rasterio
 
 from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, Settings, get_settings
+from .evidence import EvidenceCategory, ScientificEvidenceRecord
 from .dataset_registry import (
     HIRISE_RASTER_HEIGHT,
     HIRISE_RASTER_WIDTH,
@@ -926,3 +927,160 @@ def relay_mars_geology_tile(
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=604800", "X-Marsight-Tile-Cache": "miss"},
     )
+
+
+_SIM3292_IDENTIFY_URL = (
+    "https://trek.nasa.gov/mars/trekarcgis/rest/services/SIM3292_Global_Geology/MapServer/identify"
+)
+_SIM3292_SOURCE_URL = "https://pubs.usgs.gov/sim/3292/"
+_IDENTIFY_CACHE_MAX = 512
+_IDENTIFY_CACHE_TTL_SEC = 86400.0
+_identify_cache_lock = threading.Lock()
+_identify_cache: OrderedDict[tuple[float, float], tuple[float, dict[str, Any]]] = OrderedDict()
+
+
+class GeologyIdentifyResponse(StrictModel):
+    lon_deg: float
+    lat_deg: float
+    crs_queried: str
+    found: bool
+    unit_code: str | None = None
+    unit_description: str | None = None
+    spherical_area_km2: float | None = None
+    layer_name: str = "SIM3292_Global_Geology"
+    source_scale: str = "1:20,000,000"
+    citation: str = "Tanaka et al. (2014), Geologic Map of Mars, USGS Scientific Investigations Map 3292"
+    source_url: str = _SIM3292_SOURCE_URL
+    evidence_basis: EvidenceCategory
+    retrieved_at: datetime
+    cache_hit: bool = False
+    limitations: list[str]
+    provenance: ScientificEvidenceRecord
+
+
+geology_router = APIRouter(prefix="/api/v1/geology", tags=["geology context"])
+
+
+def reset_geology_identify_cache() -> None:
+    with _identify_cache_lock:
+        _identify_cache.clear()
+
+
+@geology_router.get(
+    "/identify",
+    response_model=GeologyIdentifyResponse,
+    summary="Identify generalized USGS SIM 3292 (1:20M) geologic unit at Mars lon/lat",
+)
+def identify_sim3292_geology(
+    lon_deg: float = Query(ge=-180.0, le=180.0, description="East-positive longitude in degrees."),
+    lat_deg: float = Query(ge=-90.0, le=90.0, description="Planetocentric/geographic latitude in degrees."),
+) -> GeologyIdentifyResponse:
+    if not (math.isfinite(lon_deg) and math.isfinite(lat_deg)):
+        raise HTTPException(422, "lon_deg and lat_deg must be finite numbers.")
+    # Round cache key to 0.001 deg (~60 m at equator, far finer than 1:20M map boundaries)
+    cache_key = (round(lon_deg, 3), round(lat_deg, 3))
+    now_mono = time.monotonic()
+    with _identify_cache_lock:
+        cached = _identify_cache.get(cache_key)
+        if cached is not None:
+            expires_at, payload = cached
+            if now_mono < expires_at:
+                _identify_cache.move_to_end(cache_key)
+                return GeologyIdentifyResponse(**{**payload, "lon_deg": lon_deg, "lat_deg": lat_deg, "cache_hit": True})
+            del _identify_cache[cache_key]
+
+    params = {
+        "geometry": f"{lon_deg:.6f},{lat_deg:.6f}",
+        "geometryType": "esriGeometryPoint",
+        "sr": "104905",
+        "layers": "all:0",
+        "tolerance": "0",
+        "mapExtent": "-180,-90,180,90",
+        "imageDisplay": "1024,512,96",
+        "returnGeometry": "false",
+        "f": "json",
+    }
+    try:
+        resp = _get_geology_client().get(_SIM3292_IDENTIFY_URL, params=params)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "USGS SIM 3292 geology identify request timed out.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"USGS SIM 3292 geology identify request failed ({type(exc).__name__}).") from exc
+
+    if resp.status_code != 200:
+        raise HTTPException(502, f"USGS SIM 3292 geology identify returned HTTP {resp.status_code}.")
+    try:
+        raw = resp.json()
+    except ValueError as exc:
+        raise HTTPException(502, "USGS SIM 3292 geology identify returned invalid JSON.") from exc
+    if not isinstance(raw, dict) or "error" in raw:
+        raise HTTPException(502, "USGS SIM 3292 geology identify service reported an error.")
+
+    results = raw.get("results") or []
+    retrieved = timestamp()
+    unit_code: str | None = None
+    unit_desc: str | None = None
+    sph_area: float | None = None
+    found = False
+    if isinstance(results, list) and results:
+        first = results[0] if isinstance(results[0], dict) else {}
+        attrs = first.get("attributes") if isinstance(first.get("attributes"), dict) else {}
+        raw_code = attrs.get("Unit") or first.get("value")
+        raw_desc = attrs.get("UnitDesc")
+        if raw_code is not None and str(raw_code).strip():
+            unit_code = str(raw_code).strip()
+            found = True
+        if raw_desc is not None and str(raw_desc).strip():
+            unit_desc = str(raw_desc).strip()
+        raw_area = attrs.get("SphArea_km")
+        if raw_area is not None:
+            try:
+                parsed_area = float(raw_area)
+                if math.isfinite(parsed_area):
+                    sph_area = parsed_area
+            except (TypeError, ValueError):
+                sph_area = None
+
+    limitations = [
+        "1:20,000,000 global synthesis (Tanaka et al., 2014): unit boundaries are generalized to regional/basin scale (~km uncertainty).",
+        "Geologic unit classification is an interpretive mapping product and is NOT a local terrain hazard, trafficability, or crew safety assessment.",
+        "Served via backend proxy because the NASA Mars Trek ArcGIS REST service omits CORS headers.",
+    ]
+    basis: EvidenceCategory = "interpreted_geological_mapping" if found else "unavailable"
+    prov = ScientificEvidenceRecord(
+        category=basis,
+        source=_SIM3292_IDENTIFY_URL,
+        product_or_collection_id="SIM3292_Global_Geology",
+        spatial_coverage="Global Mars (90°S–90°N)",
+        resolution="1:20,000,000 cartographic scale (~km boundary generalization)",
+        date_value="2014",
+        date_verified=True,
+        crs="EPSG:104905 (GCS_Mars_2000_Sphere; east-positive lon/lat)",
+        vertical_reference="Not applicable (2D regional geologic polygon synthesis)",
+        processing_method="ArcGIS MapServer point identify query (layers=all:0, tolerance=0, sr=104905) via bounded backend cache.",
+        limitations=limitations,
+        missing_data_state="none" if found else "no_geologic_unit_returned_at_coordinate",
+    )
+    payload: dict[str, Any] = {
+        "lon_deg": lon_deg,
+        "lat_deg": lat_deg,
+        "crs_queried": "EPSG:104905",
+        "found": found,
+        "unit_code": unit_code,
+        "unit_description": unit_desc,
+        "spherical_area_km2": sph_area,
+        "layer_name": "SIM3292_Global_Geology",
+        "source_scale": "1:20,000,000",
+        "citation": "Tanaka et al. (2014), Geologic Map of Mars, USGS Scientific Investigations Map 3292",
+        "source_url": _SIM3292_SOURCE_URL,
+        "evidence_basis": basis,
+        "retrieved_at": retrieved,
+        "cache_hit": False,
+        "limitations": limitations,
+        "provenance": prov.model_dump(mode="python"),
+    }
+    with _identify_cache_lock:
+        _identify_cache[cache_key] = (time.monotonic() + _IDENTIFY_CACHE_TTL_SEC, payload)
+        while len(_identify_cache) > _IDENTIFY_CACHE_MAX:
+            _identify_cache.popitem(last=False)
+    return GeologyIdentifyResponse(**payload)
