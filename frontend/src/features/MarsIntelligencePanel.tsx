@@ -237,6 +237,15 @@ export function MarsIntelligencePanel({
   ].join(',')
 
   const activeRegion = getMarsRegionById(activeRegionId)
+  useEffect(() => {
+    const mapped =
+      activeRegionId === 'jezero'
+        ? 'jezero-crater'
+        : activeRegionId === 'gale'
+          ? 'gale-crater'
+          : 'south-polar-cap'
+    setActivePresetId(mapped)
+  }, [activeRegionId])
   const activePreset = MARS_REGION_PRESETS.find((p) => p.id === activePresetId) ?? null
   const levelMeta = EXPLORATION_LEVEL_META[explorationLevel]
   const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'

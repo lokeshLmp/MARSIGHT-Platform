@@ -116,7 +116,7 @@ export const hiriseDtmReference: HiRiseDtmReference = {
     maximumMeters: 3259,
     meanMetersApprox: 3116.541120763,
     standardDeviationMetersApprox: 80.1435662147,
-    sourceAndMethod: 'Previously supplied or independently inspected full-raster statistics. Neither the frontend nor the included health-only backend calculates them.',
+    sourceAndMethod: 'Previously supplied or independently inspected full-raster statistics from the original PDS file. Live remote COG windows and profiles are processed separately by the MARSIGHT API.',
   },
   provenance: {
     pdsProductDirectory: 'https://hirise-pds.lpl.arizona.edu/PDS/DTM/ESP/ORB_076500_076599/ESP_076532_0920_ESP_076203_0920/',
@@ -130,7 +130,7 @@ export const hiriseDtmReference: HiRiseDtmReference = {
     retrievedAtNote: 'No retrieval timestamp is available for this static reference record.',
   },
   limitations: [
-    'The raster pixels are not bundled, read, visualized, or processed by this frontend or the included health-only backend.',
+    'The full 2287×4969 PDS raster file is not bundled on the frontend; full-raster statistics shown here are a static reference, while bounded live terrain windows and profiles are computed on demand over remote COG range requests.',
     'PDS MAP_SCALE (2 m/pixel) and the approximate STAC/GeoTIFF header pixel size (~2.01184 m) are preserved as separate source values; their difference is not resolved or attributed here.',
     'The exact header CRS WKT was not retained; no EPSG identifier is asserted.',
     'The supplied statistics describe this product only and are not live backend results.',

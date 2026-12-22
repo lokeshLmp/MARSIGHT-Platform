@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import get_settings
+from .security import resolve_client_ip
 try:
     from backend.science_api.dataset_registry import HIRISE_RASTER_HEIGHT, HIRISE_RASTER_WIDTH, get_dataset, validate_raster
     from backend.science_api.terrain_processing import analyze_window, elevation_profile, statistics, timestamp
@@ -259,7 +260,7 @@ async def terrain_summary(body: TerrainSummaryRequest, request: Request) -> Terr
     if not settings.claude_enabled or not api_key:
         raise HTTPException(503, "The optional Claude research assistant is not configured.")
 
-    client_key = request.client.host if request.client else "unknown"
+    client_key = resolve_client_ip(request)
     _enforce_rate_limit(client_key)
 
     try:

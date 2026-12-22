@@ -3,17 +3,29 @@
 from contextlib import asynccontextmanager
 
 import importlib.util
+import json
 import logging
 import sys
 import time
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 logger = logging.getLogger("marsight.api")
 
 from .config import get_settings
+from .security import (
+    MAX_REQUEST_BODY_BYTES,
+    cog_rate_limiter,
+    local_raster_rate_limiter,
+    redact_secrets,
+    resolve_client_ip_from_scope,
+    routes_rate_limiter,
+    stac_rate_limiter,
+    trust_proxy_headers_enabled,
+    validate_runtime_env,
+)
 
 try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.config import SUPPORTED_COLLECTIONS
@@ -40,28 +52,237 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_):
+    validate_runtime_env()
     yield
     close_stac_client()
     close_geology_client()
 
+_API_CSP = "default-src 'none'; frame-ancestors 'none'; img-src 'self' data:"
+_DOCS_PATHS = frozenset({"/docs", "/redoc", "/docs/oauth2-redirect"})
+_DOCS_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; "
+    "worker-src 'self' blob:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'"
+)
+_BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+_LOCAL_RASTER_SUFFIXES = ("/window", "/profile", "/statistics", "/provenance")
+
+
+def _is_https_scope(scope: dict, headers: dict[bytes, bytes]) -> bool:
+    if scope.get("scheme") == "https":
+        return True
+    if trust_proxy_headers_enabled():
+        proto = headers.get(b"x-forwarded-proto", b"").decode("latin-1").split(",")[0].strip().lower()
+        return proto == "https"
+    return False
+
+
+def _rate_limiter_for_path(method: str, path: str):
+    if method == "OPTIONS" or path == "/health":
+        return None
+    if path.startswith("/api/v1/routes/"):
+        return routes_rate_limiter
+    if path.startswith("/api/v1/dtm/"):
+        if "/cog-" in path:
+            return cog_rate_limiter
+        if path.endswith(_LOCAL_RASTER_SUFFIXES):
+            return local_raster_rate_limiter
+    if path == "/datasets" or (path.startswith("/dtm/") and path.endswith("/metadata")):
+        return stac_rate_limiter
+    return None
+
+
+def _security_header_pairs(scope: dict, req_headers: dict[bytes, bytes], path: str) -> list[tuple[bytes, bytes]]:
+    csp = _DOCS_CSP if path in _DOCS_PATHS else _API_CSP
+    pairs: list[tuple[bytes, bytes]] = [
+        (b"x-content-type-options", b"nosniff"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (b"x-frame-options", b"DENY"),
+        (b"permissions-policy", b"geolocation=(), microphone=(), camera=()"),
+        (b"content-security-policy", csp.encode("latin-1")),
+    ]
+    if _is_https_scope(scope, req_headers):
+        pairs.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
+    return pairs
+
+
+def _merge_security_headers(
+    existing: list[tuple[bytes, bytes]],
+    defaults: list[tuple[bytes, bytes]],
+) -> list[tuple[bytes, bytes]]:
+    present = {k.lower() for k, _ in existing}
+    merged = list(existing)
+    for key, value in defaults:
+        if key not in present:
+            merged.append((key, value))
+    return merged
+
+
+async def _send_json_error(
+    scope: dict,
+    send,
+    req_headers: dict[bytes, bytes],
+    path: str,
+    status_code: int,
+    detail: str,
+    extra_headers: dict[str, str] | None = None,
+) -> None:
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    raw_headers: list[tuple[bytes, bytes]] = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    for key, value in (extra_headers or {}).items():
+        raw_headers.append((key.lower().encode("latin-1"), value.encode("latin-1")))
+    raw_headers = _merge_security_headers(raw_headers, _security_header_pairs(scope, req_headers, path))
+    await send({"type": "http.response.start", "status": status_code, "headers": raw_headers})
+    await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+class SecurityAndLoggingMiddleware:
+    """Pure ASGI middleware applying rate limits, streamed body caps, headers, and safe error logging.
+
+    Registered before CORSMiddleware so CORSMiddleware wraps outside this layer and
+    preserves Access-Control-* headers (including exposed Retry-After) on 400/413/429/500.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = time.perf_counter()
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", "/"))
+        raw_header_list = list(scope.get("headers") or ())
+        req_headers: dict[bytes, bytes] = {}
+        content_lengths: list[str] = []
+        for raw_key, raw_value in raw_header_list:
+            key_lower = raw_key.lower()
+            if key_lower == b"content-length":
+                content_lengths.append(raw_value.decode("latin-1").strip())
+            if key_lower not in req_headers:
+                req_headers[key_lower] = raw_value
+
+        limiter = _rate_limiter_for_path(method, path)
+        if limiter is not None:
+            try:
+                limiter.check(resolve_client_ip_from_scope(scope, req_headers))
+            except Exception as exc:
+                status_code = int(getattr(exc, "status_code", 429))
+                detail = str(getattr(exc, "detail", "Rate limit exceeded."))
+                extra = {str(k): str(v) for k, v in (getattr(exc, "headers", None) or {}).items()}
+                await _send_json_error(scope, send, req_headers, path, status_code, detail, extra_headers=extra)
+                return
+
+        downstream_receive = receive
+        if method in _BODY_METHODS:
+            if content_lengths:
+                if len(set(content_lengths)) > 1:
+                    await _send_json_error(scope, send, req_headers, path, 400, "Invalid Content-Length header.")
+                    return
+                raw_cl = content_lengths[0]
+                if not raw_cl or not raw_cl.isascii() or not raw_cl.isdigit():
+                    await _send_json_error(scope, send, req_headers, path, 400, "Invalid Content-Length header.")
+                    return
+                if int(raw_cl) > MAX_REQUEST_BODY_BYTES:
+                    await _send_json_error(
+                        scope,
+                        send,
+                        req_headers,
+                        path,
+                        413,
+                        f"Request payload exceeds maximum allowed size ({MAX_REQUEST_BODY_BYTES} bytes).",
+                    )
+                    return
+
+            buffered: list[dict] = []
+            total_bytes = 0
+            while True:
+                message = await receive()
+                msg_type = message.get("type")
+                if msg_type == "http.disconnect":
+                    buffered.append(message)
+                    break
+                if msg_type != "http.request":
+                    buffered.append(message)
+                    break
+                chunk = message.get("body", b"") or b""
+                total_bytes += len(chunk)
+                if total_bytes > MAX_REQUEST_BODY_BYTES:
+                    await _send_json_error(
+                        scope,
+                        send,
+                        req_headers,
+                        path,
+                        413,
+                        f"Request payload exceeds maximum allowed size ({MAX_REQUEST_BODY_BYTES} bytes).",
+                    )
+                    return
+                buffered.append(message)
+                if not message.get("more_body", False):
+                    break
+
+            async def replay_receive():
+                if buffered:
+                    return buffered.pop(0)
+                return await receive()
+
+            downstream_receive = replay_receive
+
+        sec_headers = _security_header_pairs(scope, req_headers, path)
+        response_started = False
+        status_code_seen = 500
+
+        async def send_wrapper(message: dict) -> None:
+            nonlocal response_started, status_code_seen
+            if message.get("type") == "http.response.start":
+                response_started = True
+                status_code_seen = int(message.get("status", 500))
+                message = {
+                    **message,
+                    "headers": _merge_security_headers(list(message.get("headers") or ()), sec_headers),
+                }
+            await send(message)
+
+        try:
+            await self.app(scope, downstream_receive, send_wrapper)
+        except Exception as exc:
+            logger.error(
+                "Unhandled error on %s %s: %s",
+                method,
+                path,
+                redact_secrets(f"{type(exc).__name__}: {exc}"),
+            )
+            if not response_started:
+                await _send_json_error(scope, send, req_headers, path, 500, "Internal server error.")
+                return
+            raise
+
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        logger.info("%s %s -> %s (%.1f ms)", method, path, status_code_seen, elapsed_ms)
+
+
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
+# Register SecurityAndLoggingMiddleware BEFORE CORSMiddleware so CORS runs outermost
+# and preserves Access-Control-* headers (including exposed Retry-After) on early errors.
+app.add_middleware(SecurityAndLoggingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Accept"],
-    expose_headers=["X-Marsight-Bounds", "X-Marsight-Dimensions", "X-Marsight-Resolution-M"],
+    expose_headers=["X-Marsight-Bounds", "X-Marsight-Dimensions", "X-Marsight-Resolution-M", "Retry-After"],
 )
-
-
-@app.middleware("http")
-async def log_api_requests(request: Request, call_next):
-    started = time.perf_counter()
-    response = await call_next(request)
-    elapsed_ms = (time.perf_counter() - started) * 1000.0
-    logger.info("%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
-    return response
 
 
 class AiStatus(BaseModel):

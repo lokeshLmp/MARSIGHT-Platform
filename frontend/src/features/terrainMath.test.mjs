@@ -123,7 +123,7 @@ test('canonical HiRISE record preserves product, PDS and header metadata provena
   assert.equal(statistics.meanMetersApprox, 3116.541120763)
   assert.equal(statistics.standardDeviationMetersApprox, 80.1435662147)
   assert.equal(statistics.status, 'SUPPLIED_REFERENCE_NOT_LIVE')
-  assert.match(statistics.sourceAndMethod, /Neither the frontend nor the included health-only backend calculates them/)
+  assert.match(statistics.sourceAndMethod, /original PDS file|separately by the MARSIGHT API/i)
   assert.equal(hiriseDtmReference.recordStatus, 'SUPPLIED_REFERENCE_NOT_LIVE')
   assert.equal(provenance.retrievedAt, null)
   assert.match(provenance.pdsProductDirectory, /hirise-pds\.lpl\.arizona\.edu/)

@@ -4,7 +4,7 @@ import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/fea
 import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
-import { MarsightMark } from '../shared/ui/MarsightMark'
+import { MarsightEyeEmblem } from '../shared/ui/MarsightMark'
 import { MARS_BASEMAP_LAYERS, type GlobeFocusTarget, type GlobeFootprint, type MarsBasemapLayerId, type MarsLayerDefinition } from '../features/marsBasemaps'
 import type { ExplorationLevelId, ExplorationMode, RegionalStyleId } from '../features/marsExplorationLevels'
 import type { ActiveCogOverlaySpec, ViewportExploreEvent } from '../features/MarsGlobe'
@@ -117,7 +117,7 @@ function Icon({ name }: { name: 'globe' | 'route' | 'orbit' }) {
       </svg>
     )
   }
-  return <MarsightMark size={18} />
+  return <MarsightEyeEmblem size={20} />
 }
 
 export function App() {
@@ -320,7 +320,7 @@ export function App() {
     { id: 'map', label: 'Mars map', icon: '◉', badge: '3D' },
     { id: 'terrain', label: 'Terrain explorer', icon: '◎' },
     { id: 'planner', label: 'Mission planner', icon: '⌁' },
-    { id: 'intelligence', label: 'MARSIGHT Intelligence', icon: <MarsightMark size={16} /> },
+    { id: 'intelligence', label: 'MARSIGHT Intelligence', icon: <MarsightEyeEmblem size={20} /> },
     { id: 'resources', label: 'Data catalogue', icon: '▤' },
   ]
 
@@ -355,8 +355,8 @@ export function App() {
             setView('overview')
           }}
         >
-          <span className="brand-mark" aria-hidden="true">
-            <MarsightMark size={24} />
+          <span className="brand-mark brand-mark-emblem" aria-hidden="true">
+            <MarsightEyeEmblem size={40} />
           </span>
           <span>
             <strong>MARSIGHT</strong>
@@ -411,13 +411,16 @@ export function App() {
         <div className="sidebar-foot">
           <span className={`status-dot ${apiOnline ? '' : 'offline'}`} />
           {apiOnline ? 'API connected' : connectivity.phase === 'starting' ? 'Waking API' : 'API offline'}
-          <span className="version">v0.3</span>
+          <span className="version">{health?.version ? `v${health.version}` : 'API'}</span>
         </div>
       </aside>
 
       <main id="overview" className="main-content">
         <header className="topbar">
           <div className="breadcrumb">
+            <span className="mobile-brand-emblem" aria-hidden="true">
+              <MarsightEyeEmblem size={24} />
+            </span>
             MARSIGHT <span>/</span> <b>{VIEW_TITLES[view]}</b>
           </div>
           <div className="top-actions">
@@ -484,7 +487,7 @@ export function App() {
                 <section className={`mars-globe mode-${view === 'map' ? 'map' : 'overview'}`} aria-label="Loading planetary globe">
                   <div className="globe-stage">
                     <div className="globe-loading-overlay" role="status">
-                      <MarsightMark size={40} className="globe-loading-emblem" />
+                      <MarsightEyeEmblem size={48} className="globe-loading-emblem" />
                       <div className="globe-spinner" aria-hidden="true" />
                       <strong>INITIALIZING PLANETARY VISUALIZATION</strong>
                     </div>
@@ -587,7 +590,7 @@ export function App() {
             <div className="content-wrap">
               <section className="mission-banner">
                 <div className="banner-symbol">
-                  <MarsightMark size={24} />
+                  <MarsightEyeEmblem size={28} />
                 </div>
                 <div className="banner-copy">
                   <div>
@@ -690,6 +693,42 @@ export function App() {
                 })}
               </section>
 
+              <section className="brand-editorial-band" aria-label="About MARSIGHT">
+                <div className="brand-editorial-art-wrap">
+                  <img
+                    src="/Brand/marsight-editorial-artwork.jpg"
+                    alt="MARSIGHT burgundy and copper editorial brand artwork featuring topographic Mars-eye contours"
+                    width={1600}
+                    height={1580}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </div>
+                <div className="brand-editorial-copy">
+                  <span className="eyebrow warm">
+                    <span className="eyebrow-line" />
+                    ABOUT MARSIGHT · IDENTITY &amp; STANDARD
+                  </span>
+                  <h2>Planetary intelligence, grounded in measured Mars data.</h2>
+                  <p>
+                    MARSIGHT unifies orbital imagery, live USGS Cloud-Optimized GeoTIFF elevation processing, Mars 2000
+                    ellipsoid geodesy, and explicit uncertainty disclosures inside one disciplined surface-exploration
+                    planning workspace.
+                  </p>
+                  <div className="brand-editorial-meta">
+                    <span>
+                      <strong>Primary Region</strong> Jezero Crater (HiRISE &amp; CTX)
+                    </span>
+                    <span>
+                      <strong>Surface Math</strong> Horn 3×3 · Vincenty Ellipsoid
+                    </span>
+                    <span>
+                      <strong>Honesty Standard</strong> Sampled ≠ continuous safety
+                    </span>
+                  </div>
+                </div>
+              </section>
+
               <section className="provenance">
                 <span className="provenance-icon">ⓘ</span>
                 <p>
@@ -697,7 +736,9 @@ export function App() {
                   USGS. Ellipsoid geodesy, STAC metadata, and remote COG terrain reads are strictly separated from
                   illustrative EVA planning baselines. No output certifies landing or astronaut safety.
                 </p>
-                <span className="provenance-mark">M·</span>
+                <span className="provenance-mark" aria-hidden="true">
+                  <MarsightEyeEmblem size={28} />
+                </span>
               </section>
 
               <footer>

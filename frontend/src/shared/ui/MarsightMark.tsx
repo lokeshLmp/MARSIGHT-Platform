@@ -66,3 +66,37 @@ export function MarsightMark({
     </svg>
   )
 }
+
+interface MarsightEyeEmblemProps {
+  size?: number
+  className?: string
+  alt?: string
+}
+
+/**
+ * Official MARSIGHT circular Mars-eye & radar emblem.
+ * Preserves the original dark-ground JPEG (1024x920) without destructive
+ * alpha extraction so internal contours and orange-red glow stay intact.
+ */
+export function MarsightEyeEmblem({
+  size = 38,
+  className,
+  alt = '',
+}: MarsightEyeEmblemProps) {
+  return (
+    <span
+      className={className ? `brand-emblem-frame ${className}` : 'brand-emblem-frame'}
+      style={{ width: size, height: size }}
+      aria-hidden={alt ? undefined : true}
+    >
+      <img
+        src="/Brand/marsight-eye-emblem.jpg"
+        alt={alt}
+        width={1024}
+        height={920}
+        className="brand-emblem-img"
+        decoding="async"
+      />
+    </span>
+  )
+}

@@ -1,8 +1,10 @@
 """Versioned routes for real processing of explicitly registered raster products."""
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import datetime
+import math
+import os
 import threading
 import time
 from typing import Annotated, Any, Literal
@@ -817,10 +819,39 @@ _SIM3292_TILE_URL = (
 )
 _GEOLOGY_CACHE_MAX = 256
 _GEOLOGY_CACHE_TTL_SEC = 86400.0
+_GEOLOGY_MISS_WINDOW_SEC = 60.0
+_GEOLOGY_MISS_DEFAULT_PER_MIN = 120
 _geology_cache_lock = threading.Lock()
 _geology_cache: OrderedDict[tuple[int, int, int], tuple[float, bytes]] = OrderedDict()
+_geology_miss_timestamps: deque[float] = deque()
 _geology_client_lock = threading.Lock()
 _geology_http: list[httpx.Client] = []
+
+
+def _geology_miss_limit_per_min() -> int:
+    raw = os.getenv("MARSIGHT_RATE_LIMIT_TILE_MISS_PER_MIN")
+    if raw is None or not raw.strip():
+        return _GEOLOGY_MISS_DEFAULT_PER_MIN
+    try:
+        return max(1, min(1000, int(raw.strip())))
+    except ValueError:
+        return _GEOLOGY_MISS_DEFAULT_PER_MIN
+
+
+def _check_geology_miss_limit() -> None:
+    now = time.monotonic()
+    limit = _geology_miss_limit_per_min()
+    with _geology_cache_lock:
+        while _geology_miss_timestamps and now - _geology_miss_timestamps[0] >= _GEOLOGY_MISS_WINDOW_SEC:
+            _geology_miss_timestamps.popleft()
+        if len(_geology_miss_timestamps) >= limit:
+            retry_after = max(1, int(math.ceil(_GEOLOGY_MISS_WINDOW_SEC - (now - _geology_miss_timestamps[0]))))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Upstream geology tile fetch limit reached. Retry in {retry_after} seconds.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        _geology_miss_timestamps.append(now)
 
 
 def _get_geology_client() -> httpx.Client:
@@ -872,6 +903,7 @@ def relay_mars_geology_tile(
                 )
             del _geology_cache[key]
 
+    _check_geology_miss_limit()
     upstream_url = _SIM3292_TILE_URL.format(z=z, y=y, x=x)
     try:
         resp = _get_geology_client().get(upstream_url)

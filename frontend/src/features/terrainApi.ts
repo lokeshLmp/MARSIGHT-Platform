@@ -169,9 +169,10 @@ export function buildCogPreviewUrl(params: {
 const REMOTE_COG_MESSAGES: Record<number, string> = {
   404: 'This dataset or its elevation asset was not found in USGS STAC.',
   422: 'The requested window or profile extends outside the GeoTIFF bounds or exceeds safe limits.',
-  502: 'The selected dataset was discovered, but its remote GeoTIFF asset could not be accessed.',
-  503: 'The USGS STAC metadata service is temporarily unavailable.',
-  504: 'The remote GeoTIFF range request timed out. Try a smaller window or retry.',
+  429: 'Rate limit reached for terrain COG processing. Wait briefly (see Retry-After) before retrying.',
+  502: 'Transient upstream error: the dataset was discovered, but its remote GeoTIFF asset could not be reached. This does NOT indicate missing terrain coverage — retry in a moment.',
+  503: 'The USGS STAC metadata service is temporarily unavailable. Retry in a moment; this is a service interruption, not an empty coverage result.',
+  504: 'The remote GeoTIFF range request timed out. Wait a moment and retry, or try a smaller window / coarser sample interval. This does NOT indicate missing terrain coverage.',
 }
 
 export function listRegisteredProducts(signal?: AbortSignal): Promise<RegisteredProductSummary[]> {

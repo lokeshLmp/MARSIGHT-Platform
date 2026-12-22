@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 import rasterio
 
 from .config import get_settings
+from .security import resolve_client_ip
 
 try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.config import (
@@ -1549,7 +1550,7 @@ async def _execute_intelligence_pipeline(
     progress_cb: Any | None = None,
 ) -> IntelligenceQueryResponse:
     settings = get_settings()
-    client_key = request.client.host if request.client else "unknown"
+    client_key = resolve_client_ip(request)
     _enforce_bucket_limit(
         _tool_requests_by_client,
         client_key,

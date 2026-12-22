@@ -219,7 +219,7 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
           instrument: 'MRO CTX Stereo (ASP)',
           resolutionLabel: '~20 m/px',
           status: 'bounded',
-          coverageNote: '39 catalogued STAC CTX DTMs over Jezero & Isidis margin fill broader regional corridors.',
+          coverageNote: '54 catalogued STAC CTX DTMs verified over Jezero & Isidis margin (limit 100 query) fill broader regional corridors.',
           limitation: '~20 m posting smooths steep local scarps, small craters, and rover-scale hazards.',
           sourceUrl: 'https://stac.astrogeology.usgs.gov/docs/data/mars/ctxdtms/',
           stacCollection: 'mro_ctx_controlled_usgs_dtms',
