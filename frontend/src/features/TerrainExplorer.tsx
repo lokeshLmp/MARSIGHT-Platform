@@ -1025,7 +1025,11 @@ export function TerrainExplorer({
               Status: <strong>{windowData.processing_status ?? 'live_cog'}</strong> · Spacing:{' '}
               <strong>{(windowData.spacing_m_used ?? windowData.raster.resolution[0] ?? 2).toFixed(3)} m</strong> · Vertical:{' '}
               <strong>{windowData.vertical_reference ?? 'Mars 2000 / MOLA datum convention'}</strong>
-              {windowData.acquisition_datetime ? ` · STAC timestamp: ${windowData.acquisition_datetime}` : ''}
+              {windowData.acquisition_datetime_status === 'unverified_collection_placeholder'
+                ? ' · Acquisition date: Unverified (STAC collection placeholder)'
+                : windowData.acquisition_datetime
+                  ? ` · STAC timestamp (${windowData.acquisition_datetime_verified ? 'verified' : 'unverified'}): ${windowData.acquisition_datetime}`
+                  : ' · Acquisition date: Unavailable in STAC'}
               {windowData.software_versions
                 ? ` · Engine: rasterio ${windowData.software_versions.rasterio ?? ''}, numpy ${windowData.software_versions.numpy ?? ''}`
                 : ''}

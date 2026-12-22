@@ -1191,13 +1191,96 @@ footer i {
 }
 
 @media (max-width: 560px) {
+  .sidebar {
+    inset: auto 0 0 0;
+    width: 100%;
+    height: 58px;
+    flex-direction: row;
+    align-items: center;
+    padding: 4px 6px;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--sidebar) 96%, transparent);
+    backdrop-filter: blur(10px);
+    z-index: 40;
+  }
+
+  .brand,
+  .sidebar-spacer {
+    display: none;
+  }
+
+  .main-nav {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+    width: 100%;
+  }
+
+  .nav-item {
+    min-height: 44px;
+    justify-content: center;
+    padding: 0;
+    font-size: 0;
+  }
+
+  .nav-item.active {
+    box-shadow: inset 0 -2px var(--accent);
+  }
+
+  .nav-icon {
+    font-size: 18px;
+  }
+
+  .main-content {
+    margin-left: 0;
+    padding-bottom: 66px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
   .topbar {
-    height: 56px;
-    padding: 0 16px;
+    height: 54px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .breadcrumb {
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .top-actions {
+    gap: 6px;
+    flex: none;
   }
 
   .connection-pill {
+    padding: 4px 7px;
+    font-size: 0;
+    gap: 0;
+  }
+
+  .connection-pill i {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--amber);
+  }
+
+  .connection-pill.connected i {
+    background: var(--green);
+  }
+
+  .connection-pill > span {
     display: none;
+  }
+
+  .theme-control button {
+    min-width: 32px;
+    min-height: 32px;
   }
 
   .theme-control button span {

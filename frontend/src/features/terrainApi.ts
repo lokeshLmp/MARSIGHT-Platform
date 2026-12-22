@@ -83,6 +83,9 @@ export type TerrainWindowAnalysis = {
   processing_ms?: number | null
   algorithm: string
   acquisition_datetime?: string | null
+  acquisition_datetime_verified?: boolean
+  acquisition_datetime_status?: string
+  acquisition_datetime_note?: string | null
   vertical_reference?: string
   software_versions?: Record<string, string>
   processing_status?: string
@@ -104,6 +107,9 @@ export type ElevationProfile = {
   sample_spacing_m?: number | null
   interpolation_method?: string
   acquisition_datetime?: string | null
+  acquisition_datetime_verified?: boolean
+  acquisition_datetime_status?: string
+  acquisition_datetime_note?: string | null
   vertical_reference?: string
   software_versions?: Record<string, string>
   processing_status?: string
@@ -480,6 +486,9 @@ export type RouteComparisonRow = {
   terrain_effort_index: number
   estimated_hours_with_contingency: number
   dtm_item_id: string | null
+  dtm_collection?: string | null
+  resolution_m?: number | null
+  overview_factor_used?: number | null
   tradeoff_notes: string[]
 }
 

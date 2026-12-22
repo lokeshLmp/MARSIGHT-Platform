@@ -1,14 +1,18 @@
 .explorer-page {
   max-width: 1320px;
+  width: 100%;
+  min-width: 0;
   margin: 0 auto;
   padding: 24px 4.5% 36px;
+  overflow-x: clip;
 }
 
 .explorer-titlebar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin-bottom: 22px;
 }
 
@@ -33,6 +37,7 @@
 .mock-label {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   padding: 5px 9px;
   border: 1px solid rgba(226, 164, 91, 0.38);
   border-radius: 5px;
@@ -41,11 +46,13 @@
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
+  overflow-wrap: anywhere;
 }
 
 .live-pill {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   padding: 5px 9px;
   border: 1px solid rgba(115, 198, 163, 0.38);
   border-radius: 5px;
@@ -54,6 +61,7 @@
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
 }
 
 .explorer-heading {
@@ -95,6 +103,8 @@
 
 .live-processing,
 .profile-request {
+  min-width: 0;
+  max-width: 100%;
   margin: 16px 0;
   padding: 18px;
   border: 1px solid var(--line);
@@ -103,13 +113,24 @@
   color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.live-processing select,
+.live-processing input,
+.profile-request select,
+.profile-request input {
+  max-width: 100%;
+  min-width: 0;
 }
 
 .control-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
+  min-width: 0;
 }
 
 .panel-subtitle {
@@ -692,9 +713,33 @@
 }
 
 @media (max-width: 640px) {
+  .explorer-page {
+    padding: 16px 12px 28px;
+  }
+
+  .live-processing,
+  .profile-request {
+    padding: 14px 12px;
+  }
+
   .explorer-heading {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .explorer-heading h1 {
+    font-size: clamp(24px, 6.8vw, 34px);
+    overflow-wrap: anywhere;
+  }
+
+  .verified-pill {
+    white-space: normal;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .explorer-page a {
+    overflow-wrap: anywhere;
   }
 
   .live-stats-grid,

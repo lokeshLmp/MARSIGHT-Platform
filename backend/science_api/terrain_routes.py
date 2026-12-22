@@ -190,6 +190,9 @@ class CogWindowResponse(StrictModel):
     processing_ms: float
     algorithm: str
     acquisition_datetime: str | None = None
+    acquisition_datetime_verified: bool = False
+    acquisition_datetime_status: str = "unavailable"
+    acquisition_datetime_note: str | None = None
     vertical_reference: str
     software_versions: dict[str, str]
     processing_status: str = "verified_live_cog"
@@ -219,6 +222,9 @@ class CogProfileResponse(StrictModel):
     processing_ms: float
     algorithm: str
     acquisition_datetime: str | None = None
+    acquisition_datetime_verified: bool = False
+    acquisition_datetime_status: str = "unavailable"
+    acquisition_datetime_note: str | None = None
     vertical_reference: str
     software_versions: dict[str, str]
     processing_status: str = "verified_live_cog"
@@ -409,6 +415,47 @@ def _vertical_reference_note(stac_unit: str | None) -> str:
     )
 
 
+_HIRISE_COLLECTION_PLACEHOLDER_DATES = {"2006-09-29T00:00:00Z", "2006-09-29T00:00:00+00:00", "2006-09-29"}
+
+
+def _classify_acquisition_datetime(
+    collection_id: str,
+    raw_dt: str | None,
+) -> tuple[str | None, bool, str, str]:
+    """Return (acquisition_datetime, verified, status, note).
+
+    USGS STAC publishes the MRO mission/collection start date (2006-09-29T00:00:00Z)
+    on HiRISE SOCET DTM items rather than each stereo pair's true image timestamp.
+    """
+    if not raw_dt:
+        return (
+            None,
+            False,
+            "unavailable",
+            "STAC item does not publish a verified stereo acquisition timestamp.",
+        )
+    normalized = str(raw_dt).strip()
+    if collection_id == HIRISE_DTM_COLLECTION and normalized in _HIRISE_COLLECTION_PLACEHOLDER_DATES:
+        return (
+            None,
+            False,
+            "unverified_collection_placeholder",
+            (
+                f"STAC published '{normalized}', which matches the MRO collection-start placeholder "
+                "and is NOT verified as this stereo pair's acquisition date."
+            ),
+        )
+    return (
+        normalized,
+        False,
+        "unverified_stac_timestamp",
+        (
+            "Timestamp published in STAC (datetime/start_datetime). Not independently verified "
+            "as the individual image acquisition time against PDS labels."
+        ),
+    )
+
+
 def _cog_item_meta(item: dict[str, Any], asset_key: str) -> tuple[dict[str, Any], str | None, dict[str, Any] | None, float | None, str | None]:
     props = item.get("properties") or {}
     raw_asset = (item.get("assets") or {}).get(asset_key, {})
@@ -441,6 +488,7 @@ def _build_cog_window_response(
     spacing_used = result.pop("spacing_m_used")
     resolved_col_off = int(result.pop("col_off", col_off))
     resolved_row_off = int(result.pop("row_off", row_off))
+    acq_dt_clean, acq_verified, acq_status, acq_note = _classify_acquisition_datetime(collection_id, acq_dt)
     stac_item_url = stac.item_url(collection_id, item_id)
     return CogWindowResponse(
         item_id=item_id,
@@ -461,7 +509,10 @@ def _build_cog_window_response(
         stac_statistics=stac_stats,
         **result,
         algorithm="Horn 3x3 slope/aspect; analytical hillshade over remote COG range read.",
-        acquisition_datetime=acq_dt,
+        acquisition_datetime=acq_dt_clean,
+        acquisition_datetime_verified=acq_verified,
+        acquisition_datetime_status=acq_status,
+        acquisition_datetime_note=acq_note,
         vertical_reference=_vertical_reference_note(stac_unit),
         software_versions={"rasterio": rasterio.__version__, "numpy": np.__version__},
         processing_status="verified_live_cog",
@@ -505,6 +556,7 @@ def _build_cog_profile_response(
             spacing_m = round(float(total_m) / max(1, len(profile_samples) - 1), 3)
     elif fallback_res:
         spacing_m = float(fallback_res)
+    acq_dt_clean, acq_verified, acq_status, acq_note = _classify_acquisition_datetime(collection_id, acq_dt)
     stac_item_url = stac.item_url(collection_id, item_id)
     return CogProfileResponse(
         item_id=item_id,
@@ -525,7 +577,10 @@ def _build_cog_profile_response(
         elevation_units_confirmed=bool(stac_unit),
         **result,
         algorithm="Nearest-pixel profile samples via remote COG range requests.",
-        acquisition_datetime=acq_dt,
+        acquisition_datetime=acq_dt_clean,
+        acquisition_datetime_verified=acq_verified,
+        acquisition_datetime_status=acq_status,
+        acquisition_datetime_note=acq_note,
         vertical_reference=_vertical_reference_note(stac_unit),
         software_versions={"rasterio": rasterio.__version__, "numpy": np.__version__},
         processing_status="verified_live_cog",

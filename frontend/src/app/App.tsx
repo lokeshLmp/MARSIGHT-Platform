@@ -175,6 +175,9 @@ export function App() {
     const region = getMarsRegionById(regionId)
     setActiveRegionId(regionId)
     setSelectedScienceTarget(null)
+    setRouteWaypoints([])
+    setLatestTerrainWindow(null)
+    setLatestProfile(null)
     setSelectedCoord(region.center)
     setFocusTarget({
       latDeg: region.center.latDeg,
@@ -371,6 +374,8 @@ export function App() {
                 type="button"
                 className={`nav-item ${selected ? 'active' : ''}`}
                 aria-current={selected ? 'page' : undefined}
+                aria-label={item.label}
+                title={item.label}
                 onClick={() => setView(item.id)}
               >
                 <span className="nav-icon" aria-hidden="true">

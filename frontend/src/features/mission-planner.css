@@ -543,6 +543,13 @@
   cursor: not-allowed;
 }
 
+@media (max-width: 640px) {
+  .wp-row-controls button {
+    min-width: 32px;
+    height: 32px;
+  }
+}
+
 .target-cards-list {
   display: grid;
   gap: 8px;

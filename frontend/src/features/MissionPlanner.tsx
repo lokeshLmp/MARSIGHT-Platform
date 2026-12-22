@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
 import {
   getMarsRegionById,
@@ -12,6 +12,13 @@ import {
   summarizeMarsRoute,
   type MarsCoordinate,
 } from '../shared/planetaryMath'
+import {
+  createRequestSequence,
+  formatComparisonDtmLabel,
+  getBriefingDtmLine,
+  getScopedTerrainWindow,
+  isAbortError,
+} from './missionState'
 import { discoverDatasets, type DatasetsResponse } from './resourceCatalogueApi'
 import {
   compareRouteAlternatives,
@@ -170,6 +177,26 @@ export function MissionPlanner({
     return { speed, shift, reserve, distanceKm, rawHours, effectiveHours, solsRequired }
   }, [summary.totalDistanceMeters, evaSpeedKmh, evaShiftHours, powerMarginPct, routeEvaluation])
 
+  const evalSeqRef = useRef(createRequestSequence())
+  const compareSeqRef = useRef(createRequestSequence())
+  const evalAbortRef = useRef<AbortController | null>(null)
+  const compareAbortRef = useRef<AbortController | null>(null)
+
+  const invalidatePendingRequests = useCallback(() => {
+    evalSeqRef.current.invalidate()
+    compareSeqRef.current.invalidate()
+    evalAbortRef.current?.abort()
+    evalAbortRef.current = null
+    compareAbortRef.current?.abort()
+    compareAbortRef.current = null
+    setEvalBusy(false)
+    setCompareBusy(false)
+  }, [])
+
+  useEffect(() => {
+    return () => invalidatePendingRequests()
+  }, [invalidatePendingRequests])
+
   const availableDtms = useMemo(
     () => [activeRegion.primaryDtm, ...(activeRegion.alternateDtms ?? [])],
     [activeRegion.primaryDtm, activeRegion.alternateDtms],
@@ -179,8 +206,29 @@ export function MissionPlanner({
     return availableDtms.find((d) => d.itemId === selectedDtmKey) ?? activeRegion.primaryDtm
   }, [availableDtms, activeRegion.primaryDtm, selectedDtmKey])
 
+  const scopedTerrainWindow = useMemo(
+    () => getScopedTerrainWindow(latestTerrainWindow, activeRegion, selectedDtm),
+    [latestTerrainWindow, activeRegion, selectedDtm],
+  )
+
+  useEffect(() => {
+    // External region switch (e.g. from Mars Map) also invalidates in-flight results.
+    invalidatePendingRequests()
+    setSelectedDtmKey('primary')
+    setCoverage(null)
+    setCoverageError(null)
+    setRouteEvaluation(null)
+    setEvalError(null)
+    setComparisonResult(null)
+    setCompareError(null)
+    setLatInput(activeRegion.center.latDeg.toFixed(4))
+    setLonInput(activeRegion.center.lonDeg.toFixed(4))
+  }, [activeRegionId, activeRegion.center.latDeg, activeRegion.center.lonDeg, invalidatePendingRequests])
+
   function handleRegionSwitch(nextId: MarsRegionId) {
+    invalidatePendingRequests()
     const nextRegion = getMarsRegionById(nextId)
+    onChangeWaypoints([])
     onSelectRegion(nextId)
     setSelectedDtmKey('primary')
     setLatInput(nextRegion.center.latDeg.toFixed(4))
@@ -278,31 +326,47 @@ export function MissionPlanner({
 
   async function runTerrainRouteEvaluation() {
     if (waypoints.length < 2) return
+    evalAbortRef.current?.abort()
+    const controller = new AbortController()
+    evalAbortRef.current = controller
+    const token = evalSeqRef.current.next()
     setEvalBusy(true)
     setEvalError(null)
     try {
-      const res = await evaluateRouteTerrain({
-        route_name: `${activeRegion.shortName} Active Marswalk`,
-        waypoints: waypoints.map((w) => ({ label: w.label, lat_deg: w.latDeg, lon_deg: w.lonDeg })),
-        dtm_item_id: selectedDtm ? selectedDtm.itemId : null,
-        dtm_collection: normalizeCogCollection(selectedDtm ? selectedDtm.collection : activeRegion.primaryDtm.collection),
-        auto_discover_dtm: selectedDtm === null,
-        sample_interval_m: Math.max(10, Math.min(1000, Number(sampleIntervalM) || 120)),
-        nominal_speed_kmh: evaSimulation.speed,
-        slope_concern_deg: Math.max(2, Math.min(45, Number(slopeConcernDeg) || 15)),
-        eva_shift_hours: evaSimulation.shift,
-        reserve_pct: evaSimulation.reserve,
-      })
+      const res = await evaluateRouteTerrain(
+        {
+          route_name: `${activeRegion.shortName} Active Marswalk`,
+          waypoints: waypoints.map((w) => ({ label: w.label, lat_deg: w.latDeg, lon_deg: w.lonDeg })),
+          dtm_item_id: selectedDtm ? selectedDtm.itemId : null,
+          dtm_collection: normalizeCogCollection(selectedDtm ? selectedDtm.collection : activeRegion.primaryDtm.collection),
+          auto_discover_dtm: selectedDtm === null,
+          sample_interval_m: Math.max(10, Math.min(1000, Number(sampleIntervalM) || 120)),
+          nominal_speed_kmh: evaSimulation.speed,
+          slope_concern_deg: Math.max(2, Math.min(45, Number(slopeConcernDeg) || 15)),
+          eva_shift_hours: evaSimulation.shift,
+          reserve_pct: evaSimulation.reserve,
+        },
+        controller.signal,
+      )
+      if (!evalSeqRef.current.isLatest(token)) return
       setRouteEvaluation(res)
     } catch (error) {
+      if (isAbortError(error) || !evalSeqRef.current.isLatest(token)) return
       setEvalError(error instanceof Error ? error.message : 'Terrain-informed route evaluation failed.')
     } finally {
-      setEvalBusy(false)
+      if (evalSeqRef.current.isLatest(token)) {
+        evalAbortRef.current = null
+        setEvalBusy(false)
+      }
     }
   }
 
   async function runCompareAlternatives() {
     if (activeRegion.routeAlternatives.length < 2) return
+    compareAbortRef.current?.abort()
+    const controller = new AbortController()
+    compareAbortRef.current = controller
+    const token = compareSeqRef.current.next()
     setCompareBusy(true)
     setCompareError(null)
     try {
@@ -318,11 +382,17 @@ export function MissionPlanner({
         eva_shift_hours: evaSimulation.shift,
         reserve_pct: evaSimulation.reserve,
       }))
-      setComparisonResult(await compareRouteAlternatives(payload))
+      const res = await compareRouteAlternatives(payload, controller.signal)
+      if (!compareSeqRef.current.isLatest(token)) return
+      setComparisonResult(res)
     } catch (error) {
+      if (isAbortError(error) || !compareSeqRef.current.isLatest(token)) return
       setCompareError(error instanceof Error ? error.message : 'Route comparison request failed.')
     } finally {
-      setCompareBusy(false)
+      if (compareSeqRef.current.isLatest(token)) {
+        compareAbortRef.current = null
+        setCompareBusy(false)
+      }
     }
   }
 
@@ -403,9 +473,9 @@ export function MissionPlanner({
         : '- Add ≥2 waypoints to compute illustrative EVA timing.',
       '',
       '## 7. Provenance & Outstanding Operational Risks',
-      `- Evaluated DTM Source: ${selectedDtm ? `${selectedDtm.itemId} (${selectedDtm.collection}, ${selectedDtm.resolutionLabel})` : 'STAC Auto-discovery'}`,
+      getBriefingDtmLine(routeEvaluation, selectedDtm),
       `- Primary Reference DTM: ${activeRegion.primaryDtm.itemId} (${activeRegion.primaryDtm.verticalReference})`,
-      `- Latest Terrain Explorer Window: ${latestTerrainWindow ? `${latestTerrainWindow.item_id ?? latestTerrainWindow.product?.item_id} (max slope ${latestTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°)` : 'None sampled'}`,
+      `- Latest Terrain Explorer Window (active region/DTM): ${scopedTerrainWindow ? `${scopedTerrainWindow.item_id ?? scopedTerrainWindow.product?.item_id} (max slope ${scopedTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°)` : 'None sampled for active region/DTM'}`,
       '- Unobserved hazards: sub-pixel boulders (<1–20 m), regolith bearing strength, dust cohesion, and subsurface stability.',
       '- Not an operational NASA navigation or astronaut life-support certification product.',
     ]
@@ -425,7 +495,7 @@ export function MissionPlanner({
     dataConfidenceLabel,
     evaSimulation,
     slopeConcernDeg,
-    latestTerrainWindow,
+    scopedTerrainWindow,
   ])
 
   async function copyBriefing() {
@@ -722,10 +792,13 @@ export function MissionPlanner({
                 className="eval-dtm-select"
                 value={selectedDtmKey === 'primary' ? activeRegion.primaryDtm.itemId : selectedDtmKey}
                 onChange={(e) => {
+                  invalidatePendingRequests()
                   const val = e.target.value
                   setSelectedDtmKey(val === activeRegion.primaryDtm.itemId ? 'primary' : val)
                   setRouteEvaluation(null)
+                  setEvalError(null)
                   setComparisonResult(null)
+                  setCompareError(null)
                 }}
               >
                 {availableDtms.map((dtm, idx) => (
@@ -956,8 +1029,9 @@ export function MissionPlanner({
               <thead>
                 <tr>
                   <th>Alternative</th>
+                  <th>DTM Evaluated</th>
                   <th>Dist</th>
-                  <th>Coverage</th>
+                  <th>Sampled Cov.</th>
                   <th>Elev Gain</th>
                   <th>Peak Slope</th>
                   <th>Effort Index</th>
@@ -968,8 +1042,9 @@ export function MissionPlanner({
               </thead>
               <tbody>
                 {comparisonResult.comparisons.map((row) => (
-                  <tr key={row.route_name}>
+                  <tr key={`${row.route_name}-${row.dtm_item_id ?? 'none'}`}>
                     <td><strong>{row.route_name}</strong></td>
+                    <td><small>{formatComparisonDtmLabel(row)}</small></td>
                     <td>{formatDistance(row.total_distance_m)}</td>
                     <td>{(row.coverage_fraction * 100).toFixed(0)}%</td>
                     <td>{row.elevation_gain_m != null ? `${row.elevation_gain_m.toFixed(0)} m` : 'N/A'}</td>
@@ -1101,8 +1176,8 @@ export function MissionPlanner({
               <strong>
                 {routeEvaluation?.cost_breakdown.measured_terrain.max_slope_deg != null
                   ? `${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg.toFixed(1)}° (route COG)`
-                  : latestTerrainWindow?.slope_distribution?.max_slope_deg != null
-                    ? `${latestTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (window sample)`
+                  : scopedTerrainWindow?.slope_distribution?.max_slope_deg != null
+                    ? `${scopedTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (window sample)`
                     : 'Evaluate route or window'}
               </strong>
             </div>

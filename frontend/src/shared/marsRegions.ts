@@ -344,9 +344,9 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
       {
         id: 'jez-alt-delta-climb',
         regionId: 'jezero',
-        name: 'Route A · Butler to Bright Angel (HiRISE DTEEC_002387)',
+        name: 'Route A · Butler to Bright Angel (Delta Corridor)',
         summary:
-          'Primary demonstration traverse inside DTEEC_002387_1985_003798_1985_A01 (6.61 km; 100% sampled coverage at 120 m spacing / 4.08 m overview, Elevated terrain concern at 15.6° peak slope).',
+          'Primary demonstration traverse (6.61 km): Octavia E. Butler -> Three Forks -> Bright Angel. Fits completely inside HiRISE DTEEC_002387 (100% sampled @ 120 m, 4.08 m overview; Elevated terrain concern at 15.6° peak slope).',
         waypoints: [
           { label: 'Octavia E. Butler Site', latDeg: 18.4446, lonDeg: 77.4509, targetId: 'jez-butler-site' },
           { label: 'Three Forks Delta', latDeg: 18.498, lonDeg: 77.402, targetId: 'jez-three-forks' },
@@ -356,9 +356,9 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
       {
         id: 'jez-alt-rim-ascent',
         regionId: 'jezero',
-        name: 'Route B · Three Forks to Western Rim (CTX Alt)',
+        name: 'Route B · Three Forks to Western Rim',
         summary:
-          'Extends west of DTEEC_002387 toward the Western Rim Candidate (5.65 km): partial coverage on HiRISE (58% sampled; 17 OOB / 4 NoData), full sampled context only on lower-res ~20 m/px CTX J10_048842.',
+          'Extends west toward the Western Rim Candidate (5.65 km): partial coverage on HiRISE DTEEC_002387 (58% sampled; 17 OOB / 4 NoData), full sampled context only on coarser ~20 m/px CTX J10_048842.',
         waypoints: [
           { label: 'Three Forks Delta', latDeg: 18.498, lonDeg: 77.402, targetId: 'jez-three-forks' },
           { label: 'Bright Angel Margin', latDeg: 18.514, lonDeg: 77.362, targetId: 'jez-neretva-bright-angel' },

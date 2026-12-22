@@ -205,6 +205,9 @@ class RouteEvaluationUnitTests(unittest.TestCase):
         self.assertEqual(len(body["comparisons"]), 2)
         self.assertGreater(body["comparisons"][1]["total_distance_m"], body["comparisons"][0]["total_distance_m"])
         self.assertEqual(body["comparisons"][0]["overall_classification"], "Not evaluated")
+        self.assertIn("dtm_collection", body["comparisons"][0])
+        self.assertIn("resolution_m", body["comparisons"][0])
+        self.assertIn("overview_factor_used", body["comparisons"][0])
 
     def test_p02_cog_window_and_profile_provenance_fields(self):
         fake_item = {
@@ -276,7 +279,36 @@ class RouteEvaluationUnitTests(unittest.TestCase):
         self.assertEqual(body["processing_status"], "verified_live_cog")
         self.assertIn("MOLA", body["vertical_reference"])
         self.assertEqual(body["acquisition_datetime"], "2023-05-01T00:00:00Z")
+        self.assertFalse(body["acquisition_datetime_verified"])
+        self.assertEqual(body["acquisition_datetime_status"], "unverified_stac_timestamp")
         self.assertIn("rasterio", body["software_versions"])
+
+    def test_p06_hirise_collection_placeholder_dates_flagged_unverified(self):
+        from backend.science_api.config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION
+        from backend.science_api.terrain_routes import _classify_acquisition_datetime
+
+        for item_id in (
+            "DTEEC_002387_1985_003798_1985_A01",
+            "DTEEC_019698_1750_019988_1750_U01",
+            "DTEPD_076532_0920_076203_0920_A01",
+        ):
+            dt, verified, status, note = _classify_acquisition_datetime(HIRISE_DTM_COLLECTION, "2006-09-29T00:00:00Z")
+            self.assertIsNone(dt, f"Placeholder must not be exposed as acquisition date for {item_id}")
+            self.assertFalse(verified)
+            self.assertEqual(status, "unverified_collection_placeholder")
+            self.assertIn("placeholder", note.lower())
+
+        # CTX date is preserved but still explicitly marked unverified against PDS labels
+        dt, verified, status, _ = _classify_acquisition_datetime(CTX_DTM_COLLECTION, "2023-04-18T12:00:00Z")
+        self.assertEqual(dt, "2023-04-18T12:00:00Z")
+        self.assertFalse(verified)
+        self.assertEqual(status, "unverified_stac_timestamp")
+
+        # Missing timestamp reports unavailable
+        dt, verified, status, _ = _classify_acquisition_datetime(HIRISE_DTM_COLLECTION, None)
+        self.assertIsNone(dt)
+        self.assertFalse(verified)
+        self.assertEqual(status, "unavailable")
 
 
 if __name__ == "__main__":

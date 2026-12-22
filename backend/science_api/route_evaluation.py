@@ -149,6 +149,9 @@ class RouteComparisonRow(StrictModel):
     terrain_effort_index: float
     estimated_hours_with_contingency: float
     dtm_item_id: str | None
+    dtm_collection: str | None = None
+    resolution_m: float | None = None
+    overview_factor_used: int | None = None
     tradeoff_notes: list[str]
 
 
@@ -810,6 +813,9 @@ def compare_routes_endpoint(
                 terrain_effort_index=ev.cost_breakdown.derived_terrain["terrain_effort_index"],
                 estimated_hours_with_contingency=ev.estimated_eva.with_contingency_h,
                 dtm_item_id=ev.dtm_used.get("item_id") if ev.dtm_used else None,
+                dtm_collection=ev.dtm_used.get("collection") if ev.dtm_used else None,
+                resolution_m=ev.dtm_used.get("resolution_m") if ev.dtm_used else None,
+                overview_factor_used=ev.dtm_used.get("overview_factor_used") if ev.dtm_used else None,
                 tradeoff_notes=notes,
             )
         )
