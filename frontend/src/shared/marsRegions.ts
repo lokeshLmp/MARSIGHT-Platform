@@ -70,6 +70,16 @@ export interface RegionalEnvironmentProfile {
   factors: EnvironmentalDatum[]
 }
 
+export interface RegionDtmRef {
+  itemId: string
+  collection: 'mro_hirise_socet_dtms' | 'mro_ctx_controlled_usgs_dtms'
+  label: string
+  resolutionLabel: string
+  centerCoord: MarsCoordinate
+  verticalReference: string
+  note?: string
+}
+
 export interface MarsRegionConfig {
   id: MarsRegionId
   name: string
@@ -81,14 +91,8 @@ export interface MarsRegionConfig {
   bbox: [number, number, number, number]
   extentLabel: string
   crsReference: string
-  primaryDtm: {
-    itemId: string
-    collection: 'mro_hirise_socet_dtms' | 'mro_ctx_controlled_usgs_dtms'
-    label: string
-    resolutionLabel: string
-    centerCoord: MarsCoordinate
-    verticalReference: string
-  }
+  primaryDtm: RegionDtmRef
+  alternateDtms?: RegionDtmRef[]
   categories: Record<ScientificCategoryId, RegionLayerCoverage[]>
   missingDataSummary: string[]
   scienceTargets: ScienceTarget[]
@@ -122,20 +126,41 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
     shortName: 'Jezero Crater',
     role: 'PRIMARY DEMONSTRATION MISSION',
     subtitle: 'Noachian paleolake delta basin along western Isidis Planitia margin',
-    center: { latDeg: 18.4627, lonDeg: 77.5228 },
+    center: { latDeg: 18.498, lonDeg: 77.402 },
     defaultHeightMeters: 165_000,
     bbox: [77.15, 18.2, 77.72, 18.75],
     extentLabel: '77.15°–77.72° E, 18.20°–18.75° N',
     crsReference:
       'STAC HiRISE DTMs use Mars (2015) Sphere / Ocentric Equirectangular (metre spacing); Trek mosaics use Mars 2000 Equirectangular.',
     primaryDtm: {
-      itemId: 'DTEEC_048842_1985_048908_1985_U01',
+      itemId: 'DTEEC_002387_1985_003798_1985_A01',
       collection: 'mro_hirise_socet_dtms',
-      label: 'Jezero Crater East / Delta · HiRISE DTM (~1.02 m/px)',
+      label: 'Jezero Three Forks / Neretva · HiRISE DTM (~1.02 m/px native)',
       resolutionLabel: '1.02 m/px',
-      centerCoord: { latDeg: 18.4627, lonDeg: 77.5228 },
+      centerCoord: { latDeg: 18.498, lonDeg: 77.402 },
       verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy)',
+      note: 'Production-verified strip intersecting Octavia E. Butler, Three Forks Delta, and Bright Angel Margin (4.08 m posting at 4× COG overview on multi-km routes).',
     },
+    alternateDtms: [
+      {
+        itemId: 'J10_048842_1986_XN_18N282W__J11_048908_1986_XN_18N282W',
+        collection: 'mro_ctx_controlled_usgs_dtms',
+        label: 'Jezero Basin Wide · CTX DTM Alternative (~20.12 m/px · lower resolution than HiRISE)',
+        resolutionLabel: '20.12 m/px',
+        centerCoord: { latDeg: 18.498, lonDeg: 77.402 },
+        verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (CTX ASP stereo control)',
+        note: 'Regional CTX (~20 m/px native) is ~20× coarser than native HiRISE and smooths local scarps/boulders; use only as broader corridor context (e.g., Western Rim).',
+      },
+      {
+        itemId: 'DTEEC_048842_1985_048908_1985_U01',
+        collection: 'mro_hirise_socet_dtms',
+        label: 'Jezero Crater East / Belva · HiRISE DTM (~1.02 m/px)',
+        resolutionLabel: '1.02 m/px',
+        centerCoord: { latDeg: 18.4627, lonDeg: 77.5228 },
+        verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy)',
+        note: 'Covers eastern delta and Belva margin only (partial/OOB west of ~77.46° E).',
+      },
+    ],
     categories: {
       optical: [
         {
@@ -258,8 +283,8 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         lonDeg: 77.4509,
         scientificObjective: 'Baseline comparison between crater-floor volcanic/igneous units and deltaic strata.',
         observationStatus: 'observed_in_dtm_or_mosaic',
-        supportingProducts: ['jez_hirise (0.25 m/px)', 'jez_ctx (6 m/px)', 'STAC DTEEC_045994_1985_046060_1985_U01 vicinity'],
-        provenanceNote: 'Coordinate observed inside Mars Trek Jezero HiRISE 25 cm orthomosaic.',
+        supportingProducts: ['DTEEC_002387_1985_003798_1985_A01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)', 'jez_ctx (6 m/px)'],
+        provenanceNote: 'Coordinate observed inside Mars Trek Jezero HiRISE 25 cm orthomosaic and DTEEC_002387 STAC strip.',
         sourceUrl: 'https://mars.nasa.gov/mars2020/',
       },
       {
@@ -284,8 +309,8 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         lonDeg: 77.402,
         scientificObjective: 'Examine depositional foresets, grain-size transitions, and slope stability onto delta top.',
         observationStatus: 'observed_in_dtm_or_mosaic',
-        supportingProducts: ['jez_hirise (0.25 m/px)', 'jez_ctx (6 m/px)'],
-        provenanceNote: 'Observed in Jezero HiRISE & CTX mosaics; check STAC intersection for pixel DTM availability.',
+        supportingProducts: ['DTEEC_002387_1985_003798_1985_A01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)', 'jez_ctx (6 m/px)'],
+        provenanceNote: 'Observed in Jezero HiRISE & CTX mosaics and directly sampled inside DTEEC_002387 (4.08 m overview).',
         sourceUrl: 'https://mars.nasa.gov/mars2020/',
       },
       {
@@ -297,8 +322,8 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         lonDeg: 77.362,
         scientificObjective: 'Evaluate channel-cut relief and exposed light-toned sedimentary beds along Neretva Vallis.',
         observationStatus: 'observed_in_dtm_or_mosaic',
-        supportingProducts: ['jez_hirise (0.25 m/px)', 'mro_ctx_controlled_usgs_dtms'],
-        provenanceNote: 'Covered by Jezero HiRISE optical mosaic; check STAC for local stereo DTM elevation coverage.',
+        supportingProducts: ['DTEEC_002387_1985_003798_1985_A01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)', 'J10_048842 CTX DTM (~20 m/px)'],
+        provenanceNote: 'Covered by Jezero HiRISE optical mosaic and DTEEC_002387 elevation strip (plus broader CTX context).',
         sourceUrl: 'https://mars.nasa.gov/mars2020/',
       },
       {
@@ -319,20 +344,21 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
       {
         id: 'jez-alt-delta-climb',
         regionId: 'jezero',
-        name: 'Route A · Belva DTM Corridor to Three Forks',
-        summary: 'Traverses from Eastern Delta DTM coverage (DTEEC_048842) toward Butler & Three Forks to illustrate mixed DTM evaluation.',
+        name: 'Route A · Butler to Bright Angel (HiRISE DTEEC_002387)',
+        summary:
+          'Primary demonstration traverse inside DTEEC_002387_1985_003798_1985_A01 (6.61 km; 100% sampled coverage at 120 m spacing / 4.08 m overview, Elevated terrain concern at 15.6° peak slope).',
         waypoints: [
-          { label: 'Belva Margin (DTM Center)', latDeg: 18.4627, lonDeg: 77.5228, targetId: 'jez-belva-scarp' },
-          { label: 'Delta Mid-Shelf', latDeg: 18.455, lonDeg: 77.485 },
           { label: 'Octavia E. Butler Site', latDeg: 18.4446, lonDeg: 77.4509, targetId: 'jez-butler-site' },
           { label: 'Three Forks Delta', latDeg: 18.498, lonDeg: 77.402, targetId: 'jez-three-forks' },
+          { label: 'Bright Angel Margin', latDeg: 18.514, lonDeg: 77.362, targetId: 'jez-neretva-bright-angel' },
         ],
       },
       {
         id: 'jez-alt-rim-ascent',
         regionId: 'jezero',
-        name: 'Route B · Direct Neretva Channel to Rim Candidate',
-        summary: 'Connects Three Forks through Neretva Vallis toward the Western Rim Candidate target.',
+        name: 'Route B · Three Forks to Western Rim (CTX Alt)',
+        summary:
+          'Extends west of DTEEC_002387 toward the Western Rim Candidate (5.65 km): partial coverage on HiRISE (58% sampled; 17 OOB / 4 NoData), full sampled context only on lower-res ~20 m/px CTX J10_048842.',
         waypoints: [
           { label: 'Three Forks Delta', latDeg: 18.498, lonDeg: 77.402, targetId: 'jez-three-forks' },
           { label: 'Bright Angel Margin', latDeg: 18.514, lonDeg: 77.362, targetId: 'jez-neretva-bright-angel' },

@@ -142,7 +142,7 @@ export function MissionPlanner({
   const [coverageError, setCoverageError] = useState<string | null>(null)
 
   // P0.3 Route Terrain Evaluation State
-  const [useExplicitDtm, setUseExplicitDtm] = useState(true)
+  const [selectedDtmKey, setSelectedDtmKey] = useState<string>('primary')
   const [sampleIntervalM, setSampleIntervalM] = useState('120')
   const [slopeConcernDeg, setSlopeConcernDeg] = useState('15')
   const [evalBusy, setEvalBusy] = useState(false)
@@ -170,9 +170,19 @@ export function MissionPlanner({
     return { speed, shift, reserve, distanceKm, rawHours, effectiveHours, solsRequired }
   }, [summary.totalDistanceMeters, evaSpeedKmh, evaShiftHours, powerMarginPct, routeEvaluation])
 
+  const availableDtms = useMemo(
+    () => [activeRegion.primaryDtm, ...(activeRegion.alternateDtms ?? [])],
+    [activeRegion.primaryDtm, activeRegion.alternateDtms],
+  )
+  const selectedDtm = useMemo(() => {
+    if (selectedDtmKey === 'auto') return null
+    return availableDtms.find((d) => d.itemId === selectedDtmKey) ?? activeRegion.primaryDtm
+  }, [availableDtms, activeRegion.primaryDtm, selectedDtmKey])
+
   function handleRegionSwitch(nextId: MarsRegionId) {
     const nextRegion = getMarsRegionById(nextId)
     onSelectRegion(nextId)
+    setSelectedDtmKey('primary')
     setLatInput(nextRegion.center.latDeg.toFixed(4))
     setLonInput(nextRegion.center.lonDeg.toFixed(4))
     setCoverage(null)
@@ -274,9 +284,9 @@ export function MissionPlanner({
       const res = await evaluateRouteTerrain({
         route_name: `${activeRegion.shortName} Active Marswalk`,
         waypoints: waypoints.map((w) => ({ label: w.label, lat_deg: w.latDeg, lon_deg: w.lonDeg })),
-        dtm_item_id: useExplicitDtm ? activeRegion.primaryDtm.itemId : null,
-        dtm_collection: normalizeCogCollection(activeRegion.primaryDtm.collection),
-        auto_discover_dtm: !useExplicitDtm,
+        dtm_item_id: selectedDtm ? selectedDtm.itemId : null,
+        dtm_collection: normalizeCogCollection(selectedDtm ? selectedDtm.collection : activeRegion.primaryDtm.collection),
+        auto_discover_dtm: selectedDtm === null,
         sample_interval_m: Math.max(10, Math.min(1000, Number(sampleIntervalM) || 120)),
         nominal_speed_kmh: evaSimulation.speed,
         slope_concern_deg: Math.max(2, Math.min(45, Number(slopeConcernDeg) || 15)),
@@ -299,9 +309,9 @@ export function MissionPlanner({
       const payload = activeRegion.routeAlternatives.slice(0, 4).map((alt) => ({
         route_name: alt.name,
         waypoints: alt.waypoints.map((w) => ({ label: w.label, lat_deg: w.latDeg, lon_deg: w.lonDeg })),
-        dtm_item_id: useExplicitDtm ? activeRegion.primaryDtm.itemId : null,
-        dtm_collection: normalizeCogCollection(activeRegion.primaryDtm.collection),
-        auto_discover_dtm: !useExplicitDtm,
+        dtm_item_id: selectedDtm ? selectedDtm.itemId : null,
+        dtm_collection: normalizeCogCollection(selectedDtm ? selectedDtm.collection : activeRegion.primaryDtm.collection),
+        auto_discover_dtm: selectedDtm === null,
         sample_interval_m: Math.max(10, Math.min(1000, Number(sampleIntervalM) || 120)),
         nominal_speed_kmh: evaSimulation.speed,
         slope_concern_deg: Math.max(2, Math.min(45, Number(slopeConcernDeg) || 15)),
@@ -362,7 +372,7 @@ export function MissionPlanner({
         ? [
             `- Overall Classification: **${routeEvaluation.overall_classification}**`,
             `- DTM Analyzed: ${routeEvaluation.dtm_used ? `${routeEvaluation.dtm_used.item_id} (${routeEvaluation.dtm_used.collection}, effective posting ~${routeEvaluation.dtm_used.resolution_m ?? 'unknown'} m)` : 'None (Not evaluated)'}`,
-            `- Valid Elevation Coverage: ${(routeEvaluation.coverage_fraction * 100).toFixed(1)}% (${routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/${routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} samples)`,
+            `- Valid Sampled Coverage: ${(routeEvaluation.coverage_fraction * 100).toFixed(1)}% (${routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/${routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} samples · sampled points do not certify continuous corridor coverage)`,
             `- Elevation Gain / Loss: ${routeEvaluation.cost_breakdown.measured_terrain.elevation_gain_m ?? 'N/A'} m gain / ${routeEvaluation.cost_breakdown.measured_terrain.elevation_loss_m ?? 'N/A'} m loss`,
             `- Slope Range: mean ${routeEvaluation.cost_breakdown.measured_terrain.mean_slope_deg ?? 'N/A'}° · peak ${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg ?? 'N/A'}°`,
             `- Terrain Effort Index: ${routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index ?? 'N/A'}`,
@@ -393,6 +403,7 @@ export function MissionPlanner({
         : '- Add ≥2 waypoints to compute illustrative EVA timing.',
       '',
       '## 7. Provenance & Outstanding Operational Risks',
+      `- Evaluated DTM Source: ${selectedDtm ? `${selectedDtm.itemId} (${selectedDtm.collection}, ${selectedDtm.resolutionLabel})` : 'STAC Auto-discovery'}`,
       `- Primary Reference DTM: ${activeRegion.primaryDtm.itemId} (${activeRegion.primaryDtm.verticalReference})`,
       `- Latest Terrain Explorer Window: ${latestTerrainWindow ? `${latestTerrainWindow.item_id ?? latestTerrainWindow.product?.item_id} (max slope ${latestTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°)` : 'None sampled'}`,
       '- Unobserved hazards: sub-pixel boulders (<1–20 m), regolith bearing strength, dust cohesion, and subsurface stability.',
@@ -407,6 +418,7 @@ export function MissionPlanner({
     waypoints,
     summary,
     routeEvaluation,
+    selectedDtm,
     coverage,
     hiriseCount,
     ctxCount,
@@ -704,15 +716,32 @@ export function MissionPlanner({
 
           {/* Real COG Route Evaluation Controls */}
           <div className="route-eval-controls">
-            <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--muted)' }}>
-              <input
-                type="checkbox"
-                checked={useExplicitDtm}
-                onChange={(e) => setUseExplicitDtm(e.target.checked)}
-              />
-              <span>
-                Use region primary DTM (<code>{activeRegion.primaryDtm.itemId}</code>) vs auto-discover STAC
-              </span>
+            <label className="eval-dtm-select-label">
+              <span>DTM evaluation source (sent identically to API)</span>
+              <select
+                className="eval-dtm-select"
+                value={selectedDtmKey === 'primary' ? activeRegion.primaryDtm.itemId : selectedDtmKey}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setSelectedDtmKey(val === activeRegion.primaryDtm.itemId ? 'primary' : val)
+                  setRouteEvaluation(null)
+                  setComparisonResult(null)
+                }}
+              >
+                {availableDtms.map((dtm, idx) => (
+                  <option key={dtm.itemId} value={dtm.itemId}>
+                    {idx === 0 ? 'Primary · ' : 'Alt · '}
+                    {dtm.itemId} ({dtm.collection === 'mro_ctx_controlled_usgs_dtms' ? 'CTX' : 'HiRISE'} {dtm.resolutionLabel})
+                  </option>
+                ))}
+                <option value="auto">Auto-discover intersecting DTM via USGS STAC</option>
+              </select>
+              {selectedDtm?.note && <small className="eval-dtm-note">{selectedDtm.note}</small>}
+              {selectedDtm && (
+                <small className="eval-dtm-note">
+                  Datum: {selectedDtm.verticalReference}
+                </small>
+              )}
             </label>
             <div className="eval-inputs-row">
               <label>
@@ -794,7 +823,7 @@ export function MissionPlanner({
                           : ''
                       })`
                     : ''}{' '}
-                  · Valid coverage <strong>{(routeEvaluation.coverage_fraction * 100).toFixed(1)}%</strong> ·{' '}
+                  · Sampled coverage <strong>{(routeEvaluation.coverage_fraction * 100).toFixed(1)}%</strong> ({routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/{routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} pts; ≠ continuous corridor coverage) ·{' '}
                   {routeEvaluation.processing_ms.toFixed(0)} ms
                 </small>
               </div>

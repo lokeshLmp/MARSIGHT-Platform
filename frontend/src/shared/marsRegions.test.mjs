@@ -17,6 +17,20 @@ test('multi-region registry defines Jezero primary, Gale, and South Polar with h
     }
   }
 
+  // Jezero default must align with production-verified DTEEC_002387 and expose CTX as explicitly lower-res alternative
+  assert.equal(MARS_REGIONS.jezero.primaryDtm.itemId, 'DTEEC_002387_1985_003798_1985_A01')
+  assert.equal(MARS_REGIONS.jezero.primaryDtm.collection, 'mro_hirise_socet_dtms')
+  const ctxAlt = MARS_REGIONS.jezero.alternateDtms?.find(
+    (d) => d.itemId === 'J10_048842_1986_XN_18N282W__J11_048908_1986_XN_18N282W',
+  )
+  assert.ok(ctxAlt, 'Jezero must keep CTX alternative DTM registered')
+  assert.equal(ctxAlt.collection, 'mro_ctx_controlled_usgs_dtms')
+  assert.match(ctxAlt.label.toLowerCase(), /lower resolution|coarser/)
+  assert.deepEqual(
+    MARS_REGIONS.jezero.routeAlternatives[0].waypoints.map((w) => w.targetId),
+    ['jez-butler-site', 'jez-three-forks', 'jez-neretva-bright-angel'],
+  )
+
   // South Polar must explicitly declare THEMIS IR and CTX DTM unavailability
   assert.equal(
     MARS_REGIONS['south-polar'].categories.thermal.some((item) => item.status === 'unavailable'),

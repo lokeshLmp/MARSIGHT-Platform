@@ -618,6 +618,32 @@
   overflow-wrap: anywhere;
 }
 
+.eval-dtm-select-label {
+  display: grid;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.eval-dtm-select {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.eval-dtm-note {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .eval-inputs-row {
   display: grid;
   grid-template-columns: 1fr 1fr auto;

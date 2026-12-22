@@ -37,9 +37,21 @@ export type CogAnalysisTarget = {
 
 const PRESET_COG_TARGETS: CogAnalysisTarget[] = [
   {
+    itemId: 'DTEEC_002387_1985_003798_1985_A01',
+    collection: 'mro_hirise_socet_dtms',
+    label: 'Jezero Three Forks / Neretva · HiRISE (1.02 m/px)',
+    centerCoord: { latDeg: 18.498, lonDeg: 77.402 },
+  },
+  {
+    itemId: 'J10_048842_1986_XN_18N282W__J11_048908_1986_XN_18N282W',
+    collection: 'mro_ctx_controlled_usgs_dtms',
+    label: 'Jezero Basin Wide · CTX Alt (~20.12 m/px, coarser than HiRISE)',
+    centerCoord: { latDeg: 18.498, lonDeg: 77.402 },
+  },
+  {
     itemId: 'DTEEC_048842_1985_048908_1985_U01',
     collection: 'mro_hirise_socet_dtms',
-    label: 'Jezero Crater East / Delta · HiRISE (1.02 m/px)',
+    label: 'Jezero Crater East / Belva · HiRISE (1.02 m/px)',
     centerCoord: { latDeg: 18.4627, lonDeg: 77.5228 },
   },
   {
