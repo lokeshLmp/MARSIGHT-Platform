@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
+import {
+  CATEGORY_META,
+  getMarsRegionById,
+  ORDERED_MARS_REGIONS,
+  type CoverageStatus,
+  type MarsRegionId,
+  type ScienceTarget,
+  type ScientificCategoryId,
+} from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import {
   GEOLOGY_OVERLAY_LAYER,
@@ -28,6 +37,13 @@ export type MarsRegionPreset = {
   heightMeters: number
   referenceUrl?: string
   referenceLabel?: string
+}
+
+const COVERAGE_STATUS_LABEL: Record<CoverageStatus, string> = {
+  available: 'AVAILABLE',
+  bounded: 'BOUNDED',
+  metadata_only: 'METADATA ONLY',
+  unavailable: 'UNAVAILABLE',
 }
 
 export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
@@ -131,6 +147,8 @@ function clampViewportBox(bounds: [number, number, number, number]): {
 }
 
 export function MarsIntelligencePanel({
+  activeRegionId,
+  onSelectRegion,
   selectedCoord,
   basemapLayer,
   onBasemapLayerChange,
@@ -141,13 +159,19 @@ export function MarsIntelligencePanel({
   showGeologyOverlay,
   onShowGeologyOverlayChange,
   geologyAvailable,
+  geologyAlpha,
+  onGeologyAlphaChange,
   explorationLevel,
   cameraAltitudeKm,
   activePrimaryLayer,
   viewportEvent,
   selectedFootprintId,
   activeCogOverlay,
+  cogOverlayAlpha,
+  onCogOverlayAlphaChange,
   onToggleCogOverlay,
+  selectedScienceTarget,
+  onSelectScienceTarget,
   connectivity,
   onSelectPreset,
   onAddWaypointFromMap,
@@ -156,6 +180,8 @@ export function MarsIntelligencePanel({
   onInspectInCatalogue,
   onAnalyzeCogInTerrain,
 }: {
+  activeRegionId: MarsRegionId
+  onSelectRegion: (regionId: MarsRegionId) => void
   selectedCoord: MarsCoordinate | null
   basemapLayer: MarsBasemapLayerId
   onBasemapLayerChange: (layer: MarsBasemapLayerId) => void
@@ -166,22 +192,29 @@ export function MarsIntelligencePanel({
   showGeologyOverlay: boolean
   onShowGeologyOverlayChange: (show: boolean) => void
   geologyAvailable: boolean
+  geologyAlpha: number
+  onGeologyAlphaChange: (alpha: number) => void
   explorationLevel: ExplorationLevelId
   cameraAltitudeKm: number
   activePrimaryLayer: MarsLayerDefinition
   viewportEvent: ViewportExploreEvent | null
   selectedFootprintId: string | null
   activeCogOverlay: ActiveCogOverlaySpec | null
+  cogOverlayAlpha: number
+  onCogOverlayAlphaChange: (alpha: number) => void
   onToggleCogOverlay?: (item: DatasetItem, mode: 'hillshade' | 'elevation_relief') => void
+  selectedScienceTarget?: ScienceTarget | null
+  onSelectScienceTarget?: (target: ScienceTarget) => void
   connectivity: ConnectivitySnapshot & { retry: () => void }
   onSelectPreset: (target: GlobeFocusTarget) => void
-  onAddWaypointFromMap: (coord: MarsCoordinate) => void
+  onAddWaypointFromMap: (coord: MarsCoordinate, label?: string) => void
   onFootprintsDiscovered: (footprints: GlobeFootprint[]) => void
   onSelectFootprintItem: (key: string | null) => void
   onInspectInCatalogue: (bbox: string) => void
   onAnalyzeCogInTerrain: (item: { itemId: string; collection: string; bbox?: number[] | null }) => void
 }) {
   const [activePresetId, setActivePresetId] = useState<string | null>('jezero-crater')
+  const [activeCategory, setActiveCategory] = useState<ScientificCategoryId>('optical')
   const [autoDiscoverViewport, setAutoDiscoverViewport] = useState(true)
   const [discovering, setDiscovering] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
@@ -203,6 +236,7 @@ export function MarsIntelligencePanel({
     Math.min(90, coord.latDeg + 1.5).toFixed(3),
   ].join(',')
 
+  const activeRegion = getMarsRegionById(activeRegionId)
   const activePreset = MARS_REGION_PRESETS.find((p) => p.id === activePresetId) ?? null
   const levelMeta = EXPLORATION_LEVEL_META[explorationLevel]
   const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'
@@ -359,6 +393,164 @@ export function MarsIntelligencePanel({
         footprints, and jump into quantitative COG terrain analysis.
       </p>
 
+      {/* Multi-Region Exploration Switcher & 4-Category Scientific Matrix (P0.1) */}
+      <div className="intel-coord-box" aria-label="Mission region and scientific layers">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <span className="eyebrow warm">EXPLORATION REGION MATRIX</span>
+          <span style={{ fontSize: 9.5, color: 'var(--green)', fontWeight: 700 }}>{activeRegion.role}</span>
+        </div>
+
+        <div className="layer-switch" style={{ marginTop: 8 }} role="group" aria-label="Select mission region">
+          {ORDERED_MARS_REGIONS.map((region) => (
+            <button
+              key={region.id}
+              type="button"
+              className={activeRegionId === region.id ? 'selected' : ''}
+              aria-pressed={activeRegionId === region.id}
+              onClick={() => {
+                onSelectRegion(region.id)
+                void executeDiscovery({
+                  queryBbox: region.bbox.join(','),
+                  collection: 'all_with_obs',
+                  limit: 6,
+                  wrapAntimeridian: false,
+                  sourceLabel: `${region.shortName} extent`,
+                })
+              }}
+            >
+              {region.shortName}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ marginTop: 8, fontSize: 11, lineHeight: 1.45, color: 'var(--muted)' }}>
+          <strong style={{ display: 'block', color: 'var(--text)', fontSize: 12 }}>{activeRegion.name}</strong>
+          <span>{activeRegion.extentLabel} · </span>
+          <span style={{ color: 'var(--cool)' }}>{activeRegion.primaryDtm.itemId}</span>
+        </div>
+
+        <div className="layer-switch" style={{ marginTop: 8 }} role="tablist" aria-label="Scientific data categories">
+          {(Object.keys(CATEGORY_META) as ScientificCategoryId[]).map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === cat}
+              className={activeCategory === cat ? 'selected' : ''}
+              onClick={() => setActiveCategory(cat)}
+            >
+              {cat[0].toUpperCase() + cat.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+          <small style={{ color: 'var(--faint)', fontSize: 10.5 }}>{CATEGORY_META[activeCategory].description}</small>
+          {activeRegion.categories[activeCategory].map((layerItem) => (
+            <div
+              key={layerItem.id}
+              style={{
+                padding: '7px 9px',
+                border: '1px solid var(--line)',
+                borderRadius: 6,
+                background: 'var(--panel-raised)',
+                fontSize: 11,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'baseline' }}>
+                <strong style={{ color: 'var(--text)', fontSize: 11.5 }}>{layerItem.title}</strong>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    color:
+                      layerItem.status === 'available'
+                        ? 'var(--green)'
+                        : layerItem.status === 'unavailable'
+                          ? 'var(--accent)'
+                          : 'var(--amber)',
+                  }}
+                >
+                  {COVERAGE_STATUS_LABEL[layerItem.status]}
+                </span>
+              </div>
+              <small style={{ display: 'block', color: 'var(--cool)', marginTop: 2 }}>
+                {layerItem.instrument} · {layerItem.resolutionLabel}
+              </small>
+              <small style={{ display: 'block', color: 'var(--muted)', marginTop: 2 }}>{layerItem.coverageNote}</small>
+              <small style={{ display: 'block', color: 'var(--faint)', marginTop: 2 }}>{layerItem.limitation}</small>
+              {layerItem.status !== 'unavailable' && (layerItem.basemapId || layerItem.isGeologyOverlay || layerItem.stacCollection) && (
+                <div style={{ marginTop: 5, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {layerItem.basemapId && (
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      style={{ minHeight: 24, padding: '2px 8px', fontSize: 10.5 }}
+                      onClick={() => {
+                        if (layerItem.basemapId === 'themis_day_ir') {
+                          onExplorationModeChange('auto')
+                          onRegionalStyleChange('thermal')
+                        } else if (layerItem.basemapId === 'mola_hrsc_blend') {
+                          onExplorationModeChange('auto')
+                          onRegionalStyleChange('topography')
+                        } else {
+                          onExplorationModeChange('manual')
+                          onBasemapLayerChange(layerItem.basemapId!)
+                        }
+                      }}
+                    >
+                      Activate perspective
+                    </button>
+                  )}
+                  {layerItem.isGeologyOverlay && (
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={!geologyAvailable}
+                      style={{ minHeight: 24, padding: '2px 8px', fontSize: 10.5 }}
+                      onClick={() => onShowGeologyOverlayChange(!showGeologyOverlay)}
+                    >
+                      {showGeologyOverlay ? 'Hide geology' : 'Overlay SIM 3292'}
+                    </button>
+                  )}
+                  {layerItem.stacCollection && (
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={discovering}
+                      style={{ minHeight: 24, padding: '2px 8px', fontSize: 10.5 }}
+                      onClick={() =>
+                        void executeDiscovery({
+                          queryBbox: activeRegion.bbox.join(','),
+                          collection: layerItem.stacCollection!,
+                          limit: 8,
+                          wrapAntimeridian: false,
+                          sourceLabel: `${activeRegion.shortName} · ${layerItem.instrument}`,
+                        })
+                      }
+                    >
+                      Discover in STAC
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <details style={{ marginTop: 8, fontSize: 11, color: 'var(--muted)' }}>
+          <summary style={{ cursor: 'pointer', color: 'var(--amber)' }}>
+            Region coverage gaps &amp; CRS ({activeRegion.missingDataSummary.length})
+          </summary>
+          <p style={{ margin: '6px 0 4px', color: 'var(--cool)' }}>{activeRegion.crsReference}</p>
+          <ul style={{ margin: 0, paddingLeft: 16, display: 'grid', gap: 3 }}>
+            {activeRegion.missingDataSummary.map((gap, i) => (
+              <li key={i}>{gap}</li>
+            ))}
+          </ul>
+        </details>
+      </div>
+
       {/* Progressive L1-L4 Exploration Control */}
       <div className="intel-coord-box">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -475,6 +667,36 @@ export function MarsIntelligencePanel({
           </span>
         </label>
 
+        {showGeologyOverlay && geologyAvailable && (
+          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6, fontSize: 11, color: 'var(--muted)' }}>
+            <span>Geology opacity ({Math.round(geologyAlpha * 100)}%)</span>
+            <input
+              type="range"
+              min="0.1"
+              max="0.95"
+              step="0.05"
+              value={geologyAlpha}
+              onChange={(e) => onGeologyAlphaChange(Number(e.target.value))}
+              aria-label="Geology overlay opacity"
+            />
+          </label>
+        )}
+
+        {activeCogOverlay && (
+          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6, fontSize: 11, color: 'var(--muted)' }}>
+            <span>COG overlay opacity ({Math.round(cogOverlayAlpha * 100)}%)</span>
+            <input
+              type="range"
+              min="0.15"
+              max="1"
+              step="0.05"
+              value={cogOverlayAlpha}
+              onChange={(e) => onCogOverlayAlphaChange(Number(e.target.value))}
+              aria-label="COG terrain overlay opacity"
+            />
+          </label>
+        )}
+
         <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--line)', fontSize: 11, lineHeight: 1.45 }}>
           <strong style={{ display: 'block', fontSize: 12 }}>
             {activePrimaryLayer.label} ({activePrimaryLayer.resolutionLabel})
@@ -540,6 +762,25 @@ export function MarsIntelligencePanel({
           <button type="button" className="secondary-action" onClick={() => onAddWaypointFromMap(coord)}>
             + Add to route
           </button>
+        </div>
+        <div
+          aria-label="Map symbology legend"
+          style={{
+            marginTop: 10,
+            paddingTop: 8,
+            borderTop: '1px solid var(--line)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '5px 10px',
+            fontSize: 10.5,
+            color: 'var(--muted)',
+          }}
+        >
+          <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#f27554', marginRight: 4 }} />HiRISE DTM</span>
+          <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#74a9c8', marginRight: 4 }} />CTX DTM</span>
+          <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#a58fd8', marginRight: 4 }} />Optical Strip</span>
+          <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: '#73c6a3', marginRight: 4 }} />Observed Target</span>
+          <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: '#e2a45b', marginRight: 4 }} />Candidate Target</span>
         </div>
       </div>
 
@@ -737,6 +978,68 @@ export function MarsIntelligencePanel({
           )}
         </div>
       )}
+
+      {/* Science Targets in Active Region (P1.1) */}
+      <div className="intel-coord-box" aria-label={`Science targets for ${activeRegion.shortName}`}>
+        <span className="eyebrow">SCIENCE TARGETS · {activeRegion.shortName.toUpperCase()}</span>
+        <div className="site-preset-list" style={{ marginTop: 8 }}>
+          {activeRegion.scienceTargets.map((target) => {
+            const isSelectedTarget = selectedScienceTarget?.id === target.id
+            const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
+            return (
+              <div
+                key={target.id}
+                className={`site-preset-btn ${isSelectedTarget ? 'active' : ''}`}
+                style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5 }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
+                  <div>
+                    <strong>{target.name}</strong>
+                    <small>
+                      <span style={{ color: isObserved ? 'var(--green)' : 'var(--amber)' }}>
+                        {isObserved ? 'OBSERVED' : 'CANDIDATE'}
+                      </span>{' '}
+                      · {target.featureType}
+                    </small>
+                  </div>
+                  <span>
+                    {target.latDeg.toFixed(3)}°, {target.lonDeg.toFixed(3)}°
+                  </span>
+                </div>
+                <small style={{ color: 'var(--muted)' }}>{target.scientificObjective}</small>
+                <small style={{ color: 'var(--faint)' }}>{target.provenanceNote}</small>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    style={{ minHeight: 24, padding: '2px 8px', fontSize: 10.5 }}
+                    onClick={() => {
+                      onSelectScienceTarget?.(target)
+                      onSelectPreset({
+                        latDeg: target.latDeg,
+                        lonDeg: target.lonDeg,
+                        heightMeters: 45_000,
+                        label: target.name,
+                        seq: Date.now(),
+                      })
+                    }}
+                  >
+                    Fly to target
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    style={{ minHeight: 24, padding: '2px 8px', fontSize: 10.5 }}
+                    onClick={() => onAddWaypointFromMap({ latDeg: target.latDeg, lonDeg: target.lonDeg }, target.name)}
+                  >
+                    + Marswalk waypoint
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
 
       {/* Exploration & Rover Reference Sites */}
       <div>

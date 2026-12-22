@@ -24,6 +24,7 @@ import {
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { apiUrl } from '../shared/apiClient'
+import type { ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { MarsightMark } from '../shared/ui/MarsightMark'
 import {
@@ -114,8 +115,11 @@ export type MarsGlobeProps = {
   regionalStyle?: RegionalStyleId
   showGeologyOverlay?: boolean
   geologyAvailable?: boolean
+  geologyAlpha?: number
   activeCogOverlay?: ActiveCogOverlaySpec | null
+  cogOverlayAlpha?: number
   landmarks?: MarsLandmark[]
+  scienceTargets?: ScienceTarget[]
   footprints?: GlobeFootprint[]
   routeWaypoints?: GlobeRouteWaypoint[]
   focusTarget?: GlobeFocusTarget | null
@@ -124,6 +128,7 @@ export type MarsGlobeProps = {
   onCoordinateHover?: (coord: MarsCoordinate | null) => void
   onFootprintSelect?: (footprint: GlobeFootprint) => void
   onLandmarkSelect?: (landmark: MarsLandmark) => void
+  onScienceTargetSelect?: (target: ScienceTarget) => void
   onViewportExplore?: (event: ViewportExploreEvent) => void
   onLayerStateChange?: (state: {
     level: ExplorationLevelId
@@ -198,8 +203,11 @@ export function MarsGlobe({
   regionalStyle = 'optical',
   showGeologyOverlay = false,
   geologyAvailable = false,
+  geologyAlpha = 0.42,
   activeCogOverlay = null,
+  cogOverlayAlpha = 0.85,
   landmarks = [],
+  scienceTargets = [],
   footprints = [],
   routeWaypoints = [],
   focusTarget = null,
@@ -208,6 +216,7 @@ export function MarsGlobe({
   onCoordinateHover,
   onFootprintSelect,
   onLandmarkSelect,
+  onScienceTargetSelect,
   onViewportExplore,
   onLayerStateChange,
   onModeChange,
@@ -230,6 +239,7 @@ export function MarsGlobe({
   const onHoverRef = useRef(onCoordinateHover)
   const onFootprintSelectRef = useRef(onFootprintSelect)
   const onLandmarkSelectRef = useRef(onLandmarkSelect)
+  const onScienceTargetSelectRef = useRef(onScienceTargetSelect)
   const onViewportExploreRef = useRef(onViewportExplore)
   const onLayerStateChangeRef = useRef(onLayerStateChange)
 
@@ -273,9 +283,10 @@ export function MarsGlobe({
     onHoverRef.current = onCoordinateHover
     onFootprintSelectRef.current = onFootprintSelect
     onLandmarkSelectRef.current = onLandmarkSelect
+    onScienceTargetSelectRef.current = onScienceTargetSelect
     onViewportExploreRef.current = onViewportExplore
     onLayerStateChangeRef.current = onLayerStateChange
-  }, [onCoordinateSelect, onCoordinateHover, onFootprintSelect, onLandmarkSelect, onViewportExplore, onLayerStateChange])
+  }, [onCoordinateSelect, onCoordinateHover, onFootprintSelect, onLandmarkSelect, onScienceTargetSelect, onViewportExplore, onLayerStateChange])
 
   const layerStack = useMemo(
     () =>
@@ -542,8 +553,9 @@ export function MarsGlobe({
           | undefined
         const pickedFp = pickedObj?.id?.properties?.marsightFootprint?.getValue?.() as GlobeFootprint | undefined
         const pickedLm = pickedObj?.id?.properties?.marsightLandmark?.getValue?.() as MarsLandmark | undefined
+        const pickedTarget = pickedObj?.id?.properties?.marsightScienceTarget?.getValue?.() as ScienceTarget | undefined
         hoveredFootprintIdRef.current = pickedFp ? pickedFp.id : null
-        canvas.style.cursor = pickedFp || pickedLm ? 'pointer' : ''
+        canvas.style.cursor = pickedFp || pickedLm || pickedTarget ? 'pointer' : ''
 
         const picked = activeViewer.camera.pickEllipsoid(movement.endPosition, MARS_ELLIPSOID, cameraScratch)
         if (picked) {
@@ -575,6 +587,11 @@ export function MarsGlobe({
           const lmProp = entity.properties.marsightLandmark?.getValue?.() as MarsLandmark | undefined
           if (lmProp) {
             onLandmarkSelectRef.current?.(lmProp)
+            return
+          }
+          const targetProp = entity.properties.marsightScienceTarget?.getValue?.() as ScienceTarget | undefined
+          if (targetProp) {
+            onScienceTargetSelectRef.current?.(targetProp)
             return
           }
         }
@@ -721,7 +738,7 @@ export function MarsGlobe({
 
       if (layer) {
         layer.show = shouldShow && !errorTracker.isSuppressed(id)
-        layer.alpha = def.defaultAlpha ?? 1.0
+        layer.alpha = id === GEOLOGY_OVERLAY_LAYER.id ? Math.max(0.1, Math.min(1, geologyAlpha)) : (def.defaultAlpha ?? 1.0)
       }
     }
 
@@ -752,7 +769,7 @@ export function MarsGlobe({
     if (!layerStack.orderedLayerIds.some((id) => errorTracker.isSuppressed(id))) {
       setLayerWarning(null)
     }
-  }, [layerStack])
+  }, [layerStack, geologyAlpha])
 
   // Manage optional bounded COG preview overlay (SingleTileImageryProvider)
   useEffect(() => {
@@ -806,7 +823,7 @@ export function MarsGlobe({
             return
           }
           const layer = viewer.imageryLayers.addImageryProvider(provider)
-          layer.alpha = 0.85
+          layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlpha))
           cogOverlayLayerRef.current = { key: desiredKey, layer }
           viewer.imageryLayers.raiseToTop(layer)
         } catch {
@@ -825,10 +842,11 @@ export function MarsGlobe({
       }
     } else {
       cogOverlayLayerRef.current.layer.show = true
+      cogOverlayLayerRef.current.layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlpha))
       viewer.imageryLayers.raiseToTop(cogOverlayLayerRef.current.layer)
     }
     return undefined
-  }, [activeCogOverlay, mode])
+  }, [activeCogOverlay, mode, cogOverlayAlpha])
 
   // Render STAC dataset footprints, curated landmarks, waypoints, and selected coordinate in Mars Map mode
   useEffect(() => {
@@ -958,6 +976,33 @@ export function MarsGlobe({
       })
     }
 
+    for (const target of scienceTargets) {
+      const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
+      const targetColor = Color.fromCssColorString(isObserved ? '#73c6a3' : '#e2a45b')
+      const targetEntity = viewer.entities.add({
+        name: target.name,
+        position: Cartesian3.fromDegrees(target.lonDeg, target.latDeg, 4800, MARS_ELLIPSOID),
+        properties: { marsightScienceTarget: target },
+        point: {
+          pixelSize: 8,
+          color: targetColor,
+          outlineColor: Color.fromCssColorString('#080a0f'),
+          outlineWidth: 1.75,
+          distanceDisplayCondition: new DistanceDisplayCondition(0, 1_400_000),
+        },
+        label: {
+          text: target.name.split('/')[0].trim(),
+          font: '11px Inter, sans-serif',
+          fillColor: Color.fromCssColorString(isObserved ? '#d6f5e8' : '#fae3c2'),
+          showBackground: true,
+          backgroundColor: Color.fromCssColorString('#0b0d13').withAlpha(0.84),
+          pixelOffset: new Cartesian2(0, -15),
+          distanceDisplayCondition: new DistanceDisplayCondition(0, 750_000),
+        },
+      })
+      overlayEntitiesRef.current.push(targetEntity)
+    }
+
     if (selectedCoordinate) {
       const marker = viewer.entities.add({
         position: Cartesian3.fromDegrees(selectedCoordinate.lonDeg, selectedCoordinate.latDeg, 5000, MARS_ELLIPSOID),
@@ -990,7 +1035,7 @@ export function MarsGlobe({
       })
       overlayEntitiesRef.current.push(areaEntity)
     }
-  }, [mode, footprints, landmarks, routeWaypoints, selectedCoordinate, explorationLevel])
+  }, [mode, footprints, landmarks, scienceTargets, routeWaypoints, selectedCoordinate, explorationLevel])
 
   // Fly camera to focusTarget when triggered
   useEffect(() => {

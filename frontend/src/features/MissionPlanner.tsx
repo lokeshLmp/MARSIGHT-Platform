@@ -1,129 +1,120 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
 import {
+  getMarsRegionById,
+  ORDERED_MARS_REGIONS,
+  type MarsRegionId,
+  type ScienceTarget,
+} from '../shared/marsRegions'
+import {
   MARS_EQUATORIAL_RADIUS_M,
   MARS_POLAR_RADIUS_M,
   summarizeMarsRoute,
   type MarsCoordinate,
 } from '../shared/planetaryMath'
 import { discoverDatasets, type DatasetsResponse } from './resourceCatalogueApi'
-import type { TerrainWindowAnalysis } from './terrainApi'
+import {
+  compareRouteAlternatives,
+  evaluateRouteTerrain,
+  normalizeCogCollection,
+  type RouteClassification,
+  type RouteComparisonResult,
+  type RouteEvaluationResult,
+  type TerrainWindowAnalysis,
+} from './terrainApi'
 import './mission-planner.css'
 
 export type RouteWaypoint = MarsCoordinate & {
   id: string
   label: string
+  targetId?: string
 }
-
-type TraversePreset = {
-  id: string
-  name: string
-  region: string
-  note: string
-  waypoints: Array<{ label: string; latDeg: number; lonDeg: number }>
-}
-
-const TRAVERSE_PRESETS: TraversePreset[] = [
-  {
-    id: 'jezero',
-    name: 'Jezero Crater Delta -> Rim',
-    region: 'Isidis Planitia margin · Mars 2020 region',
-    note: 'Illustrative traverse geometry across western Jezero delta deposits.',
-    waypoints: [
-      { label: 'Octavia E. Butler site', latDeg: 18.4446, lonDeg: 77.4509 },
-      { label: 'Three Forks delta', latDeg: 18.498, lonDeg: 77.402 },
-      { label: 'Western crater rim', latDeg: 18.545, lonDeg: 77.315 },
-    ],
-  },
-  {
-    id: 'gale',
-    name: 'Gale Crater -> Aeolis Mons Foothills',
-    region: 'Aeolis Palus · MSL region',
-    note: 'Illustrative traverse across Aeolis Palus toward Mount Sharp lower strata.',
-    waypoints: [
-      { label: 'Bradbury Landing', latDeg: -4.5895, lonDeg: 137.4417 },
-      { label: 'Vera Rubin Ridge', latDeg: -4.742, lonDeg: 137.386 },
-      { label: 'Gediz Vallis approach', latDeg: -4.818, lonDeg: 137.352 },
-    ],
-  },
-  {
-    id: 'south-pole',
-    name: 'South Polar Residual Cap Study',
-    region: 'DTEPD_076532_0920_076203_0920_A01 region',
-    note: 'Reference coordinates near the registered HiRISE South Polar product.',
-    waypoints: [
-      { label: 'Polar cap margin W', latDeg: -87.95, lonDeg: -116.2 },
-      { label: 'Polar cap ridge E', latDeg: -87.87, lonDeg: -112.5 },
-    ],
-  },
-]
-
-const ENVIRONMENT_FACTORS = [
-  {
-    factor: 'Surface gravity',
-    value: '3.72076 m/s² (~0.379 g)',
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet (static planetary constant)',
-    implication: 'Governs rover traction margins, slope stability limits, and EVA metabolic load baselines.',
-  },
-  {
-    factor: 'Mean surface pressure',
-    value: '~610 Pa (6.1 mbar; < 1% Earth sea level)',
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet (nominal annual mean; seasonally variable)',
-    implication: 'Requires full pressurized EVA suits and habitats; prevents liquid water stability at surface.',
-  },
-  {
-    factor: 'Diurnal & seasonal temperature range',
-    value: '≈ 130 K to 308 K (-143 °C to +35 °C extreme range)',
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet / Viking–MSL climatology range (time/latitude dependent)',
-    implication: 'Severe thermal cycling stresses batteries, actuators, seals, and EVA suit thermal control.',
-  },
-  {
-    factor: 'Mean solar irradiance',
-    value: '~586 W/m² at 1.524 AU (vs 1,361 W/m² at Earth)',
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'NASA Mars Fact Sheet (top-of-atmosphere orbital mean)',
-    implication: 'Reduces photovoltaic baseline before atmospheric dust optical depth attenuation.',
-  },
-  {
-    factor: 'Galactic cosmic & solar radiation',
-    value: '~0.67 mSv/day cruise/surface baseline (quiet solar period)',
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'MSL Curiosity RAD measurements (Science 2013/2014; solar-cycle dependent)',
-    implication: 'Thin CO₂ atmosphere & lack of global dipole field necessitate shielding and solar particle alerts.',
-  },
-  {
-    factor: 'Earth–Mars one-way light time',
-    value: '3.0 to 22.4 minutes',
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'Orbital geometry (0.36 to 2.68 AU)',
-    implication: 'Real-time teleoperation from Earth is impossible; surface autonomy and local relay are mandatory.',
-  },
-  {
-    factor: 'Planetary shape model',
-    value: `${(MARS_EQUATORIAL_RADIUS_M / 1000).toFixed(2)} × ${(MARS_POLAR_RADIUS_M / 1000).toFixed(2)} km`,
-    classification: 'DOCUMENTED REFERENCE',
-    source: 'Mars 2000 IAU Ellipsoid (static)',
-    implication: 'Used directly in Vincenty geodesic traverse distance calculations above.',
-  },
-  {
-    factor: 'EVA nominal slope threshold',
-    value: '≤ 15° nominal · > 25° high-risk assumption',
-    classification: 'ILLUSTRATIVE MODEL',
-    source: 'Engineering planning placeholder (not mission-validated)',
-    implication: 'Actual traversability depends on regolith cohesion, rock abundance, and vehicle/suit specs.',
-  },
-] as const
 
 function formatDistance(meters: number): string {
   if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`
   return `${meters.toFixed(0)} m`
 }
 
+function classificationTone(status: RouteClassification): 'ok' | 'warn' | 'concern' | 'muted' {
+  if (status === 'Evaluated with available terrain data') return 'ok'
+  if (status === 'Elevated terrain concern') return 'concern'
+  if (status === 'Incomplete terrain evidence' || status === 'Requires additional observation') return 'warn'
+  return 'muted'
+}
+
+function RouteElevationChart({ evaluation }: { evaluation: RouteEvaluationResult }) {
+  const flatPts: Array<{ d: number; elev: number | null }> = []
+  let distOffset = 0
+  for (const leg of evaluation.legs) {
+    for (const s of leg.samples) {
+      flatPts.push({ d: distOffset + s.distance_m, elev: s.elevation_m })
+    }
+    distOffset += leg.distance_m
+  }
+
+  const valid = flatPts.filter((p): p is { d: number; elev: number } => p.elev !== null && Number.isFinite(p.elev))
+  if (valid.length < 2) {
+    return (
+      <p className="planner-limitation-note">
+        Insufficient valid elevation pixels across this corridor to render a continuous elevation profile. Uncovered
+        segments remain Not Evaluated.
+      </p>
+    )
+  }
+
+  const minE = Math.min(...valid.map((v) => v.elev))
+  const maxE = Math.max(...valid.map((v) => v.elev))
+  const maxD = Math.max(distOffset, 1)
+  const spanE = maxE - minE || 1
+
+  const segments: string[] = []
+  let current: string[] = []
+  for (const pt of flatPts) {
+    if (pt.elev === null || !Number.isFinite(pt.elev)) {
+      if (current.length > 0) {
+        segments.push(current.join(' '))
+        current = []
+      }
+      continue
+    }
+    const x = 48 + (pt.d / maxD) * 532
+    const y = 136 - ((pt.elev - minE) / spanE) * 112
+    current.push(`${x.toFixed(1)},${y.toFixed(1)}`)
+  }
+  if (current.length > 0) segments.push(current.join(' '))
+
+  return (
+    <div className="route-profile-box">
+      <svg viewBox="0 0 600 162" className="route-profile-svg" role="img" aria-label="Evaluated route elevation transect">
+        <line x1="48" y1="24" x2="580" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
+        <line x1="48" y1="80" x2="580" y2="80" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
+        <line x1="48" y1="136" x2="580" y2="136" stroke="rgba(255,255,255,0.14)" />
+        <line x1="48" y1="24" x2="48" y2="136" stroke="rgba(255,255,255,0.14)" />
+        <text x="4" y="28" fill="var(--faint)" fontSize="10">{maxE.toFixed(0)}m</text>
+        <text x="4" y="84" fill="var(--faint)" fontSize="10">{((minE + maxE) / 2).toFixed(0)}m</text>
+        <text x="4" y="138" fill="var(--faint)" fontSize="10">{minE.toFixed(0)}m</text>
+        <text x="48" y="154" fill="var(--faint)" fontSize="10">0 m</text>
+        <text x="515" y="154" fill="var(--faint)" fontSize="10">{formatDistance(maxD)}</text>
+        {segments.map((pts, idx) => (
+          <polyline
+            key={idx}
+            points={pts}
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+      </svg>
+    </div>
+  )
+}
+
 export function MissionPlanner({
   onBack,
+  activeRegionId,
+  onSelectRegion,
   waypoints,
   onChangeWaypoints,
   onViewRouteOnGlobe,
@@ -131,20 +122,35 @@ export function MissionPlanner({
   latestTerrainWindow,
 }: {
   onBack: () => void
+  activeRegionId: MarsRegionId
+  onSelectRegion: (regionId: MarsRegionId) => void
   waypoints: RouteWaypoint[]
   onChangeWaypoints: (waypoints: RouteWaypoint[]) => void
   onViewRouteOnGlobe: (datasets: DatasetsResponse | null) => void
   connectivity: ConnectivitySnapshot & { retry: () => void }
   latestTerrainWindow?: TerrainWindowAnalysis | null
 }) {
-  const [latInput, setLatInput] = useState('18.45')
-  const [lonInput, setLonInput] = useState('77.45')
+  const activeRegion = getMarsRegionById(activeRegionId)
+
+  const [latInput, setLatInput] = useState(() => activeRegion.center.latDeg.toFixed(4))
+  const [lonInput, setLonInput] = useState(() => activeRegion.center.lonDeg.toFixed(4))
   const [labelInput, setLabelInput] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
 
   const [coverage, setCoverage] = useState<DatasetsResponse | null>(null)
   const [coverageBusy, setCoverageBusy] = useState(false)
   const [coverageError, setCoverageError] = useState<string | null>(null)
+
+  // P0.3 Route Terrain Evaluation State
+  const [useExplicitDtm, setUseExplicitDtm] = useState(true)
+  const [sampleIntervalM, setSampleIntervalM] = useState('120')
+  const [slopeConcernDeg, setSlopeConcernDeg] = useState('15')
+  const [evalBusy, setEvalBusy] = useState(false)
+  const [evalError, setEvalError] = useState<string | null>(null)
+  const [routeEvaluation, setRouteEvaluation] = useState<RouteEvaluationResult | null>(null)
+  const [compareBusy, setCompareBusy] = useState(false)
+  const [compareError, setCompareError] = useState<string | null>(null)
+  const [comparisonResult, setComparisonResult] = useState<RouteComparisonResult | null>(null)
 
   const [evaSpeedKmh, setEvaSpeedKmh] = useState('1.8')
   const [evaShiftHours, setEvaShiftHours] = useState('6.0')
@@ -159,10 +165,23 @@ export function MissionPlanner({
     const reserve = Math.max(0, Math.min(80, Number(powerMarginPct) || 25))
     const distanceKm = summary.totalDistanceMeters / 1000
     const rawHours = distanceKm / speed
-    const effectiveHours = rawHours * (1 + reserve / 100)
+    const effectiveHours = routeEvaluation ? routeEvaluation.estimated_eva.with_contingency_h : rawHours * (1 + reserve / 100)
     const solsRequired = distanceKm > 0 ? Math.max(1, Math.ceil(effectiveHours / shift)) : 0
     return { speed, shift, reserve, distanceKm, rawHours, effectiveHours, solsRequired }
-  }, [summary.totalDistanceMeters, evaSpeedKmh, evaShiftHours, powerMarginPct])
+  }, [summary.totalDistanceMeters, evaSpeedKmh, evaShiftHours, powerMarginPct, routeEvaluation])
+
+  function handleRegionSwitch(nextId: MarsRegionId) {
+    const nextRegion = getMarsRegionById(nextId)
+    onSelectRegion(nextId)
+    setLatInput(nextRegion.center.latDeg.toFixed(4))
+    setLonInput(nextRegion.center.lonDeg.toFixed(4))
+    setCoverage(null)
+    setCoverageError(null)
+    setRouteEvaluation(null)
+    setEvalError(null)
+    setComparisonResult(null)
+    setCompareError(null)
+  }
 
   function addManualWaypoint(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -184,18 +203,46 @@ export function MissionPlanner({
       lonDeg,
     }
     onChangeWaypoints([...waypoints, next])
+    setRouteEvaluation(null)
     setLabelInput('')
   }
 
-  function loadPreset(preset: TraversePreset) {
+  function addScienceTargetToMarswalk(target: ScienceTarget) {
+    const next: RouteWaypoint = {
+      id: `target-${target.id}-${Date.now()}`,
+      label: target.name.split('(')[0].trim().slice(0, 42),
+      latDeg: target.latDeg,
+      lonDeg: target.lonDeg,
+      targetId: target.id,
+    }
+    onChangeWaypoints([...waypoints, next])
+    setRouteEvaluation(null)
+  }
+
+  function moveWaypoint(index: number, delta: -1 | 1) {
+    const nextIdx = index + delta
+    if (nextIdx < 0 || nextIdx >= waypoints.length) return
+    const copy = [...waypoints]
+    const [removed] = copy.splice(index, 1)
+    copy.splice(nextIdx, 0, removed)
+    onChangeWaypoints(copy)
+    setRouteEvaluation(null)
+  }
+
+  function loadAlternative(altIndex: number) {
+    const alt = activeRegion.routeAlternatives[altIndex]
+    if (!alt) return
     setCoverage(null)
     setCoverageError(null)
+    setRouteEvaluation(null)
+    setEvalError(null)
     onChangeWaypoints(
-      preset.waypoints.map((wp, idx) => ({
-        id: `${preset.id}-${idx}`,
+      alt.waypoints.map((wp, idx) => ({
+        id: `${alt.id}-${idx}`,
         label: wp.label,
         latDeg: wp.latDeg,
         lonDeg: wp.lonDeg,
+        targetId: wp.targetId,
       })),
     )
   }
@@ -219,6 +266,56 @@ export function MissionPlanner({
     }
   }
 
+  async function runTerrainRouteEvaluation() {
+    if (waypoints.length < 2) return
+    setEvalBusy(true)
+    setEvalError(null)
+    try {
+      const res = await evaluateRouteTerrain({
+        route_name: `${activeRegion.shortName} Active Marswalk`,
+        waypoints: waypoints.map((w) => ({ label: w.label, lat_deg: w.latDeg, lon_deg: w.lonDeg })),
+        dtm_item_id: useExplicitDtm ? activeRegion.primaryDtm.itemId : null,
+        dtm_collection: normalizeCogCollection(activeRegion.primaryDtm.collection),
+        auto_discover_dtm: !useExplicitDtm,
+        sample_interval_m: Math.max(10, Math.min(1000, Number(sampleIntervalM) || 120)),
+        nominal_speed_kmh: evaSimulation.speed,
+        slope_concern_deg: Math.max(2, Math.min(45, Number(slopeConcernDeg) || 15)),
+        eva_shift_hours: evaSimulation.shift,
+        reserve_pct: evaSimulation.reserve,
+      })
+      setRouteEvaluation(res)
+    } catch (error) {
+      setEvalError(error instanceof Error ? error.message : 'Terrain-informed route evaluation failed.')
+    } finally {
+      setEvalBusy(false)
+    }
+  }
+
+  async function runCompareAlternatives() {
+    if (activeRegion.routeAlternatives.length < 2) return
+    setCompareBusy(true)
+    setCompareError(null)
+    try {
+      const payload = activeRegion.routeAlternatives.slice(0, 4).map((alt) => ({
+        route_name: alt.name,
+        waypoints: alt.waypoints.map((w) => ({ label: w.label, lat_deg: w.latDeg, lon_deg: w.lonDeg })),
+        dtm_item_id: useExplicitDtm ? activeRegion.primaryDtm.itemId : null,
+        dtm_collection: normalizeCogCollection(activeRegion.primaryDtm.collection),
+        auto_discover_dtm: !useExplicitDtm,
+        sample_interval_m: Math.max(10, Math.min(1000, Number(sampleIntervalM) || 120)),
+        nominal_speed_kmh: evaSimulation.speed,
+        slope_concern_deg: Math.max(2, Math.min(45, Number(slopeConcernDeg) || 15)),
+        eva_shift_hours: evaSimulation.shift,
+        reserve_pct: evaSimulation.reserve,
+      }))
+      setComparisonResult(await compareRouteAlternatives(payload))
+    } catch (error) {
+      setCompareError(error instanceof Error ? error.message : 'Route comparison request failed.')
+    } finally {
+      setCompareBusy(false)
+    }
+  }
+
   const hiriseCount = coverage?.items.filter((i) => i.collection === 'mro_hirise_socet_dtms').length ?? 0
   const ctxCount = coverage?.items.filter((i) => i.collection === 'mro_ctx_controlled_usgs_dtms').length ?? 0
   const dataConfidenceLabel = !coverage
@@ -229,42 +326,95 @@ export function MissionPlanner({
         ? 'Regional CTX metadata discovered only'
         : 'No HiRISE/CTX DTMs discovered in STAC'
 
+  const selectedTargetsInRoute = useMemo(() => {
+    const ids = new Set(waypoints.map((w) => w.targetId).filter(Boolean))
+    return activeRegion.scienceTargets.filter((t) => ids.has(t.id))
+  }, [activeRegion.scienceTargets, waypoints])
+
   const briefingText = useMemo(() => {
     const lines = [
       '# MARSIGHT MISSION PLANNING BRIEFING (EXPERIMENTAL)',
       `Generated: ${new Date().toISOString()}`,
+      `Region: ${activeRegion.name} (${activeRegion.role})`,
+      `Extent: ${activeRegion.extentLabel}`,
+      `CRS & Datum Reference: ${activeRegion.crsReference}`,
       `API Status: ${connectivity.phase.toUpperCase()} (${connectivity.targetApiBase})`,
       '',
-      '## 1. Proposed Traverse (Mars 2000 IAU Ellipsoid · 3,396.19 x 3,376.20 km)',
+      '## 1. Selected Science Targets & Objectives',
+      selectedTargetsInRoute.length > 0
+        ? selectedTargetsInRoute
+            .map((t) => `- **${t.name}** [${t.observationStatus}] (${t.latDeg.toFixed(4)}°, ${t.lonDeg.toFixed(4)}°): ${t.scientificObjective} (Source: ${t.provenanceNote})`)
+            .join('\n')
+        : '- No named region science targets added to active Marswalk yet.',
+      '',
+      `## 2. Planned Marswalk Traverse (Mars 2000 Ellipsoid · ${(MARS_EQUATORIAL_RADIUS_M / 1000).toFixed(2)} × ${(MARS_POLAR_RADIUS_M / 1000).toFixed(2)} km)`,
       waypoints.length === 0
         ? '- No waypoints defined yet.'
         : waypoints
             .map((w, i) => `- WP ${i + 1} (${w.label}): ${w.latDeg.toFixed(4)}° N, ${w.lonDeg.toFixed(4)}° E`)
             .join('\n'),
       summary.legs.length > 0
-        ? `- Total Vincenty Geodesic Distance: ${formatDistance(summary.totalDistanceMeters)}\n- Direct Geodesic: ${formatDistance(summary.directDistanceMeters)}\n- Tortuosity: ${summary.tortuosityRatio?.toFixed(3) ?? '—'}`
-        : '- Add at least 2 waypoints to compute traverse legs.',
+        ? `- Total Vincenty Geodesic Distance: ${formatDistance(summary.totalDistanceMeters)}\n- Direct Geodesic: ${formatDistance(summary.directDistanceMeters)}\n- Tortuosity Ratio: ${summary.tortuosityRatio?.toFixed(3) ?? '—'}`
+        : '- Add ≥2 waypoints to calculate geodesic legs.',
       '',
-      '## 2. Dataset Discovery & Terrain Evidence',
-      coverage
-        ? `- STAC Corridor Check: ${coverage.items.length} catalogued DTMs (${hiriseCount} HiRISE, ${ctxCount} CTX) — ${dataConfidenceLabel}`
-        : '- STAC Corridor Check: Not yet queried for current waypoints.',
-      latestTerrainWindow
-        ? `- Active Terrain Window (${latestTerrainWindow.item_id ?? latestTerrainWindow.product?.item_id ?? 'DTM'}): ${latestTerrainWindow.width}x${latestTerrainWindow.height} px, ${latestTerrainWindow.valid_pixels} valid cells, mean slope ${latestTerrainWindow.slope_distribution?.mean_slope_deg?.toFixed(2) ?? 'N/A'}°, max slope ${latestTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°`
-        : '- Active Terrain Window: Not sampled yet in Terrain Explorer.',
+      '## 3. Terrain-Informed Route Evaluation & Coverage Evidence',
+      routeEvaluation
+        ? [
+            `- Overall Classification: **${routeEvaluation.overall_classification}**`,
+            `- DTM Analyzed: ${routeEvaluation.dtm_used ? `${routeEvaluation.dtm_used.item_id} (${routeEvaluation.dtm_used.collection}, effective posting ~${routeEvaluation.dtm_used.resolution_m ?? 'unknown'} m)` : 'None (Not evaluated)'}`,
+            `- Valid Elevation Coverage: ${(routeEvaluation.coverage_fraction * 100).toFixed(1)}% (${routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/${routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} samples)`,
+            `- Elevation Gain / Loss: ${routeEvaluation.cost_breakdown.measured_terrain.elevation_gain_m ?? 'N/A'} m gain / ${routeEvaluation.cost_breakdown.measured_terrain.elevation_loss_m ?? 'N/A'} m loss`,
+            `- Slope Range: mean ${routeEvaluation.cost_breakdown.measured_terrain.mean_slope_deg ?? 'N/A'}° · peak ${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg ?? 'N/A'}°`,
+            `- Terrain Effort Index: ${routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index ?? 'N/A'}`,
+            ...routeEvaluation.legs.map(
+              (l) => `  * Leg ${l.leg_index} (${l.from_label} → ${l.to_label}): ${l.classification} · ${formatDistance(l.distance_m)} · cov ${(l.coverage_fraction * 100).toFixed(0)}% · peak slope ${l.max_slope_deg ?? 'N/A'}°`,
+            ),
+          ].join('\n')
+        : coverage
+          ? `- STAC Corridor Check: ${coverage.items.length} catalogued DTMs (${hiriseCount} HiRISE, ${ctxCount} CTX) — ${dataConfidenceLabel}`
+          : '- Live COG terrain evaluation has not yet been executed for the active waypoints.',
       '',
-      '## 3. Illustrative EVA Traverse Estimate (Non-Validated Model)',
-      `- Assumptions: ${evaSimulation.speed} km/h nominal speed, ${evaSimulation.reserve}% contingency, ${evaSimulation.shift} h/sol EVA shift.`,
+      '## 4. Regional Missing-Data & Coverage Gaps',
+      ...activeRegion.missingDataSummary.map((gap) => `- ${gap}`),
+      '',
+      '## 5. Regional Environmental Context',
+      `- Climate Overview: ${activeRegion.environmentProfile.climateSummary}`,
+      `- Solar & Seasonality: ${activeRegion.environmentProfile.seasonAndSolarNote}`,
+      `- Dust & Atmosphere: ${activeRegion.environmentProfile.dustContext}`,
+      `- Communications: ${activeRegion.environmentProfile.commGeometryNote}`,
+      ...activeRegion.environmentProfile.factors.map(
+        (f) => `- **${f.parameter}** [${f.classification}]: ${f.value} (${f.source})`,
+      ),
+      '',
+      '## 6. Modelled EVA Effort (Illustrative · Non-Validated)',
+      `- Parameters: ${evaSimulation.speed} km/h nominal speed, ${evaSimulation.reserve}% contingency, ${evaSimulation.shift} h/sol EVA shift, ${slopeConcernDeg}° concern threshold.`,
       evaSimulation.distanceKm > 0
-        ? `- Estimated Traverse Time: ${evaSimulation.effectiveHours.toFixed(2)} h (${evaSimulation.solsRequired} EVA sol(s)).`
-        : '- Add >=2 waypoints to compute illustrative EVA timing.',
+        ? `- Estimated Traverse Duration: ${evaSimulation.effectiveHours.toFixed(2)} h (${evaSimulation.solsRequired} EVA sol(s)). ${routeEvaluation ? routeEvaluation.estimated_eva.note : 'Geodesic distance only.'}`
+        : '- Add ≥2 waypoints to compute illustrative EVA timing.',
       '',
-      '## 4. Scientific & Safety Limitations',
-      '- Geodesic calculations and STAC footprint metadata do not establish surface slope safety, boulder hazard, or regolith bearing capacity.',
-      '- Not an operational NASA navigation or astronaut life-support clearance tool.',
+      '## 7. Provenance & Outstanding Operational Risks',
+      `- Primary Reference DTM: ${activeRegion.primaryDtm.itemId} (${activeRegion.primaryDtm.verticalReference})`,
+      `- Latest Terrain Explorer Window: ${latestTerrainWindow ? `${latestTerrainWindow.item_id ?? latestTerrainWindow.product?.item_id} (max slope ${latestTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°)` : 'None sampled'}`,
+      '- Unobserved hazards: sub-pixel boulders (<1–20 m), regolith bearing strength, dust cohesion, and subsurface stability.',
+      '- Not an operational NASA navigation or astronaut life-support certification product.',
     ]
     return lines.join('\n')
-  }, [connectivity.phase, connectivity.targetApiBase, waypoints, summary, coverage, hiriseCount, ctxCount, dataConfidenceLabel, latestTerrainWindow, evaSimulation])
+  }, [
+    activeRegion,
+    connectivity.phase,
+    connectivity.targetApiBase,
+    selectedTargetsInRoute,
+    waypoints,
+    summary,
+    routeEvaluation,
+    coverage,
+    hiriseCount,
+    ctxCount,
+    dataConfidenceLabel,
+    evaSimulation,
+    slopeConcernDeg,
+    latestTerrainWindow,
+  ])
 
   async function copyBriefing() {
     try {
@@ -276,13 +426,25 @@ export function MissionPlanner({
     }
   }
 
+  function downloadFile(filename: string, content: string, mime: string) {
+    const blob = new Blob([content], { type: mime })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="planner-page">
       <div className="planner-titlebar">
         <button type="button" className="back-link" onClick={onBack}>
           ← <span>Mission overview</span>
         </button>
-        <span className="status-pill-warn">ELLIPSOID GEODESY · EXPERIMENTAL PLANNER</span>
+        <span className="status-pill-warn">ELLIPSOID GEODESY · TERRAIN-INFORMED PLANNER</span>
       </div>
 
       <div className="planner-heading">
@@ -292,11 +454,12 @@ export function MissionPlanner({
             MISSION ROUTE PLANNER &amp; SURFACE CONSTRAINTS
           </span>
           <h1>
-            Plan planetary traverses<span className="title-period">.</span>
+            Plan terrain-evaluated Marswalks<span className="title-period">.</span>
           </h1>
           <p>
-            Computes Vincenty geodesic distances on the Mars 2000 ellipsoid, checks live USGS STAC DTM coverage across
-            your corridor, and compiles an evidence-traceable mission briefing.
+            Select a Mars exploration region, compose routes from observed science targets, evaluate legs against real
+            USGS COG elevation pixels, compare route alternatives transparently, and export a reproducible mission
+            briefing.
           </p>
         </div>
         <div className="planner-top-actions">
@@ -310,6 +473,7 @@ export function MissionPlanner({
             onClick={() => {
               onChangeWaypoints([])
               setCoverage(null)
+              setRouteEvaluation(null)
             }}
           >
             Clear route
@@ -317,24 +481,67 @@ export function MissionPlanner({
         </div>
       </div>
 
-      {/* Presets & Metrics */}
-      <div className="planner-grid">
+      {/* Shared Multi-Region Selector */}
+      <section className="planner-card region-bar-card" aria-label="Mission region selection">
+        <div className="control-head">
+          <div>
+            <span className="eyebrow warm">ACTIVE MISSION REGION · {activeRegion.role}</span>
+            <h2 className="panel-subtitle" style={{ marginTop: 4 }}>{activeRegion.name}</h2>
+          </div>
+          <span className="live-pill">{activeRegion.primaryDtm.itemId}</span>
+        </div>
+        <div className="layer-switch" style={{ marginTop: 8 }} role="group" aria-label="Switch planner region">
+          {ORDERED_MARS_REGIONS.map((region) => (
+            <button
+              key={region.id}
+              type="button"
+              className={activeRegionId === region.id ? 'selected' : ''}
+              aria-pressed={activeRegionId === region.id}
+              onClick={() => handleRegionSwitch(region.id)}
+            >
+              {region.shortName}
+            </button>
+          ))}
+        </div>
+        <small style={{ display: 'block', marginTop: 8, color: 'var(--muted)', fontSize: 12 }}>
+          {activeRegion.subtitle} · Extent {activeRegion.extentLabel} · {activeRegion.crsReference}
+        </small>
+      </section>
+
+      {/* P1.1 Regional Science Targets + Waypoint Composer */}
+      <div className="planner-grid" style={{ marginTop: 16 }}>
         <section className="planner-card" aria-labelledby="route-builder-title">
           <div className="control-head">
             <span className="eyebrow" id="route-builder-title">
-              WAYPOINTS · MARS 2000 PLANETOCENTRIC
+              MARSWALK WAYPOINTS &amp; ALTERNATIVES
             </span>
             <span className="live-pill">{waypoints.length} WAYPOINTS</span>
           </div>
 
-          <div className="preset-strip" role="group" aria-label="Example Mars traverses">
-            {TRAVERSE_PRESETS.map((preset) => (
-              <button key={preset.id} type="button" className="preset-chip" onClick={() => loadPreset(preset)}>
-                <strong>{preset.name}</strong>
-                <small>{preset.region}</small>
+          <div className="preset-strip" role="group" aria-label="Candidate route alternatives">
+            {activeRegion.routeAlternatives.map((alt, idx) => (
+              <button key={alt.id} type="button" className="preset-chip" onClick={() => loadAlternative(idx)}>
+                <strong>{alt.name}</strong>
+                <small>{alt.summary}</small>
               </button>
             ))}
           </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+            <button
+              type="button"
+              className="secondary-action"
+              disabled={compareBusy || activeRegion.routeAlternatives.length < 2}
+              onClick={runCompareAlternatives}
+            >
+              {compareBusy ? 'Comparing alternatives on DTM…' : `Compare ${activeRegion.shortName} Route A vs B`}
+            </button>
+          </div>
+          {compareError && (
+            <p className="assistant-error" role="alert">
+              {compareError}
+            </p>
+          )}
 
           <form className="waypoint-form" onSubmit={addManualWaypoint}>
             <label>
@@ -381,8 +588,7 @@ export function MissionPlanner({
 
           {waypoints.length === 0 ? (
             <p className="empty-planner">
-              No waypoints placed yet. Select an example traverse above, enter coordinates, or click coordinates on the
-              3D Mars Map.
+              No waypoints placed yet. Load Route A or Route B above, add a science target below, or enter coordinates.
             </p>
           ) : (
             <div className="planner-waypoint-list">
@@ -395,25 +601,86 @@ export function MissionPlanner({
                       {wp.latDeg.toFixed(4)}° N, {wp.lonDeg.toFixed(4)}° E
                     </small>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${wp.label}`}
-                    onClick={() => onChangeWaypoints(waypoints.filter((item) => item.id !== wp.id))}
-                  >
-                    ×
-                  </button>
+                  <div className="wp-row-controls">
+                    <button
+                      type="button"
+                      aria-label={`Move ${wp.label} up`}
+                      disabled={idx === 0}
+                      onClick={() => moveWaypoint(idx, -1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${wp.label} down`}
+                      disabled={idx === waypoints.length - 1}
+                      onClick={() => moveWaypoint(idx, 1)}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${wp.label}`}
+                      onClick={() => {
+                        onChangeWaypoints(waypoints.filter((item) => item.id !== wp.id))
+                        setRouteEvaluation(null)
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
+
+          {/* Region Science Targets Catalogue (P1.1) */}
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--line)' }}>
+            <span className="eyebrow">SCIENCE TARGETS · {activeRegion.shortName.toUpperCase()}</span>
+            <div className="target-cards-list">
+              {activeRegion.scienceTargets.map((target) => {
+                const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
+                return (
+                  <article className="science-target-card" key={target.id}>
+                    <div className="science-target-head">
+                      <div>
+                        <strong>{target.name}</strong>
+                        <small>{target.featureType}</small>
+                      </div>
+                      <span className={isObserved ? 'tag-doc' : 'tag-illustrative'}>
+                        {isObserved ? 'OBSERVED DATA' : 'CANDIDATE'}
+                      </span>
+                    </div>
+                    <p>{target.scientificObjective}</p>
+                    <small>
+                      {target.latDeg.toFixed(4)}°, {target.lonDeg.toFixed(4)}° · {target.provenanceNote}
+                    </small>
+                    <div className="science-target-foot">
+                      <button
+                        type="button"
+                        className="secondary-action"
+                        onClick={() => addScienceTargetToMarswalk(target)}
+                      >
+                        + Add to Marswalk
+                      </button>
+                      <a href={target.sourceUrl} target="_blank" rel="noreferrer">
+                        Source ↗
+                      </a>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          </div>
         </section>
 
+        {/* P0.3 Geodesy + Real Terrain-Informed Route Evaluation */}
         <section className="planner-card" aria-labelledby="route-metrics-title">
           <div className="control-head">
             <span className="eyebrow" id="route-metrics-title">
-              ELLIPSOID GEODESIC METRICS
+              TERRAIN-INFORMED MARSWALK EVALUATION
             </span>
-            <span className="live-pill">COMPUTED · VINCENTY</span>
+            <span className="live-pill">MARS 2000 · VINCENTY + COG</span>
           </div>
 
           <div className="route-kpi-grid">
@@ -430,57 +697,74 @@ export function MissionPlanner({
               <strong>{summary.tortuosityRatio !== null ? summary.tortuosityRatio.toFixed(3) : '—'}</strong>
             </div>
             <div>
-              <span>STAC data confidence</span>
+              <span>STAC metadata status</span>
               <strong>{dataConfidenceLabel}</strong>
             </div>
           </div>
 
-          {summary.legs.length > 0 && (
-            <div className="legs-table-wrap">
-              <table className="legs-table">
-                <thead>
-                  <tr>
-                    <th>Leg</th>
-                    <th>Distance</th>
-                    <th>Initial Bearing</th>
-                    <th>Method</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summary.legs.map((leg, i) => (
-                    <tr key={`leg-${i}`}>
-                      <td>
-                        WP {i + 1} → {i + 2}
-                      </td>
-                      <td>{formatDistance(leg.distanceMeters)}</td>
-                      <td>{leg.initialBearingDeg.toFixed(1)}°</td>
-                      <td>{leg.method === 'vincenty_ellipsoid' ? 'Mars 2000 ellipsoid' : 'Spherical fallback'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {/* Real COG Route Evaluation Controls */}
+          <div className="route-eval-controls">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--muted)' }}>
+              <input
+                type="checkbox"
+                checked={useExplicitDtm}
+                onChange={(e) => setUseExplicitDtm(e.target.checked)}
+              />
+              <span>
+                Use region primary DTM (<code>{activeRegion.primaryDtm.itemId}</code>) vs auto-discover STAC
+              </span>
+            </label>
+            <div className="eval-inputs-row">
+              <label>
+                Sample interval (m)
+                <input
+                  type="number"
+                  min="10"
+                  max="1000"
+                  step="10"
+                  value={sampleIntervalM}
+                  onChange={(e) => setSampleIntervalM(e.target.value)}
+                />
+              </label>
+              <label>
+                Slope concern (°)
+                <input
+                  type="number"
+                  min="2"
+                  max="45"
+                  step="1"
+                  value={slopeConcernDeg}
+                  onChange={(e) => setSlopeConcernDeg(e.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="primary-action"
+                disabled={waypoints.length < 2 || evalBusy}
+                onClick={runTerrainRouteEvaluation}
+              >
+                {evalBusy ? 'Sampling USGS COG…' : 'Evaluate route on real DTM'}
+              </button>
             </div>
-          )}
-
-          <div className="coverage-check-bar">
-            <button
-              type="button"
-              className="primary-action"
-              disabled={!summary.bbox || coverageBusy}
-              onClick={checkStacCoverage}
-            >
-              {coverageBusy ? 'Querying USGS STAC…' : 'Check USGS STAC DTM coverage for corridor'}
-            </button>
-            {summary.bbox && (
-              <small>
-                Query corridor bbox: [{summary.bbox.map((v) => v.toFixed(2)).join(', ')}] · API status:{' '}
-                {connectivity.phase}
-              </small>
-            )}
+            <div className="coverage-check-bar" style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className="secondary-action"
+                disabled={!summary.bbox || coverageBusy}
+                onClick={checkStacCoverage}
+              >
+                {coverageBusy ? 'Querying USGS STAC…' : 'Check STAC corridor footprints'}
+              </button>
+            </div>
           </div>
 
+          {evalError && (
+            <p className="assistant-error" role="alert" style={{ marginTop: 10 }}>
+              {evalError}
+            </p>
+          )}
           {coverageError && (
-            <p className="assistant-error" role="alert">
+            <p className="assistant-error" role="alert" style={{ marginTop: 10 }}>
               {coverageError}
             </p>
           )}
@@ -495,39 +779,213 @@ export function MissionPlanner({
             </div>
           )}
 
+          {routeEvaluation && (
+            <div className="route-eval-results" aria-live="polite">
+              <div className="eval-status-banner">
+                <span className={`eval-status-badge tone-${classificationTone(routeEvaluation.overall_classification)}`}>
+                  {routeEvaluation.overall_classification}
+                </span>
+                <small>
+                  DTM: <strong>{routeEvaluation.dtm_used?.item_id ?? 'None found'}</strong>
+                  {routeEvaluation.dtm_used?.resolution_m
+                    ? ` (~${routeEvaluation.dtm_used.resolution_m} m posting${
+                        (routeEvaluation.dtm_used.overview_factor_used ?? 1) > 1
+                          ? `, ${routeEvaluation.dtm_used.overview_factor_used}× COG overview`
+                          : ''
+                      })`
+                    : ''}{' '}
+                  · Valid coverage <strong>{(routeEvaluation.coverage_fraction * 100).toFixed(1)}%</strong> ·{' '}
+                  {routeEvaluation.processing_ms.toFixed(0)} ms
+                </small>
+              </div>
+
+              <RouteElevationChart evaluation={routeEvaluation} />
+
+              <div className="legs-table-wrap">
+                <table className="legs-table">
+                  <thead>
+                    <tr>
+                      <th>Leg</th>
+                      <th>Dist</th>
+                      <th>Cov %</th>
+                      <th>Gain / Loss</th>
+                      <th>Max Slope</th>
+                      <th>RMS</th>
+                      <th>Classification</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {routeEvaluation.legs.map((leg) => (
+                      <tr key={leg.leg_index}>
+                        <td>
+                          {leg.from_label} → {leg.to_label}
+                        </td>
+                        <td>{formatDistance(leg.distance_m)}</td>
+                        <td>{(leg.coverage_fraction * 100).toFixed(0)}%</td>
+                        <td>
+                          {leg.elevation_gain_m != null
+                            ? `+${leg.elevation_gain_m.toFixed(0)} / -${leg.elevation_loss_m?.toFixed(0) ?? 0} m`
+                            : 'N/A'}
+                        </td>
+                        <td>{leg.max_slope_deg != null ? `${leg.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
+                        <td>{leg.roughness_rms_m != null ? `${leg.roughness_rms_m.toFixed(1)} m` : 'N/A'}</td>
+                        <td>
+                          <span className={`eval-mini-pill tone-${classificationTone(leg.classification)}`}>
+                            {leg.classification}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Transparent Explainable Cost Breakdown (P0.3) */}
+              <div className="cost-breakdown-grid">
+                <div>
+                  <strong>1. Measured &amp; Derived Attributes</strong>
+                  <small>
+                    Valid samples: {routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0} /{' '}
+                    {routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} · NoData:{' '}
+                    {routeEvaluation.cost_breakdown.measured_terrain.nodata_samples ?? 0} · Out of bounds:{' '}
+                    {routeEvaluation.cost_breakdown.measured_terrain.out_of_coverage_samples ?? 0}
+                  </small>
+                  <small>
+                    Slope impedance ×
+                    {routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier ?? 1} · Effort index{' '}
+                    <strong>{routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index ?? 0}</strong>
+                  </small>
+                </div>
+                <div>
+                  <strong>2. Assumptions &amp; Uncertainty</strong>
+                  <small>{routeEvaluation.cost_breakdown.uncertainty.posting_smoothing_note}</small>
+                  {routeEvaluation.cost_breakdown.uncertainty.incomplete_coverage_warning && (
+                    <small style={{ color: 'var(--amber)' }}>
+                      {routeEvaluation.cost_breakdown.uncertainty.incomplete_coverage_warning}
+                    </small>
+                  )}
+                </div>
+                <div>
+                  <strong>3. Unavailable Evidence (Unverified)</strong>
+                  <ul>
+                    {routeEvaluation.cost_breakdown.unavailable_evidence.map((evItem, idx) => (
+                      <li key={idx}>{evItem}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {summary.legs.length > 0 && !routeEvaluation && (
+            <div className="legs-table-wrap">
+              <table className="legs-table">
+                <thead>
+                  <tr>
+                    <th>Leg</th>
+                    <th>Distance</th>
+                    <th>Initial Bearing</th>
+                    <th>Method</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summary.legs.map((leg, i) => (
+                    <tr key={`leg-${i}`}>
+                      <td>
+                        {waypoints[i]?.label} → {waypoints[i + 1]?.label}
+                      </td>
+                      <td>{formatDistance(leg.distanceMeters)}</td>
+                      <td>{leg.initialBearingDeg.toFixed(1)}°</td>
+                      <td>{leg.method === 'vincenty_ellipsoid' ? 'Mars 2000 ellipsoid' : 'Spherical fallback'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           <p className="planner-limitation-note">
-            <strong>Honesty boundary:</strong> Geodesic distance and STAC footprint discovery do not measure surface
-            slope, boulder density, or regolith bearing strength. Do not treat any planned corridor here as a validated
-            safe rover or EVA route.
+            <strong>Honesty boundary:</strong> DTM spacing (~1–20 m) never detects sub-pixel boulders or regolith
+            bearing strength. Uncovered legs are marked Not Evaluated or Incomplete Terrain Evidence; no route score
+            certifies crew safety.
           </p>
         </section>
       </div>
 
-      {/* Astronaut Survival & EVA Traverse Simulation */}
+      {/* Candidate Route Comparison Table */}
+      {comparisonResult && (
+        <section className="survival-section" aria-label="Candidate route alternatives comparison">
+          <div className="control-head">
+            <div>
+              <span className="eyebrow warm">MULTI-ROUTE ALTERNATIVES COMPARISON</span>
+              <h2>{activeRegion.shortName} · Side-by-Side Traverse Tradeoffs</h2>
+            </div>
+            <span className="live-pill">{comparisonResult.comparisons.length} ROUTES COMPARED</span>
+          </div>
+          <div className="legs-table-wrap">
+            <table className="legs-table">
+              <thead>
+                <tr>
+                  <th>Alternative</th>
+                  <th>Dist</th>
+                  <th>Coverage</th>
+                  <th>Elev Gain</th>
+                  <th>Peak Slope</th>
+                  <th>Effort Index</th>
+                  <th>Est. EVA</th>
+                  <th>Classification</th>
+                  <th>Tradeoffs &amp; Missing Evidence</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparisonResult.comparisons.map((row) => (
+                  <tr key={row.route_name}>
+                    <td><strong>{row.route_name}</strong></td>
+                    <td>{formatDistance(row.total_distance_m)}</td>
+                    <td>{(row.coverage_fraction * 100).toFixed(0)}%</td>
+                    <td>{row.elevation_gain_m != null ? `${row.elevation_gain_m.toFixed(0)} m` : 'N/A'}</td>
+                    <td>{row.max_slope_deg != null ? `${row.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
+                    <td>{row.terrain_effort_index.toFixed(2)}</td>
+                    <td>{row.estimated_hours_with_contingency.toFixed(2)} h</td>
+                    <td>
+                      <span className={`eval-mini-pill tone-${classificationTone(row.overall_classification)}`}>
+                        {row.overall_classification}
+                      </span>
+                    </td>
+                    <td>{row.tradeoff_notes.join(' ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <small style={{ color: 'var(--muted)' }}>{comparisonResult.methodology_note}</small>
+        </section>
+      )}
+
+      {/* P1.2 Region-Aware Environmental Context & Mission Briefing */}
       <section className="survival-section" aria-labelledby="survival-title">
         <div className="control-head">
           <div>
             <span className="eyebrow" id="survival-title">
-              ASTRONAUT SURVIVAL SYSTEM &amp; SURFACE CONSTRAINTS
+              ENVIRONMENTAL CONTEXT &amp; SURFACE CONSTRAINTS · {activeRegion.shortName.toUpperCase()}
             </span>
-            <h2>Environmental baselines &amp; terrain dependency status</h2>
+            <h2>Published climatology vs engineering assumptions</h2>
           </div>
           <span className="status-pill-warn">
             HOST RASTER: {connectivity.health?.raster?.status?.toUpperCase() ?? 'CHECKING / OFFLINE'}
           </span>
         </div>
         <p className="survival-intro">
-          Distinguishes static planetary reference constants and time-dependent climatology ranges from illustrative
-          planning assumptions. MARSIGHT does not simulate astronaut life-support telemetry or issue crew safety
-          clearances.
+          {activeRegion.environmentProfile.climateSummary} {activeRegion.environmentProfile.seasonAndSolarNote}{' '}
+          <strong>No live astronaut telemetry or real-time Mars weather feed is connected.</strong>
         </p>
 
         <div className="survival-grid">
-          {ENVIRONMENT_FACTORS.map((item) => (
-            <article className="survival-card" key={item.factor}>
+          {activeRegion.environmentProfile.factors.map((item) => (
+            <article className="survival-card" key={item.parameter}>
               <div className="survival-card-top">
-                <strong>{item.factor}</strong>
-                <span className={item.classification === 'DOCUMENTED REFERENCE' ? 'tag-doc' : 'tag-illustrative'}>
+                <strong>{item.parameter}</strong>
+                <span className={item.classification === 'ENGINEERING ASSUMPTION' ? 'tag-illustrative' : 'tag-doc'}>
                   {item.classification}
                 </span>
               </div>
@@ -543,14 +1001,16 @@ export function MissionPlanner({
           <div className="control-head">
             <div>
               <span className="eyebrow">MISSION SIMULATION / EVA TRAVERSE MODEL</span>
-              <h3>Illustrative traverse duration &amp; sol budget</h3>
+              <h3>{routeEvaluation ? 'Terrain-adjusted EVA effort estimate' : 'Illustrative traverse duration & sol budget'}</h3>
             </div>
             <span className="tag-illustrative">ILLUSTRATIVE MODEL · NOT VALIDATED</span>
           </div>
           <p>
-            Combines the exact Mars 2000 ellipsoid traverse distance ({evaSimulation.distanceKm.toFixed(2)} km) with
-            explicit engineering assumptions below. Does not model terrain slope impedance, obstacle avoidance, or crew
-            metabolic telemetry.
+            Combines exact Mars 2000 geodesic distance ({evaSimulation.distanceKm.toFixed(2)} km)
+            {routeEvaluation
+              ? ` and live DTM slope/gain multipliers (×${routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier})`
+              : ' without terrain slope penalties (run Evaluate route on real DTM above to include measured slopes)'}{' '}
+            with explicit crew planning assumptions below.
           </p>
           <div className="eva-inputs">
             <label>
@@ -589,11 +1049,14 @@ export function MissionPlanner({
           </div>
           <div className="route-kpi-grid">
             <div>
-              <span>Ideal traverse time</span>
+              <span>Flat geodesic time</span>
               <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.rawHours.toFixed(2)} h` : 'Add ≥2 waypoints'}</strong>
             </div>
             <div>
-              <span>With {evaSimulation.reserve}% contingency</span>
+              <span>
+                {routeEvaluation ? 'Terrain-adjusted + ' : 'With '}
+                {evaSimulation.reserve}% contingency
+              </span>
               <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.effectiveHours.toFixed(2)} h` : '—'}</strong>
             </div>
             <div>
@@ -605,26 +1068,61 @@ export function MissionPlanner({
               </strong>
             </div>
             <div>
-              <span>Active terrain window max slope</span>
+              <span>Peak evaluated slope</span>
               <strong>
-                {latestTerrainWindow?.slope_distribution?.max_slope_deg != null
-                  ? `${latestTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (sampled window)`
-                  : 'Sample window in Terrain Explorer'}
+                {routeEvaluation?.cost_breakdown.measured_terrain.max_slope_deg != null
+                  ? `${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg.toFixed(1)}° (route COG)`
+                  : latestTerrainWindow?.slope_distribution?.max_slope_deg != null
+                    ? `${latestTerrainWindow.slope_distribution.max_slope_deg.toFixed(1)}° (window sample)`
+                    : 'Evaluate route or window'}
               </strong>
             </div>
           </div>
         </div>
 
-        {/* Mission Briefing Export */}
+        {/* Reproducible Mission Briefing Output & Export */}
         <div className="briefing-box">
           <div className="control-head">
             <div>
-              <span className="eyebrow">MISSION BRIEFING OUTPUT</span>
+              <span className="eyebrow">MISSION BRIEFING OUTPUT · REPRODUCIBLE SNAPSHOT</span>
               <h3>Structured planning summary</h3>
             </div>
-            <button type="button" className="secondary-action" onClick={copyBriefing}>
-              {briefingCopied ? 'Copied briefing ✓' : 'Copy Markdown briefing'}
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="secondary-action" onClick={copyBriefing}>
+                {briefingCopied ? 'Copied briefing ✓' : 'Copy Markdown'}
+              </button>
+              <button
+                type="button"
+                className="secondary-action"
+                onClick={() => downloadFile(`marsight-briefing-${activeRegion.id}.md`, briefingText, 'text/markdown;charset=utf-8')}
+              >
+                Download .md
+              </button>
+              <button
+                type="button"
+                className="secondary-action"
+                onClick={() =>
+                  downloadFile(
+                    `marsight-briefing-${activeRegion.id}.json`,
+                    JSON.stringify(
+                      {
+                        region: activeRegion.id,
+                        waypoints,
+                        routeEvaluation,
+                        environment: activeRegion.environmentProfile,
+                        evaAssumptions: evaSimulation,
+                        generatedAt: new Date().toISOString(),
+                      },
+                      null,
+                      2,
+                    ),
+                    'application/json;charset=utf-8',
+                  )
+                }
+              >
+                Export .json
+              </button>
+            </div>
           </div>
           <pre className="briefing-pre">{briefingText}</pre>
         </div>

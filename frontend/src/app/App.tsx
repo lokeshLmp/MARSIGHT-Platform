@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useApiConnectivity } from '../shared/apiConnectivity'
 import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
+import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
 import { MarsightMark } from '../shared/ui/MarsightMark'
@@ -124,10 +125,14 @@ export function App() {
   const [view, setView] = useState<AppView>('overview')
   const connectivity = useApiConnectivity()
 
+  const [activeRegionId, setActiveRegionId] = useState<MarsRegionId>('jezero')
+  const [selectedScienceTarget, setSelectedScienceTarget] = useState<ScienceTarget | null>(null)
   const [basemapLayer, setBasemapLayer] = useState<MarsBasemapLayerId>('viking_vis')
   const [explorationMode, setExplorationMode] = useState<ExplorationMode>('auto')
   const [regionalStyle, setRegionalStyle] = useState<RegionalStyleId>('optical')
   const [showGeologyOverlay, setShowGeologyOverlay] = useState(false)
+  const [geologyAlpha, setGeologyAlpha] = useState(0.42)
+  const [cogOverlayAlpha, setCogOverlayAlpha] = useState(0.85)
   const [explorationLevel, setExplorationLevel] = useState<ExplorationLevelId>('L1')
   const [cameraAltitudeKm, setCameraAltitudeKm] = useState<number>(4483)
   const [activePrimaryLayer, setActivePrimaryLayer] = useState<MarsLayerDefinition>(MARS_BASEMAP_LAYERS.viking_vis)
@@ -139,7 +144,15 @@ export function App() {
   const [activeCogOverlay, setActiveCogOverlay] = useState<ActiveCogOverlaySpec | null>(null)
   const [routeWaypoints, setRouteWaypoints] = useState<RouteWaypoint[]>([])
   const [catalogueBbox, setCatalogueBbox] = useState<string | null>(null)
-  const [selectedCogTarget, setSelectedCogTarget] = useState<CogAnalysisTarget | null>(null)
+  const [selectedCogTarget, setSelectedCogTarget] = useState<CogAnalysisTarget | null>(() => {
+    const dtm = getMarsRegionById('jezero').primaryDtm
+    return {
+      itemId: dtm.itemId,
+      collection: dtm.collection,
+      label: dtm.label,
+      centerCoord: dtm.centerCoord,
+    }
+  })
   const [latestTerrainWindow, setLatestTerrainWindow] = useState<TerrainWindowAnalysis | null>(null)
   const [latestProfile, setLatestProfile] = useState<ElevationProfile | null>(null)
 
@@ -156,16 +169,38 @@ export function App() {
 
   const featureStatuses = useMemo(() => buildFeatureStatuses(connectivity), [connectivity])
 
+  const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
+
+  const handleSelectRegion = useCallback((regionId: MarsRegionId) => {
+    const region = getMarsRegionById(regionId)
+    setActiveRegionId(regionId)
+    setSelectedScienceTarget(null)
+    setSelectedCoord(region.center)
+    setFocusTarget({
+      latDeg: region.center.latDeg,
+      lonDeg: region.center.lonDeg,
+      heightMeters: region.defaultHeightMeters,
+      label: region.shortName,
+      seq: Date.now(),
+    })
+    setSelectedCogTarget({
+      itemId: region.primaryDtm.itemId,
+      collection: region.primaryDtm.collection,
+      label: region.primaryDtm.label,
+      centerCoord: region.primaryDtm.centerCoord,
+    })
+  }, [])
+
   const handleGlobeCoordSelect = useCallback((coord: MarsCoordinate) => {
     setSelectedCoord(coord)
   }, [])
 
-  const handleAddWaypointFromMap = useCallback((coord: MarsCoordinate) => {
+  const handleAddWaypointFromMap = useCallback((coord: MarsCoordinate, customLabel?: string) => {
     setRouteWaypoints((prev) => [
       ...prev,
       {
         id: `map-wp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        label: `Map WP-${String(prev.length + 1).padStart(2, '0')}`,
+        label: customLabel?.trim() || `Map WP-${String(prev.length + 1).padStart(2, '0')}`,
         latDeg: coord.latDeg,
         lonDeg: coord.lonDeg,
       },
@@ -461,8 +496,11 @@ export function App() {
                 regionalStyle={regionalStyle}
                 showGeologyOverlay={showGeologyOverlay}
                 geologyAvailable={apiOnline}
+                geologyAlpha={geologyAlpha}
                 activeCogOverlay={activeCogOverlay}
+                cogOverlayAlpha={cogOverlayAlpha}
                 landmarks={MARS_LANDMARKS}
+                scienceTargets={activeRegion.scienceTargets}
                 footprints={globeFootprints}
                 routeWaypoints={routeWaypoints}
                 focusTarget={focusTarget}
@@ -472,6 +510,17 @@ export function App() {
                 onLandmarkSelect={(lm) => {
                   setSelectedCoord({ latDeg: lm.latDeg, lonDeg: lm.lonDeg })
                   setFocusTarget({ latDeg: lm.latDeg, lonDeg: lm.lonDeg, heightMeters: lm.heightMeters, label: lm.name, seq: Date.now() })
+                }}
+                onScienceTargetSelect={(target) => {
+                  setSelectedScienceTarget(target)
+                  setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
+                  setFocusTarget({
+                    latDeg: target.latDeg,
+                    lonDeg: target.lonDeg,
+                    heightMeters: 45_000,
+                    label: target.name,
+                    seq: Date.now(),
+                  })
                 }}
                 onViewportExplore={setViewportEvent}
                 onLayerStateChange={({ level, altitudeKm, primaryLayer }) => {
@@ -485,6 +534,8 @@ export function App() {
 
             {view === 'map' && (
               <MarsIntelligencePanel
+                activeRegionId={activeRegionId}
+                onSelectRegion={handleSelectRegion}
                 selectedCoord={selectedCoord}
                 basemapLayer={basemapLayer}
                 onBasemapLayerChange={setBasemapLayer}
@@ -495,13 +546,19 @@ export function App() {
                 showGeologyOverlay={showGeologyOverlay}
                 onShowGeologyOverlayChange={setShowGeologyOverlay}
                 geologyAvailable={apiOnline}
+                geologyAlpha={geologyAlpha}
+                onGeologyAlphaChange={setGeologyAlpha}
                 explorationLevel={explorationLevel}
                 cameraAltitudeKm={cameraAltitudeKm}
                 activePrimaryLayer={activePrimaryLayer}
                 viewportEvent={viewportEvent}
                 selectedFootprintId={selectedFootprintId}
                 activeCogOverlay={activeCogOverlay}
+                cogOverlayAlpha={cogOverlayAlpha}
+                onCogOverlayAlphaChange={setCogOverlayAlpha}
                 onToggleCogOverlay={handleToggleCogOverlay}
+                selectedScienceTarget={selectedScienceTarget}
+                onSelectScienceTarget={setSelectedScienceTarget}
                 connectivity={connectivity}
                 onSelectPreset={(target) => {
                   setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
@@ -662,6 +719,8 @@ export function App() {
           {view === 'planner' && (
             <MissionPlanner
               onBack={() => setView('overview')}
+              activeRegionId={activeRegionId}
+              onSelectRegion={handleSelectRegion}
               waypoints={routeWaypoints}
               onChangeWaypoints={setRouteWaypoints}
               onViewRouteOnGlobe={handleViewRouteOnGlobe}

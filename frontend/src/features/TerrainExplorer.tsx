@@ -37,16 +37,22 @@ export type CogAnalysisTarget = {
 
 const PRESET_COG_TARGETS: CogAnalysisTarget[] = [
   {
-    itemId: REGISTERED_PRODUCT_ID,
+    itemId: 'DTEEC_048842_1985_048908_1985_U01',
     collection: 'mro_hirise_socet_dtms',
-    label: 'South Polar Residual Cap · HiRISE (2 m/px)',
-    centerCoord: { latDeg: -87.9, lonDeg: -114.5 },
+    label: 'Jezero Crater East / Delta · HiRISE (1.02 m/px)',
+    centerCoord: { latDeg: 18.4627, lonDeg: 77.5228 },
   },
   {
-    itemId: 'DTEED_042328_1985_033150_1985_A01',
+    itemId: 'DTEEC_019698_1750_019988_1750_U01',
     collection: 'mro_hirise_socet_dtms',
-    label: 'Jezero Crater · HiRISE (2 m/px)',
-    centerCoord: { latDeg: 18.1555, lonDeg: 78.208 },
+    label: 'Gale Crater / Gediz Foothills · HiRISE (1.01 m/px)',
+    centerCoord: { latDeg: -4.8846, lonDeg: 137.3755 },
+  },
+  {
+    itemId: REGISTERED_PRODUCT_ID,
+    collection: 'mro_hirise_socet_dtms',
+    label: 'South Polar Residual Cap · HiRISE (2.01 m/px)',
+    centerCoord: { latDeg: -87.9, lonDeg: -114.5 },
   },
 ]
 
@@ -1004,6 +1010,15 @@ export function TerrainExplorer({
               </p>
             )}
             <small>
+              Status: <strong>{windowData.processing_status ?? 'live_cog'}</strong> · Spacing:{' '}
+              <strong>{(windowData.spacing_m_used ?? windowData.raster.resolution[0] ?? 2).toFixed(3)} m</strong> · Vertical:{' '}
+              <strong>{windowData.vertical_reference ?? 'Mars 2000 / MOLA datum convention'}</strong>
+              {windowData.acquisition_datetime ? ` · STAC timestamp: ${windowData.acquisition_datetime}` : ''}
+              {windowData.software_versions
+                ? ` · Engine: rasterio ${windowData.software_versions.rasterio ?? ''}, numpy ${windowData.software_versions.numpy ?? ''}`
+                : ''}
+            </small>
+            <small>
               Method: {windowData.provenance.method} · Source: {windowData.provenance.sources[0]}
             </small>
           </div>
@@ -1190,7 +1205,34 @@ export function TerrainExplorer({
             {profileError}
           </p>
         )}
-        {profile && <ElevationProfileChart profile={profile} />}
+        {profile && (
+          <>
+            <ElevationProfileChart profile={profile} />
+            <div className="provenance-strip" style={{ marginTop: 10 }}>
+              <span>
+                Status: <strong>{profile.processing_status ?? 'live_cog'}</strong>
+              </span>
+              <span>
+                Valid / NoData:{' '}
+                <strong>
+                  {profile.valid_samples ?? profile.samples.filter((s) => s.elevation !== null).length} /{' '}
+                  {profile.nodata_samples ?? profile.samples.filter((s) => s.elevation === null).length}
+                </strong>
+              </span>
+              {profile.sample_spacing_m != null && (
+                <span>
+                  Sample spacing: <strong>~{profile.sample_spacing_m.toFixed(2)} m</strong>
+                </span>
+              )}
+              <span>
+                Sampling: <strong>{profile.interpolation_method ?? 'Nearest-pixel raster center'}</strong>
+              </span>
+              <span>
+                Vertical ref: <strong>{profile.vertical_reference ?? 'Mars 2000 / MOLA convention'}</strong>
+              </span>
+            </div>
+          </>
+        )}
       </section>
 
       {/* Optional Claude Science Assistant */}
@@ -1335,7 +1377,7 @@ export function TerrainExplorer({
       <section className="verified-dtm" aria-labelledby="verified-dtm-title">
         <div className="verified-dtm-heading">
           <div>
-            <span className="eyebrow">SUPPLIED HISTORICAL REFERENCE · NOT LIVE</span>
+            <span className="eyebrow">STATIC FULL-RASTER BENCHMARK (LOCAL FILE REF) · SEPARATE FROM LIVE COG</span>
             <h2 id="verified-dtm-title">{reference.product.region}</h2>
             <p>
               {reference.product.productId} · {reference.product.instrument} · {reference.product.mission} ·{' '}

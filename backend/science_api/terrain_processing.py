@@ -284,8 +284,10 @@ def _remote_cog_env(settings: Settings) -> dict[str, str]:
         "GDAL_HTTP_TIMEOUT": str(int(settings.raster_http_timeout)),
         "GDAL_HTTP_CONNECTTIMEOUT": "10",
         "GDAL_HTTP_MULTIRANGE": "NO",
-        "GDAL_HTTP_MAX_RETRY": "2",
+        "GDAL_HTTP_MAX_RETRY": "4",
         "GDAL_HTTP_RETRY_DELAY": "1",
+        "VSI_CACHE": "TRUE",
+        "VSI_CACHE_SIZE": "16777216",
     }
 
 

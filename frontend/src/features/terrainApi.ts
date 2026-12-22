@@ -82,6 +82,10 @@ export type TerrainWindowAnalysis = {
   nodata_pixels: number
   processing_ms?: number | null
   algorithm: string
+  acquisition_datetime?: string | null
+  vertical_reference?: string
+  software_versions?: Record<string, string>
+  processing_status?: string
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
 }
 
@@ -94,6 +98,15 @@ export type ElevationProfile = {
   elevation_units?: string | null
   elevation_units_confirmed?: boolean
   lonlat_bounds?: number[] | null
+  requested_samples?: number
+  valid_samples?: number
+  nodata_samples?: number
+  sample_spacing_m?: number | null
+  interpolation_method?: string
+  acquisition_datetime?: string | null
+  vertical_reference?: string
+  software_versions?: Record<string, string>
+  processing_status?: string
   samples: { column: number; row: number; distance_crs_units: number; distance_m?: number | null; elevation: number | null }[]
   processing_ms?: number | null
   provenance: { sources: string[]; processed_at: string; method: string; nodata_treatment: string; limitations: string[] }
@@ -362,5 +375,143 @@ export function getProductProvenance(signal?: AbortSignal, itemId = REGISTERED_P
     statusMessages: LOCAL_TERRAIN_MESSAGES,
     networkErrorMessage:
       'The MARSIGHT API is currently unavailable. Provenance metadata cannot be reached.',
+  })
+}
+
+export type RouteClassification =
+  | 'Evaluated with available terrain data'
+  | 'Elevated terrain concern'
+  | 'Incomplete terrain evidence'
+  | 'Not evaluated'
+  | 'Requires additional observation'
+
+export type RouteEvaluateInput = {
+  route_name: string
+  waypoints: Array<{ label: string; lat_deg: number; lon_deg: number }>
+  dtm_item_id?: string | null
+  dtm_collection?: 'hirise_dtm' | 'ctx_dtm' | 'mro_hirise_socet_dtms' | 'mro_ctx_controlled_usgs_dtms'
+  auto_discover_dtm?: boolean
+  sample_interval_m?: number
+  nominal_speed_kmh?: number
+  slope_concern_deg?: number
+  eva_shift_hours?: number
+  reserve_pct?: number
+}
+
+export type LegEvaluation = {
+  leg_index: number
+  from_label: string
+  to_label: string
+  distance_m: number
+  initial_bearing_deg: number
+  requested_samples: number
+  in_bounds_samples: number
+  valid_samples: number
+  nodata_samples: number
+  out_of_coverage_samples: number
+  coverage_fraction: number
+  elevation_gain_m: number | null
+  elevation_loss_m: number | null
+  min_elevation_m: number | null
+  max_elevation_m: number | null
+  mean_slope_deg: number | null
+  max_slope_deg: number | null
+  steep_intervals_count: number
+  roughness_rms_m: number | null
+  classification: RouteClassification
+  uncertainty_notes: string[]
+  samples: Array<{
+    distance_m: number
+    lat_deg: number
+    lon_deg: number
+    elevation_m: number | null
+    in_dtm_bounds: boolean
+  }>
+}
+
+export type RouteEvaluationResult = {
+  route_name: string
+  overall_classification: RouteClassification
+  dtm_used: {
+    item_id: string
+    collection: string
+    resolution_m?: number | null
+    overview_factor_used?: number
+    stac_item_url?: string
+    asset_url?: string
+    selection_mode?: string
+  } | null
+  total_distance_m: number
+  coverage_fraction: number
+  legs: LegEvaluation[]
+  cost_breakdown: {
+    measured_terrain: Record<string, number | null>
+    derived_terrain: Record<string, number | null>
+    user_preferences: Record<string, number>
+    model_assumptions: string[]
+    uncertainty: {
+      dtm_posting_m: number | null
+      horizontal_control_baseline_m: number
+      posting_smoothing_note: string
+      incomplete_coverage_warning: string | null
+    }
+    unavailable_evidence: string[]
+  }
+  estimated_eva: {
+    flat_time_h: number
+    terrain_adjusted_time_h: number
+    with_contingency_h: number
+    estimated_sols: number
+    note: string
+  }
+  processing_ms: number
+  processed_at: string
+  limitations: string[]
+}
+
+export type RouteComparisonRow = {
+  route_name: string
+  overall_classification: RouteClassification
+  total_distance_m: number
+  coverage_fraction: number
+  elevation_gain_m: number | null
+  max_slope_deg: number | null
+  roughness_rms_m: number | null
+  terrain_effort_index: number
+  estimated_hours_with_contingency: number
+  dtm_item_id: string | null
+  tradeoff_notes: string[]
+}
+
+export type RouteComparisonResult = {
+  comparisons: RouteComparisonRow[]
+  evaluations: RouteEvaluationResult[]
+  methodology_note: string
+}
+
+export function evaluateRouteTerrain(input: RouteEvaluateInput, signal?: AbortSignal): Promise<RouteEvaluationResult> {
+  return apiFetchJson<RouteEvaluationResult>('/api/v1/routes/evaluate', {
+    method: 'POST',
+    body: input,
+    signal,
+    timeoutMs: 55_000,
+    statusMessages: REMOTE_COG_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Terrain-informed route evaluation cannot be reached.',
+  })
+}
+
+export function compareRouteAlternatives(
+  routes: RouteEvaluateInput[],
+  signal?: AbortSignal,
+): Promise<RouteComparisonResult> {
+  return apiFetchJson<RouteComparisonResult>('/api/v1/routes/compare', {
+    method: 'POST',
+    body: { routes },
+    signal,
+    timeoutMs: 60_000,
+    statusMessages: REMOTE_COG_MESSAGES,
+    networkErrorMessage:
+      'The MARSIGHT API is currently unavailable. Candidate route comparison cannot be reached.',
   })
 }

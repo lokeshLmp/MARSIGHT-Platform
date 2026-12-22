@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 import httpx
 from pydantic import BaseModel, ConfigDict
+import numpy as np
 import rasterio
 
 from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, Settings, get_settings
@@ -188,6 +189,10 @@ class CogWindowResponse(StrictModel):
     nodata_pixels: int
     processing_ms: float
     algorithm: str
+    acquisition_datetime: str | None = None
+    vertical_reference: str
+    software_versions: dict[str, str]
+    processing_status: str = "verified_live_cog"
     provenance: Provenance
 
 
@@ -203,12 +208,20 @@ class CogProfileResponse(StrictModel):
     end_col: int
     end_row: int
     requested_samples: int
+    valid_samples: int = 0
+    nodata_samples: int = 0
+    sample_spacing_m: float | None = None
+    interpolation_method: str = "nearest-pixel raster center (uninterpolated raw pixel elevation; NoData gaps preserved)"
     lonlat_bounds: list[float] | None = None
     samples: list[ProfileSample]
     elevation_units: str | None
     elevation_units_confirmed: bool
     processing_ms: float
     algorithm: str
+    acquisition_datetime: str | None = None
+    vertical_reference: str
+    software_versions: dict[str, str]
+    processing_status: str = "verified_live_cog"
     provenance: Provenance
 
 
@@ -384,7 +397,19 @@ def _cog_provenance(
     )
 
 
-def _cog_item_meta(item: dict[str, Any], asset_key: str) -> tuple[dict[str, Any], str | None, dict[str, Any] | None, float | None]:
+def _vertical_reference_note(stac_unit: str | None) -> str:
+    if stac_unit:
+        return (
+            f"Elevation unit '{stac_unit}' declared by STAC band metadata; USGS SOCET/ASP Mars DTMs are "
+            "controlled to MOLA (Mars 2000 equipotential aeroid datum, ~100 m MOLA horizontal control accuracy)."
+        )
+    return (
+        "Vertical unit unconfirmed in raster/STAC header; assumed metres relative to MOLA / Mars 2000 "
+        "equipotential aeroid convention (~100 m MOLA horizontal control accuracy). Do not mix datums silently."
+    )
+
+
+def _cog_item_meta(item: dict[str, Any], asset_key: str) -> tuple[dict[str, Any], str | None, dict[str, Any] | None, float | None, str | None]:
     props = item.get("properties") or {}
     raw_asset = (item.get("assets") or {}).get(asset_key, {})
     band = (raw_asset.get("raster:bands") or [{}])[0]
@@ -392,7 +417,8 @@ def _cog_item_meta(item: dict[str, Any], asset_key: str) -> tuple[dict[str, Any]
     stac_stats = band.get("statistics") if isinstance(band.get("statistics"), dict) else None
     gsd = props.get("gsd")
     fallback_res = float(gsd) if isinstance(gsd, (int, float)) and gsd > 0 else None
-    return props, stac_unit, stac_stats, fallback_res
+    acq_dt = props.get("datetime") or props.get("start_datetime") or None
+    return props, stac_unit, stac_stats, fallback_res, str(acq_dt) if acq_dt else None
 
 
 def _build_cog_window_response(
@@ -410,7 +436,7 @@ def _build_cog_window_response(
     sun_azimuth_deg: float,
     sun_altitude_deg: float,
 ) -> CogWindowResponse:
-    props, stac_unit, stac_stats, _ = _cog_item_meta(item, asset_key)
+    props, stac_unit, stac_stats, _, acq_dt = _cog_item_meta(item, asset_key)
     raster = result.pop("metadata")
     spacing_used = result.pop("spacing_m_used")
     resolved_col_off = int(result.pop("col_off", col_off))
@@ -435,6 +461,10 @@ def _build_cog_window_response(
         stac_statistics=stac_stats,
         **result,
         algorithm="Horn 3x3 slope/aspect; analytical hillshade over remote COG range read.",
+        acquisition_datetime=acq_dt,
+        vertical_reference=_vertical_reference_note(stac_unit),
+        software_versions={"rasterio": rasterio.__version__, "numpy": np.__version__},
+        processing_status="verified_live_cog",
         provenance=_cog_provenance(
             collection_id,
             stac_item_url,
@@ -459,12 +489,22 @@ def _build_cog_profile_response(
     end_row: int,
     samples: int,
 ) -> CogProfileResponse:
-    props, stac_unit, _, _ = _cog_item_meta(item, asset_key)
+    props, stac_unit, _, fallback_res, acq_dt = _cog_item_meta(item, asset_key)
     raster = result.pop("metadata")
     sc = int(result.pop("start_col", start_col))
     sr = int(result.pop("start_row", start_row))
     ec = int(result.pop("end_col", end_col))
     er = int(result.pop("end_row", end_row))
+    profile_samples = result.get("samples") or []
+    valid_cnt = sum(1 for s in profile_samples if s.get("elevation") is not None)
+    nodata_cnt = len(profile_samples) - valid_cnt
+    spacing_m: float | None = None
+    if len(profile_samples) >= 2:
+        total_m = profile_samples[-1].get("distance_m")
+        if isinstance(total_m, (int, float)) and total_m > 0:
+            spacing_m = round(float(total_m) / max(1, len(profile_samples) - 1), 3)
+    elif fallback_res:
+        spacing_m = float(fallback_res)
     stac_item_url = stac.item_url(collection_id, item_id)
     return CogProfileResponse(
         item_id=item_id,
@@ -478,10 +518,17 @@ def _build_cog_profile_response(
         end_col=ec,
         end_row=er,
         requested_samples=samples,
+        valid_samples=valid_cnt,
+        nodata_samples=nodata_cnt,
+        sample_spacing_m=spacing_m,
         elevation_units=str(stac_unit) if stac_unit else "m (assumed PDS convention; unconfirmed in metadata)",
         elevation_units_confirmed=bool(stac_unit),
         **result,
         algorithm="Nearest-pixel profile samples via remote COG range requests.",
+        acquisition_datetime=acq_dt,
+        vertical_reference=_vertical_reference_note(stac_unit),
+        software_versions={"rasterio": rasterio.__version__, "numpy": np.__version__},
+        processing_status="verified_live_cog",
         provenance=_cog_provenance(
             collection_id,
             stac_item_url,
@@ -506,7 +553,7 @@ def remote_cog_window(
     settings: Settings = Depends(get_settings),
 ):
     collection_id, item, asset = _resolve_cog_asset(stac, collection, item_id)
-    _, _, _, fallback_res = _cog_item_meta(item, asset.key)
+    _, _, _, fallback_res, _ = _cog_item_meta(item, asset.key)
     try:
         result = analyze_remote_cog_window(
             asset.href,
@@ -545,7 +592,7 @@ def remote_cog_window_at(
     settings: Settings = Depends(get_settings),
 ):
     collection_id, item, asset = _resolve_cog_asset(stac, collection, item_id)
-    _, _, _, fallback_res = _cog_item_meta(item, asset.key)
+    _, _, _, fallback_res, _ = _cog_item_meta(item, asset.key)
     try:
         result = analyze_remote_cog_window_at(
             asset.href,
@@ -677,7 +724,7 @@ def remote_cog_preview_png(
     settings: Settings = Depends(get_settings),
 ):
     _, item, asset = _resolve_cog_asset(stac, collection, item_id)
-    _, _, _, fallback_res = _cog_item_meta(item, asset.key)
+    _, _, _, fallback_res, _ = _cog_item_meta(item, asset.key)
     try:
         preview = render_remote_cog_preview(
             asset.href,
