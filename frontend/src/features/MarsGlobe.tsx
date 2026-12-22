@@ -235,7 +235,6 @@ export function MarsGlobe({
   const wasInMapRef = useRef(mode === 'map')
   const focusTargetRef = useRef(focusTarget)
   focusTargetRef.current = focusTarget
-  const userPausedRef = useRef(false)
   const onSelectRef = useRef(onCoordinateSelect)
   const onHoverRef = useRef(onCoordinateHover)
   const onFootprintSelectRef = useRef(onFootprintSelect)
@@ -262,7 +261,6 @@ export function MarsGlobe({
   const [errorReason, setErrorReason] = useState<string | null>(null)
   const [layerWarning, setLayerWarning] = useState<string | null>(null)
   const [retryToken, setRetryToken] = useState(0)
-  const [autoRotate, setAutoRotate] = useState(() => !reducedMotion())
   const [hoverCoord, setHoverCoord] = useState<MarsCoordinate | null>(null)
   const [cameraAltitudeKm, setCameraAltitudeKm] = useState<number>(Math.round(DEFAULT_CAMERA_HEIGHT_M / 1000))
   const [explorationLevel, setExplorationLevel] = useState<ExplorationLevelId>('L1')
@@ -274,10 +272,6 @@ export function MarsGlobe({
     activeRef.current = active
     modeRef.current = mode
   }, [active, mode])
-
-  useEffect(() => {
-    userPausedRef.current = !autoRotate
-  }, [autoRotate])
 
   useEffect(() => {
     onSelectRef.current = onCoordinateSelect
@@ -644,7 +638,7 @@ export function MarsGlobe({
 
         // Auto-rotate smoothly only in Overview (L1) or when user hasn't zoomed into Map details
         const allowAutoSpin = modeRef.current === 'overview' || levelRef.current === 'L1'
-        if (allowAutoSpin && !interacting && !userPausedRef.current && !reducedMotion()) {
+        if (allowAutoSpin && !interacting && !reducedMotion()) {
           activeViewer.camera.rotateRight(seconds * AUTO_ROTATE_RAD_PER_SEC)
         }
 
@@ -1054,40 +1048,6 @@ export function MarsGlobe({
     })
   }, [focusTarget])
 
-  const zoomBy = useCallback(
-    (factor: number) => {
-      const viewer = viewerRef.current
-      if (!viewer || viewer.isDestroyed()) return
-      const minHeight = mode === 'map' ? 1_500 : MARS_ELLIPSOID.maximumRadius * 0.22
-      const currentHeight = viewer.camera.positionCartographic?.height ?? DEFAULT_CAMERA_HEIGHT_M
-      const step = currentHeight * factor
-      if (factor > 0) {
-        const safeStep = Math.max(0, Math.min(step, currentHeight - minHeight))
-        if (safeStep > 0) viewer.camera.zoomIn(safeStep)
-      } else {
-        viewer.camera.zoomOut(Math.abs(step))
-      }
-    },
-    [mode],
-  )
-
-  const resetView = useCallback(() => {
-    const viewer = viewerRef.current
-    if (!viewer || viewer.isDestroyed()) return
-    levelRef.current = 'L1'
-    setExplorationLevel('L1')
-    viewer.camera.flyTo({
-      destination: Cartesian3.fromDegrees(
-        DEFAULT_CAMERA_LON_DEG,
-        DEFAULT_CAMERA_LAT_DEG,
-        DEFAULT_CAMERA_HEIGHT_M,
-        MARS_ELLIPSOID,
-      ),
-      orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
-      duration: reducedMotion() ? 0 : 1.0,
-    })
-  }, [])
-
   const retryImagery = useCallback(() => {
     setErrorReason(null)
     setLayerWarning(null)
@@ -1138,52 +1098,36 @@ export function MarsGlobe({
           )}
         </div>
 
-        <div className="globe-controls" role="toolbar" aria-label="Mars globe camera controls">
-          {onBasemapLayerChange && mode === 'overview' && (
-            <div className="globe-layer-pills" role="group" aria-label="Basemap layer">
-              {(['viking_vis', 'mola_shade'] as const).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`globe-layer-pill ${basemapLayer === id ? 'selected' : ''}`}
-                  aria-pressed={basemapLayer === id}
-                  onClick={() => onBasemapLayerChange(id)}
-                  title={MARS_BASEMAP_LAYERS[id].description}
-                >
-                  {MARS_BASEMAP_LAYERS[id].shortLabel}
-                </button>
-              ))}
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setAutoRotate((prev) => !prev)}
-            aria-pressed={!autoRotate}
-            aria-label={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
-            title={autoRotate ? 'Pause planetary rotation' : 'Resume planetary rotation'}
-          >
-            {autoRotate ? '❚❚' : '▶'}
-          </button>
-          <button type="button" onClick={() => zoomBy(0.32)} title="Zoom in" aria-label="Zoom in">
-            +
-          </button>
-          <button type="button" onClick={() => zoomBy(-0.38)} title="Zoom out" aria-label="Zoom out">
-            −
-          </button>
-          <button type="button" onClick={resetView} title="Reset Mars view" aria-label="Reset Mars view">
-            ⌖
-          </button>
-          {onModeChange && mode === 'overview' && (
-            <button
-              type="button"
-              className="globe-expand-btn"
-              onClick={() => onModeChange('map')}
-              title="Open full Mars Intelligence Map"
-            >
-              Expand ↗
-            </button>
-          )}
-        </div>
+        {mode === 'overview' && (onBasemapLayerChange || onModeChange) && (
+          <div className="globe-controls" role="toolbar" aria-label="Mars globe layer controls">
+            {onBasemapLayerChange && (
+              <div className="globe-layer-pills" role="group" aria-label="Basemap layer">
+                {(['viking_vis', 'mola_shade'] as const).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`globe-layer-pill ${basemapLayer === id ? 'selected' : ''}`}
+                    aria-pressed={basemapLayer === id}
+                    onClick={() => onBasemapLayerChange(id)}
+                    title={MARS_BASEMAP_LAYERS[id].description}
+                  >
+                    {MARS_BASEMAP_LAYERS[id].shortLabel}
+                  </button>
+                ))}
+              </div>
+            )}
+            {onModeChange && (
+              <button
+                type="button"
+                className="globe-expand-btn"
+                onClick={() => onModeChange('map')}
+                title="Open full Mars Intelligence Map"
+              >
+                Expand ↗
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {mode === 'map' && activeNotice && (

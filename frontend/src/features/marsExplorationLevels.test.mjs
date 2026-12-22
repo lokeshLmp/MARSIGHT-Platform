@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   GEOLOGY_OVERLAY_LAYER,
@@ -182,4 +183,34 @@ test('layer error tracker keeps listeners alive across transitions until explici
   assert.equal(detached, 1)
   assert.equal(tracker.isSuppressed('themis_day_ir'), false)
   assert.equal(tracker.size(), 0)
+})
+
+test('MarsGlobe disables default Cesium widgets and omits camera control buttons', () => {
+  const src = readFileSync(new URL('./MarsGlobe.tsx', import.meta.url), 'utf8')
+  for (const disabled of [
+    'animation: false',
+    'timeline: false',
+    'homeButton: false',
+    'navigationHelpButton: false',
+    'sceneModePicker: false',
+    'baseLayerPicker: false',
+    'fullscreenButton: false',
+    'geocoder: false',
+  ]) {
+    assert.ok(src.includes(disabled), `Expected MarsGlobe.tsx to configure ${disabled}`)
+  }
+  for (const removed of [
+    'Pause planetary rotation',
+    'Resume planetary rotation',
+    'aria-label="Zoom in"',
+    'aria-label="Zoom out"',
+    'aria-label="Reset Mars view"',
+  ]) {
+    assert.equal(src.includes(removed), false, `Removed globe control must not return: ${removed}`)
+  }
+  // Empty container must never render in Map mode
+  assert.match(src, /mode === 'overview' && \(onBasemapLayerChange \|\| onModeChange\) && \(\s*<div className="globe-controls"/)
+  // Scientific layer pills & Expand navigation stay preserved in Overview
+  assert.ok(src.includes('globe-layer-pills'))
+  assert.ok(src.includes('globe-expand-btn'))
 })
