@@ -489,7 +489,16 @@ textarea:focus-visible {
   text-overflow: ellipsis;
 }
 
-.breadcrumb span {
+.breadcrumb-trail {
+  display: inline;
+  min-width: 0;
+}
+
+.breadcrumb-brand {
+  display: inline;
+}
+
+.breadcrumb-sep {
   margin: 0 8px;
   color: var(--line-strong);
 }
@@ -1371,6 +1380,9 @@ footer i {
   .breadcrumb {
     display: flex;
     align-items: center;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 9.5px;
     letter-spacing: 0.08em;
   }
@@ -1379,6 +1391,38 @@ footer i {
     display: inline-flex;
     align-items: center;
     flex: none;
+    margin-right: 0;
+  }
+
+  .breadcrumb-trail {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+    line-height: 1.15;
+  }
+
+  .breadcrumb-brand {
+    color: var(--faint);
+    font-size: 8.5px;
+    letter-spacing: 0.14em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .breadcrumb-sep {
+    display: none;
+  }
+
+  .breadcrumb-view {
+    display: block;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
   }
 
   .brand-editorial-band {

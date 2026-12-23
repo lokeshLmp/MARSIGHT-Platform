@@ -181,6 +181,10 @@ export function MarsIntelligencePanel({
   onSelectFootprintItem,
   onInspectInCatalogue,
   onAnalyzeCogInTerrain,
+  geologyResult: externalGeologyResult,
+  geologyError: externalGeologyError,
+  onGeologyResultChange,
+  onGeologyErrorChange,
 }: {
   activeRegionId: MarsRegionId
   onSelectRegion: (regionId: MarsRegionId) => void
@@ -214,6 +218,10 @@ export function MarsIntelligencePanel({
   onSelectFootprintItem: (key: string | null) => void
   onInspectInCatalogue: (bbox: string) => void
   onAnalyzeCogInTerrain: (item: { itemId: string; collection: string; bbox?: number[] | null }) => void
+  geologyResult?: GeologyIdentifyResult | null
+  geologyError?: string | null
+  onGeologyResultChange?: (result: GeologyIdentifyResult | null) => void
+  onGeologyErrorChange?: (error: string | null) => void
 }) {
   const [activePresetId, setActivePresetId] = useState<string | null>('jezero-crater')
   const [activeCategory, setActiveCategory] = useState<ScientificCategoryId>('optical')
@@ -227,17 +235,39 @@ export function MarsIntelligencePanel({
   const [inlineHeader, setInlineHeader] = useState<DtmMetadata | null>(null)
   const [headerError, setHeaderError] = useState<string | null>(null)
   const [geologyBusy, setGeologyBusy] = useState(false)
-  const [geologyError, setGeologyError] = useState<string | null>(null)
-  const [geologyResult, setGeologyResult] = useState<GeologyIdentifyResult | null>(null)
+  const [localGeologyError, setLocalGeologyError] = useState<string | null>(null)
+  const [localGeologyResult, setLocalGeologyResult] = useState<GeologyIdentifyResult | null>(null)
+  const geologyResult = externalGeologyResult !== undefined ? externalGeologyResult : localGeologyResult
+  const geologyError = externalGeologyError !== undefined ? externalGeologyError : localGeologyError
+  const setGeologyResult = useCallback(
+    (next: GeologyIdentifyResult | null) => {
+      if (onGeologyResultChange) onGeologyResultChange(next)
+      else setLocalGeologyResult(next)
+    },
+    [onGeologyResultChange],
+  )
+  const setGeologyError = useCallback(
+    (next: string | null) => {
+      if (onGeologyErrorChange) onGeologyErrorChange(next)
+      else setLocalGeologyError(next)
+    },
+    [onGeologyErrorChange],
+  )
   const geologyAbortRef = useRef<AbortController | null>(null)
+  const prevCoordKeyRef = useRef<string | null>(
+    selectedCoord ? `${selectedCoord.latDeg.toFixed(4)},${selectedCoord.lonDeg.toFixed(4)}` : null,
+  )
 
   useEffect(() => {
+    const nextKey = selectedCoord ? `${selectedCoord.latDeg.toFixed(4)},${selectedCoord.lonDeg.toFixed(4)}` : null
+    if (prevCoordKeyRef.current === nextKey) return
+    prevCoordKeyRef.current = nextKey
     geologyAbortRef.current?.abort()
     geologyAbortRef.current = null
     setGeologyBusy(false)
     setGeologyError(null)
     setGeologyResult(null)
-  }, [selectedCoord?.latDeg, selectedCoord?.lonDeg])
+  }, [selectedCoord, setGeologyError, setGeologyResult])
 
   useEffect(() => {
     return () => geologyAbortRef.current?.abort()

@@ -1,21 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
+import { getMarsRegionById, type MarsRegionId } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
+import { EVIDENCE_CATEGORY_LABELS } from '../shared/scientificEvidence'
 import { MarsightMark } from '../shared/ui/MarsightMark'
 import type { MarsLayerDefinition } from './marsBasemaps'
 import type { ExplorationLevelId } from './marsExplorationLevels'
+import {
+  buildUnifiedMissionContext,
+  formatMissionBriefingJson,
+  formatMissionBriefingMarkdown,
+  SIM3292_SAFETY_DISCLAIMER,
+  type EvidenceSourceStatus,
+} from './missionBriefing'
 import type { RouteWaypoint } from './MissionPlanner'
-import type { ElevationProfile, TerrainWindowAnalysis } from './terrainApi'
+import {
+  formatEffortStatusLabel,
+  formatLegCoverageBreakdown,
+  formatLegDtmLabel,
+  formatMeasuredEffortDisplay,
+  formatStacCandidateStatLine,
+} from './missionState'
+import type {
+  ElevationProfile,
+  GeologyIdentifyResult,
+  MarsEphemerisResult,
+  RouteEvaluationResult,
+  TerrainWindowAnalysis,
+} from './terrainApi'
 import type { CogAnalysisTarget } from './TerrainExplorer'
 import { streamIntelligenceQuery, type IntelligenceStreamEvent } from './intelligenceApi'
 import {
   buildScientificContext,
   createNewConversation,
   formatResponseAsMarkdown,
+  getSuggestedResearchQuestions,
   loadSavedConversations,
   MAX_MESSAGES_PER_CONVERSATION,
   saveConversations,
-  SUGGESTED_RESEARCH_QUESTIONS,
   type IntelligenceConversation,
   type IntelligenceQueryResponse,
   type StoredIntelligenceMessage,
@@ -25,6 +47,7 @@ import './mars-intelligence-workspace.css'
 
 interface MarsIntelligenceWorkspaceProps {
   connectivity: ConnectivitySnapshot & { retry: () => void }
+  activeRegionId?: MarsRegionId
   selectedCoord: MarsCoordinate | null
   explorationLevel: ExplorationLevelId
   cameraAltitudeKm: number
@@ -34,7 +57,37 @@ interface MarsIntelligenceWorkspaceProps {
   latestProfile: ElevationProfile | null
   routeWaypoints: RouteWaypoint[]
   discoveredItemIds: string[]
+  routeEvaluation?: RouteEvaluationResult | null
+  routeEvaluationError?: string | null
+  routeEvaluationRegionId?: MarsRegionId | null
+  routeEvaluationWaypointKey?: string | null
+  geologyResult?: GeologyIdentifyResult | null
+  geologyError?: string | null
+  geologyRegionId?: MarsRegionId | null
+  ephemResult?: MarsEphemerisResult | null
+  ephemError?: string | null
+  ephemRegionId?: MarsRegionId | null
   onOpenView: (view: 'map' | 'terrain' | 'planner' | 'resources') => void
+}
+
+function evidenceStatusLabel(status: EvidenceSourceStatus): string {
+  if (status === 'available') return 'Available'
+  if (status === 'partial') return 'Partial'
+  if (status === 'error') return 'Error'
+  if (status === 'stale') return 'Stale'
+  return 'Unavailable'
+}
+
+function downloadBriefingFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }
 
 interface ProgressStep {
@@ -46,6 +99,7 @@ interface ProgressStep {
 
 export function MarsIntelligenceWorkspace({
   connectivity,
+  activeRegionId = 'jezero',
   selectedCoord,
   explorationLevel,
   cameraAltitudeKm,
@@ -55,8 +109,22 @@ export function MarsIntelligenceWorkspace({
   latestProfile,
   routeWaypoints,
   discoveredItemIds,
+  routeEvaluation = null,
+  routeEvaluationError = null,
+  routeEvaluationRegionId = null,
+  routeEvaluationWaypointKey = null,
+  geologyResult = null,
+  geologyError = null,
+  geologyRegionId = null,
+  ephemResult = null,
+  ephemError = null,
+  ephemRegionId = null,
   onOpenView,
 }: MarsIntelligenceWorkspaceProps) {
+  const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
+  const suggestedQuestions = useMemo(() => getSuggestedResearchQuestions(activeRegion), [activeRegion])
+  const [showBriefingPreview, setShowBriefingPreview] = useState(false)
+  const [briefingCopied, setBriefingCopied] = useState(false)
   const [conversations, setConversations] = useState<IntelligenceConversation[]>(() => loadSavedConversations())
   const [activeConversationId, setActiveConversationId] = useState<string>(() => loadSavedConversations()[0]?.id ?? '')
   const [draft, setDraft] = useState('')
@@ -131,6 +199,70 @@ export function MarsIntelligenceWorkspace({
 
   const apiOnline = connectivity.phase === 'online' || connectivity.phase === 'degraded'
   const claudeEnabled = Boolean(connectivity.health?.ai?.enabled)
+
+  const missionContext = useMemo(
+    () =>
+      buildUnifiedMissionContext({
+        region: activeRegion,
+        waypoints: routeWaypoints,
+        routeEvaluation,
+        routeEvaluationError,
+        routeEvaluationRegionId,
+        routeEvaluationWaypointKey,
+        geologyResult,
+        geologyError,
+        geologyRegionId,
+        geologyCoord: selectedCoord,
+        ephemResult,
+        ephemError,
+        ephemRegionId,
+        latestTerrainWindow,
+        latestProfile,
+        apiStatus: {
+          phase: connectivity.phase,
+          targetApiBase: connectivity.targetApiBase,
+          claudeEnabled,
+        },
+      }),
+    [
+      activeRegion,
+      routeWaypoints,
+      routeEvaluation,
+      routeEvaluationError,
+      routeEvaluationRegionId,
+      routeEvaluationWaypointKey,
+      geologyResult,
+      geologyError,
+      geologyRegionId,
+      selectedCoord,
+      ephemResult,
+      ephemError,
+      ephemRegionId,
+      latestTerrainWindow,
+      latestProfile,
+      connectivity.phase,
+      connectivity.targetApiBase,
+      claudeEnabled,
+    ],
+  )
+
+  const briefingMarkdown = useMemo(
+    () =>
+      formatMissionBriefingMarkdown(missionContext, {
+        environmentProfile: activeRegion.environmentProfile,
+      }),
+    [missionContext, activeRegion.environmentProfile],
+  )
+
+  const handleCopyMissionBriefing = async () => {
+    try {
+      await navigator.clipboard.writeText(briefingMarkdown)
+      setBriefingCopied(true)
+      globalThis.setTimeout(() => setBriefingCopied(false), 2200)
+    } catch {
+      /* Clipboard unavailable in non-secure context. */
+    }
+  }
 
   const handleNewConversation = useCallback(() => {
     if (isStreaming) {
@@ -404,6 +536,427 @@ export function MarsIntelligenceWorkspace({
         </div>
       )}
 
+      {/* P3-P0 Unified Mission Context (Route + Terrain + SIM 3292 Geology + Mars24 Ephemeris) */}
+      <section className="mission-ctx-shell" aria-label="Unified mission intelligence context">
+        <div className="mission-ctx-header">
+          <div>
+            <span className="eyebrow warm">UNIFIED MISSION CONTEXT · {activeRegion.shortName.toUpperCase()}</span>
+            <h2>Integrated scientific evidence &amp; deterministic briefing</h2>
+            <p className="mission-ctx-lead">
+              Combines existing route evaluation, USGS SIM 3292 regional geology, and NASA GISS Mars24 solar geometry
+              without duplicating calculations or inventing missing data.
+            </p>
+          </div>
+          <div className="mission-ctx-actions">
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => setShowBriefingPreview((prev) => !prev)}
+            >
+              {showBriefingPreview ? 'Hide briefing' : 'Preview .md'}
+            </button>
+            <button type="button" className="secondary-action" onClick={() => void handleCopyMissionBriefing()}>
+              {briefingCopied ? 'Copied ✓' : 'Copy .md'}
+            </button>
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() =>
+                downloadBriefingFile(
+                  `marsight-briefing-${activeRegion.id}.md`,
+                  briefingMarkdown,
+                  'text/markdown;charset=utf-8',
+                )
+              }
+            >
+              Download .md
+            </button>
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() =>
+                downloadBriefingFile(
+                  `marsight-briefing-${activeRegion.id}.json`,
+                  formatMissionBriefingJson(missionContext, activeRegion.environmentProfile, routeWaypoints),
+                  'application/json;charset=utf-8',
+                )
+              }
+            >
+              Export .json
+            </button>
+          </div>
+        </div>
+
+        <div className="mission-completeness-strip" role="list" aria-label="Evidence source completeness">
+          {missionContext.evidence_completeness.slice(0, 5).map((entry) => (
+            <span
+              key={entry.id}
+              role="listitem"
+              className={`ev-pill ev-${entry.status}`}
+              title={`${entry.label}: ${entry.summary}`}
+            >
+              <i aria-hidden="true" />
+              <strong>{entry.label.split(' (')[0].replace('Route & DTM Terrain Evaluation', 'Route & DTM').replace('Geological Context', 'SIM 3292').replace('Solar & Seasonal Context', 'Mars24').replace('Terrain Explorer ', '')}</strong>
+              <span>{evidenceStatusLabel(entry.status)}</span>
+            </span>
+          ))}
+        </div>
+
+        <div className="mission-ctx-grid">
+          {/* 1. Route & Terrain Evidence */}
+          <article className="mission-ctx-card">
+            <div className="mission-ctx-card-head">
+              <div>
+                <span className="eyebrow">ROUTE &amp; TERRAIN EVIDENCE</span>
+                <h3>
+                  {missionContext.route_evidence
+                    ? missionContext.route_evidence.route_name
+                    : 'No active route evaluation'}
+                </h3>
+              </div>
+              <span className={`ev-tag ev-${missionContext.evidence_completeness[0].status}`}>
+                {evidenceStatusLabel(missionContext.evidence_completeness[0].status)}
+              </span>
+            </div>
+
+            {missionContext.route_evidence ? (
+              (() => {
+                const re = missionContext.route_evidence
+                return (
+                  <div className="mission-ctx-body">
+                    <div className="mission-ctx-kv">
+                      <div>
+                        <span>Classification</span>
+                        <strong>{re.overall_classification}</strong>
+                      </div>
+                      <div>
+                        <span>DTM Source</span>
+                        <strong>
+                          {re.distinct_dtms.length > 1
+                            ? `Multiple DTMs (${re.distinct_dtms.length})`
+                            : re.distinct_dtms[0]?.item_id ?? 'None'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Sampled Valid Pixels</span>
+                        <strong>
+                          {(re.sampled_valid_coverage_fraction * 100).toFixed(1)}% ({re.valid_samples ?? 0}/
+                          {re.requested_samples ?? 0})
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Measured Effort</span>
+                        <strong>{formatMeasuredEffortDisplay(re.measured_terrain_effort_index)}</strong>
+                      </div>
+                    </div>
+                    <p className="mission-ctx-meta">
+                      Effort status: <strong>{formatEffortStatusLabel(re.effort_status ?? undefined)}</strong> · NoData:{' '}
+                      {re.nodata_samples ?? 0} · OOB: {re.out_of_coverage_samples ?? 0} (STAC footprint ≠ valid pixels)
+                    </p>
+                    {re.status === 'stale' && (
+                      <p className="mission-ctx-warn" role="status">
+                        Stale result: route waypoints or region changed since this evaluation ran.
+                      </p>
+                    )}
+                    {re.route_totals_comparable === false && re.non_comparable_reason && (
+                      <p className="mission-ctx-warn" role="note">
+                        Cross-DTM route totals unavailable: {re.non_comparable_reason}
+                      </p>
+                    )}
+                    <ul className="mission-ctx-legs">
+                      {re.legs.map((leg) => {
+                        const cov = formatLegCoverageBreakdown(leg)
+                        return (
+                          <li key={leg.leg_index}>
+                            <strong>
+                              Leg {leg.leg_index}: {leg.from_label} → {leg.to_label}
+                            </strong>
+                            <span>{formatLegDtmLabel(leg)}</span>
+                            <small>
+                              {cov.validLine} · {cov.footprintLine} · {cov.gapLine} · peak slope{' '}
+                              {leg.max_slope_deg != null ? `${leg.max_slope_deg.toFixed(1)}°` : 'N/A'}
+                            </small>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    {(re.stac_candidate_stats.length > 0 ||
+                      re.dtm_cap_skipped_candidates.length > 0 ||
+                      re.dataset_transitions.length > 0) && (
+                      <details className="mission-ctx-details">
+                        <summary>
+                          STAC stats, transitions &amp; policy
+                          {re.stac_candidate_stats.some((s) => s.truncated) ? ' · TRUNCATED' : ''}
+                        </summary>
+                        <div className="mission-ctx-details-body">
+                          {re.stac_candidate_stats.map((st) => (
+                            <div key={st.collection}>{formatStacCandidateStatLine(st)}</div>
+                          ))}
+                          {re.dataset_transitions.map((tr, i) => (
+                            <div key={i}>
+                              Transition Leg {tr.between_legs[0]} → {tr.between_legs[1]}:{' '}
+                              {tr.from_item_id ?? 'None'} → {tr.to_item_id ?? 'None'}
+                            </div>
+                          ))}
+                          {re.dtm_cap_skipped_candidates.length > 0 && (
+                            <div>2-COG cap skipped: {re.dtm_cap_skipped_candidates.join(', ')}</div>
+                          )}
+                          <div>{re.selection_policy_note}</div>
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                )
+              })()
+            ) : (
+              <div className="mission-ctx-empty">
+                <p>
+                  {routeEvaluationError
+                    ? `Route evaluation error: ${routeEvaluationError}`
+                    : 'No route evaluation run yet for the active region and waypoints.'}
+                </p>
+                <button type="button" className="secondary-action" onClick={() => onOpenView('planner')}>
+                  Evaluate route in Mission Planner
+                </button>
+              </div>
+            )}
+          </article>
+
+          {/* 2. Geological Context (SIM 3292) */}
+          <article className="mission-ctx-card">
+            <div className="mission-ctx-card-head">
+              <div>
+                <span className="eyebrow">GEOLOGICAL CONTEXT · USGS SIM 3292</span>
+                <h3>
+                  {missionContext.geology_context?.found && missionContext.geology_context.unit_code
+                    ? missionContext.geology_context.unit_code
+                    : 'No unit queried'}
+                </h3>
+              </div>
+              <span className={`ev-tag ev-${missionContext.evidence_completeness[1].status}`}>
+                {evidenceStatusLabel(missionContext.evidence_completeness[1].status)}
+              </span>
+            </div>
+
+            {missionContext.geology_context ? (
+              <div className="mission-ctx-body">
+                {missionContext.geology_context.found && missionContext.geology_context.unit_code ? (
+                  <>
+                    <p className="mission-ctx-highlight">
+                      <strong>{missionContext.geology_context.unit_code}</strong>
+                      {missionContext.geology_context.unit_description
+                        ? ` — ${missionContext.geology_context.unit_description}`
+                        : ''}
+                    </p>
+                    <div className="mission-ctx-kv">
+                      <div>
+                        <span>Map Scale</span>
+                        <strong>{missionContext.geology_context.source_scale}</strong>
+                      </div>
+                      <div>
+                        <span>Spherical Area</span>
+                        <strong>
+                          {missionContext.geology_context.spherical_area_km2 != null
+                            ? `${missionContext.geology_context.spherical_area_km2.toFixed(1)} km²`
+                            : 'N/A'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Coordinate ({missionContext.geology_context.crs_queried})</span>
+                        <strong>
+                          {missionContext.geology_context.lat_deg.toFixed(3)}°,{' '}
+                          {missionContext.geology_context.lon_deg.toFixed(3)}°
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Evidence Category</span>
+                        <strong>{EVIDENCE_CATEGORY_LABELS[missionContext.geology_context.evidence_basis]}</strong>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <p className="mission-ctx-meta">
+                    No SIM 3292 polygon returned at {missionContext.geology_context.lat_deg.toFixed(3)}°,{' '}
+                    {missionContext.geology_context.lon_deg.toFixed(3)}°. Unavailable data does not imply absence of
+                    geologic hazard.
+                  </p>
+                )}
+                {missionContext.geology_context.status === 'stale' && (
+                  <p className="mission-ctx-warn" role="status">
+                    Stale result: selected coordinate or region changed since this query ran.
+                  </p>
+                )}
+                <p className="mission-ctx-meta">{missionContext.geology_context.unit_age_note}</p>
+                <p className="mission-ctx-disclaimer">{missionContext.geology_context.disclaimer}</p>
+              </div>
+            ) : (
+              <div className="mission-ctx-empty">
+                <p>
+                  {geologyError
+                    ? `SIM 3292 query error: ${geologyError}`
+                    : 'No SIM 3292 unit identified yet. Missing geological context does not imply no concern exists.'}
+                </p>
+                <p className="mission-ctx-disclaimer">{SIM3292_SAFETY_DISCLAIMER}</p>
+                <button type="button" className="secondary-action" onClick={() => onOpenView('map')}>
+                  Identify unit on Mars Map
+                </button>
+              </div>
+            )}
+          </article>
+
+          {/* 3. Solar & Seasonal Ephemeris (Mars24) */}
+          <article className="mission-ctx-card">
+            <div className="mission-ctx-card-head">
+              <div>
+                <span className="eyebrow">SOLAR &amp; SEASONAL · NASA GISS MARS24</span>
+                <h3>
+                  {missionContext.solar_ephemeris
+                    ? `Ls ${missionContext.solar_ephemeris.ls_deg.toFixed(3)}° · Sol ${missionContext.solar_ephemeris.sol_number}`
+                    : 'No ephemeris computed'}
+                </h3>
+              </div>
+              <span className={`ev-tag ev-${missionContext.evidence_completeness[2].status}`}>
+                {evidenceStatusLabel(missionContext.evidence_completeness[2].status)}
+              </span>
+            </div>
+
+            {missionContext.solar_ephemeris ? (
+              (() => {
+                const se = missionContext.solar_ephemeris
+                return (
+                  <div className="mission-ctx-body">
+                    <div className="mission-ctx-kv">
+                      <div>
+                        <span>Season</span>
+                        <strong>{se.season_label}</strong>
+                      </div>
+                      <div>
+                        <span>Mars Sol Date</span>
+                        <strong>{se.msd.toFixed(3)}</strong>
+                      </div>
+                      <div>
+                        <span>MST (Prime Meridian)</span>
+                        <strong>{se.mst_hms}</strong>
+                      </div>
+                      <div>
+                        <span>LMST (Local Mean)</span>
+                        <strong>{se.lmst_hms}</strong>
+                      </div>
+                      <div>
+                        <span>LTST (Local True)</span>
+                        <strong>{se.ltst_hms}</strong>
+                      </div>
+                      <div>
+                        <span>Declination (δs)</span>
+                        <strong>{se.solar_declination_deg.toFixed(3)}°</strong>
+                      </div>
+                      <div>
+                        <span>Subsolar Point</span>
+                        <strong>
+                          {se.subsolar_lat_deg.toFixed(2)}°, {se.subsolar_lon_east_deg.toFixed(2)}° E
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Sun Elev / Zenith / Az</span>
+                        <strong>
+                          {se.solar_elevation_deg != null ? `${se.solar_elevation_deg.toFixed(1)}°` : 'N/A'} /{' '}
+                          {se.solar_zenith_deg != null ? `${se.solar_zenith_deg.toFixed(1)}°` : 'N/A'} /{' '}
+                          {se.solar_azimuth_deg != null ? `${se.solar_azimuth_deg.toFixed(1)}°` : 'N/A'}
+                        </strong>
+                      </div>
+                    </div>
+                    {se.status === 'stale' && (
+                      <p className="mission-ctx-warn" role="status">
+                        Stale result: active region changed since this calculation ran.
+                      </p>
+                    )}
+                    <p className="mission-ctx-meta">
+                      UTC <code>{se.timestamp_utc}</code> · Ref {se.latitude_input_deg?.toFixed(3) ?? 'N/A'}°,{' '}
+                      {se.longitude_input_east_deg.toFixed(3)}° E ({se.longitude_input_west_deg.toFixed(3)}° W) ·{' '}
+                      {se.timestamp_assumption}
+                    </p>
+                    <p className="mission-ctx-meta">
+                      <strong>Earth–Mars distance &amp; light time:</strong> unavailable (not computed by Mars24).
+                      Deterministic calculation — NOT live Mars weather or visibility telemetry.
+                    </p>
+                  </div>
+                )
+              })()
+            ) : (
+              <div className="mission-ctx-empty">
+                <p>
+                  {ephemError
+                    ? `Mars24 ephemeris error: ${ephemError}`
+                    : 'No Mars24 solar calculation executed yet for the active region.'}
+                </p>
+                <p className="mission-ctx-meta">
+                  Deterministic ephemeris only (NOT live weather). Earth–Mars distance &amp; light time are not
+                  computed.
+                </p>
+                <button type="button" className="secondary-action" onClick={() => onOpenView('planner')}>
+                  Compute Mars24 in Mission Planner
+                </button>
+              </div>
+            )}
+          </article>
+        </div>
+
+        <details className="mission-ctx-details">
+          <summary>
+            Evidence completeness matrix ({missionContext.evidence_completeness.length} sources) &amp; explicitly
+            unavailable capabilities ({missionContext.unavailable_capabilities.length})
+          </summary>
+          <div className="mission-ctx-details-body">
+            <div className="mission-matrix-wrap">
+              <table className="mission-matrix-table">
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Status</th>
+                    <th>Evidence Category</th>
+                    <th>Timestamp</th>
+                    <th>Summary &amp; Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {missionContext.evidence_completeness.map((entry) => (
+                    <tr key={entry.id}>
+                      <td data-label="Source">
+                        <strong>{entry.label}</strong>
+                        <small>{entry.source}</small>
+                      </td>
+                      <td data-label="Status">
+                        <span className={`ev-tag ev-${entry.status}`}>{evidenceStatusLabel(entry.status)}</span>
+                      </td>
+                      <td data-label="Evidence Category">{EVIDENCE_CATEGORY_LABELS[entry.evidence_category]}</td>
+                      <td data-label="Timestamp">{entry.timestamp ?? '—'}</td>
+                      <td data-label="Summary & Notes">
+                        {entry.summary}
+                        {entry.note && <small>{entry.note}</small>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="mission-unavailable-box">
+              <strong>Explicitly unavailable capabilities (not integrated)</strong>
+              <ul>
+                {missionContext.unavailable_capabilities.map((cap) => (
+                  <li key={cap}>{cap}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </details>
+
+        {showBriefingPreview && (
+          <pre className="mission-briefing-preview" aria-label="Deterministic Markdown mission briefing preview">
+            {briefingMarkdown}
+          </pre>
+        )}
+      </section>
+
       <div className="intel-ws-grid">
         {/* Left Context & Session Rail */}
         <aside className="intel-ws-rail" aria-label="Active scientific context and conversation history">
@@ -524,7 +1077,7 @@ export function MarsIntelligenceWorkspace({
           <div className="intel-suggestions-bar" aria-label="Suggested research questions">
             <span className="eyebrow">SUGGESTED RESEARCH QUESTIONS</span>
             <div className="intel-suggestion-chips">
-              {SUGGESTED_RESEARCH_QUESTIONS.map((q) => (
+              {suggestedQuestions.map((q) => (
                 <button
                   key={q}
                   type="button"

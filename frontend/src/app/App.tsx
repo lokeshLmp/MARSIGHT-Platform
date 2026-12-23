@@ -14,7 +14,8 @@ import { MarsIntelligenceWorkspace } from '../features/MarsIntelligenceWorkspace
 import { MissionPlanner, type RouteWaypoint } from '../features/MissionPlanner'
 import { ResourceCatalogue } from '../features/ResourceCatalogue'
 import type { DatasetItem, DatasetsResponse } from '../features/resourceCatalogueApi'
-import { buildCogPreviewUrl, type ElevationProfile, type TerrainWindowAnalysis } from '../features/terrainApi'
+import { computeWaypointKey } from '../features/missionBriefing'
+import { buildCogPreviewUrl, type ElevationProfile, type GeologyIdentifyResult, type MarsEphemerisResult, type RouteEvaluationResult, type TerrainWindowAnalysis } from '../features/terrainApi'
 import { TerrainExplorer, type CogAnalysisTarget } from '../features/TerrainExplorer'
 
 type Theme = 'dark' | 'light'
@@ -156,6 +157,17 @@ export function App() {
   const [latestTerrainWindow, setLatestTerrainWindow] = useState<TerrainWindowAnalysis | null>(null)
   const [latestProfile, setLatestProfile] = useState<ElevationProfile | null>(null)
 
+  // Shared P3-P0 mission evidence slots (preserve P2 results across views with strict scoping)
+  const [routeEvaluation, setRouteEvaluation] = useState<RouteEvaluationResult | null>(null)
+  const [routeEvaluationError, setRouteEvaluationError] = useState<string | null>(null)
+  const [routeEvalMeta, setRouteEvalMeta] = useState<{ regionId: MarsRegionId; waypointKey: string } | null>(null)
+  const [geologyResult, setGeologyResult] = useState<GeologyIdentifyResult | null>(null)
+  const [geologyError, setGeologyError] = useState<string | null>(null)
+  const [geologyMeta, setGeologyMeta] = useState<{ regionId: MarsRegionId; latDeg: number; lonDeg: number } | null>(null)
+  const [ephemResult, setEphemResult] = useState<MarsEphemerisResult | null>(null)
+  const [ephemError, setEphemError] = useState<string | null>(null)
+  const [ephemRegionId, setEphemRegionId] = useState<MarsRegionId | null>(null)
+
   useEffect(() => {
     const root = document.documentElement
     root.dataset.theme = theme
@@ -178,6 +190,15 @@ export function App() {
     setRouteWaypoints([])
     setLatestTerrainWindow(null)
     setLatestProfile(null)
+    setRouteEvaluation(null)
+    setRouteEvaluationError(null)
+    setRouteEvalMeta(null)
+    setGeologyResult(null)
+    setGeologyError(null)
+    setGeologyMeta(null)
+    setEphemResult(null)
+    setEphemError(null)
+    setEphemRegionId(null)
     setSelectedCoord(region.center)
     setFocusTarget({
       latDeg: region.center.latDeg,
@@ -194,8 +215,59 @@ export function App() {
     })
   }, [])
 
+  const handleChangeRouteWaypoints = useCallback((next: RouteWaypoint[]) => {
+    setRouteWaypoints(next)
+    const nextKey = computeWaypointKey(next)
+    setRouteEvalMeta((prevMeta) => {
+      if (prevMeta && prevMeta.waypointKey !== nextKey) {
+        setRouteEvaluation(null)
+        setRouteEvaluationError(null)
+        return null
+      }
+      return prevMeta
+    })
+  }, [])
+
+  const handleGeologyResultChange = useCallback(
+    (res: GeologyIdentifyResult | null) => {
+      setGeologyResult(res)
+      if (res) {
+        setGeologyMeta({ regionId: activeRegionId, latDeg: res.lat_deg, lonDeg: res.lon_deg })
+      } else {
+        setGeologyMeta(null)
+      }
+    },
+    [activeRegionId],
+  )
+
+  const handleRouteEvaluationChange = useCallback(
+    (res: RouteEvaluationResult | null) => {
+      setRouteEvaluation(res)
+      if (res) {
+        setRouteEvalMeta({
+          regionId: activeRegionId,
+          waypointKey: computeWaypointKey(routeWaypoints),
+        })
+      } else {
+        setRouteEvalMeta(null)
+      }
+    },
+    [activeRegionId, routeWaypoints],
+  )
+
+  const handleEphemResultChange = useCallback(
+    (res: MarsEphemerisResult | null) => {
+      setEphemResult(res)
+      setEphemRegionId(res ? activeRegionId : null)
+    },
+    [activeRegionId],
+  )
+
   const handleGlobeCoordSelect = useCallback((coord: MarsCoordinate) => {
     setSelectedCoord(coord)
+    setGeologyResult(null)
+    setGeologyError(null)
+    setGeologyMeta(null)
   }, [])
 
   const handleAddWaypointFromMap = useCallback((coord: MarsCoordinate, customLabel?: string) => {
@@ -208,6 +280,9 @@ export function App() {
         lonDeg: coord.lonDeg,
       },
     ])
+    setRouteEvaluation(null)
+    setRouteEvaluationError(null)
+    setRouteEvalMeta(null)
   }, [])
 
   const handleViewRouteOnGlobe = useCallback(
@@ -421,7 +496,12 @@ export function App() {
             <span className="mobile-brand-emblem" aria-hidden="true">
               <MarsightEyeEmblem size={24} />
             </span>
-            MARSIGHT <span>/</span> <b>{VIEW_TITLES[view]}</b>
+            <span className="breadcrumb-trail">
+              <span className="breadcrumb-brand">
+                MARSIGHT <span className="breadcrumb-sep">/</span>
+              </span>
+              <b className="breadcrumb-view">{VIEW_TITLES[view]}</b>
+            </span>
           </div>
           <div className="top-actions">
             <span className={`connection-pill ${apiOnline ? 'connected' : 'offline'}`} title={connectivity.targetApiBase}>
@@ -570,8 +650,15 @@ export function App() {
                 connectivity={connectivity}
                 onSelectPreset={(target) => {
                   setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
+                  setGeologyResult(null)
+                  setGeologyError(null)
+                  setGeologyMeta(null)
                   setFocusTarget(target)
                 }}
+                geologyResult={geologyResult}
+                geologyError={geologyError}
+                onGeologyResultChange={handleGeologyResultChange}
+                onGeologyErrorChange={setGeologyError}
                 onAddWaypointFromMap={handleAddWaypointFromMap}
                 onFootprintsDiscovered={setGlobeFootprints}
                 onSelectFootprintItem={setSelectedFootprintId}
@@ -768,16 +855,29 @@ export function App() {
               activeRegionId={activeRegionId}
               onSelectRegion={handleSelectRegion}
               waypoints={routeWaypoints}
-              onChangeWaypoints={setRouteWaypoints}
+              onChangeWaypoints={handleChangeRouteWaypoints}
               onViewRouteOnGlobe={handleViewRouteOnGlobe}
               connectivity={connectivity}
               latestTerrainWindow={latestTerrainWindow}
+              latestProfile={latestProfile}
+              externalRouteEvaluation={routeEvaluation}
+              onRouteEvaluationChange={handleRouteEvaluationChange}
+              onRouteEvaluationErrorChange={setRouteEvaluationError}
+              externalGeologyResult={geologyResult}
+              externalGeologyError={geologyError}
+              geologyRegionId={geologyMeta?.regionId ?? null}
+              geologyCoord={geologyMeta ? { latDeg: geologyMeta.latDeg, lonDeg: geologyMeta.lonDeg } : selectedCoord}
+              externalEphemResult={ephemResult}
+              externalEphemError={ephemError}
+              onEphemResultChange={handleEphemResultChange}
+              onEphemErrorChange={setEphemError}
             />
           )}
 
           {view === 'intelligence' && (
             <MarsIntelligenceWorkspace
               connectivity={connectivity}
+              activeRegionId={activeRegionId}
               selectedCoord={selectedCoord}
               explorationLevel={explorationLevel}
               cameraAltitudeKm={cameraAltitudeKm}
@@ -787,6 +887,16 @@ export function App() {
               latestProfile={latestProfile}
               routeWaypoints={routeWaypoints}
               discoveredItemIds={discoveredItemIds}
+              routeEvaluation={routeEvaluation}
+              routeEvaluationError={routeEvaluationError}
+              routeEvaluationRegionId={routeEvalMeta?.regionId ?? null}
+              routeEvaluationWaypointKey={routeEvalMeta?.waypointKey ?? null}
+              geologyResult={geologyResult}
+              geologyError={geologyError}
+              geologyRegionId={geologyMeta?.regionId ?? null}
+              ephemResult={ephemResult}
+              ephemError={ephemError}
+              ephemRegionId={ephemRegionId}
               onOpenView={(next) => setView(next)}
             />
           )}

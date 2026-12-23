@@ -6,12 +6,12 @@ import {
   type MarsRegionId,
   type ScienceTarget,
 } from '../shared/marsRegions'
+import { summarizeMarsRoute, type MarsCoordinate } from '../shared/planetaryMath'
 import {
-  MARS_EQUATORIAL_RADIUS_M,
-  MARS_POLAR_RADIUS_M,
-  summarizeMarsRoute,
-  type MarsCoordinate,
-} from '../shared/planetaryMath'
+  buildUnifiedMissionContext,
+  formatMissionBriefingJson,
+  formatMissionBriefingMarkdown,
+} from './missionBriefing'
 import {
   createRequestSequence,
   formatComparisonDtmLabel,
@@ -33,6 +33,8 @@ import {
   evaluateRouteTerrain,
   fetchMarsEphemeris,
   normalizeCogCollection,
+  type ElevationProfile,
+  type GeologyIdentifyResult,
   type MarsEphemerisResult,
   type RouteClassification,
   type RouteComparisonResult,
@@ -137,6 +139,18 @@ export function MissionPlanner({
   onViewRouteOnGlobe,
   connectivity,
   latestTerrainWindow,
+  latestProfile,
+  externalRouteEvaluation,
+  onRouteEvaluationChange,
+  onRouteEvaluationErrorChange,
+  externalGeologyResult,
+  externalGeologyError,
+  geologyRegionId,
+  geologyCoord,
+  externalEphemResult,
+  externalEphemError,
+  onEphemResultChange,
+  onEphemErrorChange,
 }: {
   onBack: () => void
   activeRegionId: MarsRegionId
@@ -146,6 +160,18 @@ export function MissionPlanner({
   onViewRouteOnGlobe: (datasets: DatasetsResponse | null) => void
   connectivity: ConnectivitySnapshot & { retry: () => void }
   latestTerrainWindow?: TerrainWindowAnalysis | null
+  latestProfile?: ElevationProfile | null
+  externalRouteEvaluation?: RouteEvaluationResult | null
+  onRouteEvaluationChange?: (res: RouteEvaluationResult | null) => void
+  onRouteEvaluationErrorChange?: (err: string | null) => void
+  externalGeologyResult?: GeologyIdentifyResult | null
+  externalGeologyError?: string | null
+  geologyRegionId?: MarsRegionId | null
+  geologyCoord?: MarsCoordinate | null
+  externalEphemResult?: MarsEphemerisResult | null
+  externalEphemError?: string | null
+  onEphemResultChange?: (res: MarsEphemerisResult | null) => void
+  onEphemErrorChange?: (err: string | null) => void
 }) {
   const activeRegion = getMarsRegionById(activeRegionId)
 
@@ -163,8 +189,23 @@ export function MissionPlanner({
   const [sampleIntervalM, setSampleIntervalM] = useState('120')
   const [slopeConcernDeg, setSlopeConcernDeg] = useState('15')
   const [evalBusy, setEvalBusy] = useState(false)
-  const [evalError, setEvalError] = useState<string | null>(null)
-  const [routeEvaluation, setRouteEvaluation] = useState<RouteEvaluationResult | null>(null)
+  const [evalError, setLocalEvalError] = useState<string | null>(null)
+  const [localRouteEvaluation, setLocalRouteEvaluation] = useState<RouteEvaluationResult | null>(null)
+  const routeEvaluation = externalRouteEvaluation !== undefined ? externalRouteEvaluation : localRouteEvaluation
+  const setRouteEvaluation = useCallback(
+    (res: RouteEvaluationResult | null) => {
+      if (onRouteEvaluationChange) onRouteEvaluationChange(res)
+      else setLocalRouteEvaluation(res)
+    },
+    [onRouteEvaluationChange],
+  )
+  const setEvalError = useCallback(
+    (err: string | null) => {
+      setLocalEvalError(err)
+      onRouteEvaluationErrorChange?.(err)
+    },
+    [onRouteEvaluationErrorChange],
+  )
   const [compareBusy, setCompareBusy] = useState(false)
   const [compareError, setCompareError] = useState<string | null>(null)
   const [comparisonResult, setComparisonResult] = useState<RouteComparisonResult | null>(null)
@@ -176,8 +217,24 @@ export function MissionPlanner({
 
   const [ephemTimestamp, setEphemTimestamp] = useState('')
   const [ephemBusy, setEphemBusy] = useState(false)
-  const [ephemError, setEphemError] = useState<string | null>(null)
-  const [ephemResult, setEphemResult] = useState<MarsEphemerisResult | null>(null)
+  const [localEphemError, setLocalEphemError] = useState<string | null>(null)
+  const [localEphemResult, setLocalEphemResult] = useState<MarsEphemerisResult | null>(null)
+  const ephemResult = externalEphemResult !== undefined ? externalEphemResult : localEphemResult
+  const ephemError = externalEphemError !== undefined ? externalEphemError : localEphemError
+  const setEphemResult = useCallback(
+    (res: MarsEphemerisResult | null) => {
+      if (onEphemResultChange) onEphemResultChange(res)
+      else setLocalEphemResult(res)
+    },
+    [onEphemResultChange],
+  )
+  const setEphemError = useCallback(
+    (err: string | null) => {
+      if (onEphemErrorChange) onEphemErrorChange(err)
+      else setLocalEphemError(err)
+    },
+    [onEphemErrorChange],
+  )
   const ephemAbortRef = useRef<AbortController | null>(null)
   const ephemSeqRef = useRef(createRequestSequence())
 
@@ -232,8 +289,11 @@ export function MissionPlanner({
     [latestTerrainWindow, activeRegion, selectedDtm],
   )
 
+  const prevRegionIdRef = useRef<MarsRegionId>(activeRegionId)
   useEffect(() => {
-    // External region switch (e.g. from Mars Map) also invalidates in-flight results.
+    if (prevRegionIdRef.current === activeRegionId) return
+    prevRegionIdRef.current = activeRegionId
+    // External region switch (e.g. from Mars Map) invalidates in-flight and prior-region results.
     invalidatePendingRequests()
     setSelectedDtmKey('primary')
     setCoverage(null)
@@ -246,7 +306,16 @@ export function MissionPlanner({
     setEphemError(null)
     setLatInput(activeRegion.center.latDeg.toFixed(4))
     setLonInput(activeRegion.center.lonDeg.toFixed(4))
-  }, [activeRegionId, activeRegion.center.latDeg, activeRegion.center.lonDeg, invalidatePendingRequests])
+  }, [
+    activeRegionId,
+    activeRegion.center.latDeg,
+    activeRegion.center.lonDeg,
+    invalidatePendingRequests,
+    setRouteEvaluation,
+    setEvalError,
+    setEphemResult,
+    setEphemError,
+  ])
 
   function handleRegionSwitch(nextId: MarsRegionId) {
     invalidatePendingRequests()
@@ -461,120 +530,73 @@ export function MissionPlanner({
         ? 'Regional CTX metadata discovered only'
         : 'No HiRISE/CTX DTMs discovered in STAC'
 
-  const selectedTargetsInRoute = useMemo(() => {
-    const ids = new Set(waypoints.map((w) => w.targetId).filter(Boolean))
-    return activeRegion.scienceTargets.filter((t) => ids.has(t.id))
-  }, [activeRegion.scienceTargets, waypoints])
-
   const distinctRouteDtms = useMemo(() => getDistinctEvaluationDtms(routeEvaluation), [routeEvaluation])
 
-  const briefingText = useMemo(() => {
-    const dtmAnalyzedLine = !routeEvaluation
-      ? 'None (Not evaluated)'
-      : distinctRouteDtms.length > 1
-        ? `Multiple DTMs (${distinctRouteDtms.length}): ${distinctRouteDtms.map((d) => `${d.item_id} (${d.collection}, legs ${d.legs.join(',')})`).join('; ')}`
-        : routeEvaluation.dtm_used
-          ? `${routeEvaluation.dtm_used.item_id} (${routeEvaluation.dtm_used.collection}, effective posting ~${routeEvaluation.dtm_used.resolution_m ?? 'unknown'} m)`
-          : 'None (Not evaluated)'
-    const lines = [
-      '# MARSIGHT MISSION PLANNING BRIEFING (EXPERIMENTAL)',
-      `Generated: ${new Date().toISOString()}`,
-      `Region: ${activeRegion.name} (${activeRegion.role})`,
-      `Extent: ${activeRegion.extentLabel}`,
-      `CRS & Datum Reference: ${activeRegion.crsReference}`,
-      `API Status: ${connectivity.phase.toUpperCase()} (${connectivity.targetApiBase})`,
-      '',
-      '## 1. Selected Science Targets & Objectives',
-      selectedTargetsInRoute.length > 0
-        ? selectedTargetsInRoute
-            .map((t) => `- **${t.name}** [${t.observationStatus}] (${t.latDeg.toFixed(4)}°, ${t.lonDeg.toFixed(4)}°): ${t.scientificObjective} (Source: ${t.provenanceNote})`)
-            .join('\n')
-        : '- No named region science targets added to active Marswalk yet.',
-      '',
-      `## 2. Planned Marswalk Traverse (Mars 2000 Ellipsoid · ${(MARS_EQUATORIAL_RADIUS_M / 1000).toFixed(2)} × ${(MARS_POLAR_RADIUS_M / 1000).toFixed(2)} km)`,
-      waypoints.length === 0
-        ? '- No waypoints defined yet.'
-        : waypoints
-            .map((w, i) => `- WP ${i + 1} (${w.label}): ${w.latDeg.toFixed(4)}° N, ${w.lonDeg.toFixed(4)}° E`)
-            .join('\n'),
-      summary.legs.length > 0
-        ? `- Total Vincenty Geodesic Distance: ${formatDistance(summary.totalDistanceMeters)}\n- Direct Geodesic: ${formatDistance(summary.directDistanceMeters)}\n- Tortuosity Ratio: ${summary.tortuosityRatio?.toFixed(3) ?? '—'}`
-        : '- Add ≥2 waypoints to calculate geodesic legs.',
-      '',
-      '## 3. Terrain-Informed Route Evaluation & Coverage Evidence',
-      routeEvaluation
-        ? [
-            `- Overall Classification: **${routeEvaluation.overall_classification}**`,
-            `- DTM Analyzed: ${dtmAnalyzedLine}`,
-            `- Sampled Valid-Pixel Coverage: ${(routeEvaluation.coverage_fraction * 100).toFixed(1)}% (${routeEvaluation.cost_breakdown.measured_terrain.valid_samples ?? 0}/${routeEvaluation.cost_breakdown.measured_terrain.requested_samples ?? 0} samples · distinct from STAC footprint intersection and continuous corridor coverage)`,
-            `- Elevation Gain / Loss: ${routeEvaluation.cost_breakdown.measured_terrain.elevation_gain_m ?? 'N/A'} m gain / ${routeEvaluation.cost_breakdown.measured_terrain.elevation_loss_m ?? 'N/A'} m loss`,
-            `- Route Totals Comparable: ${routeEvaluation.route_totals_comparable === false ? `NO — ${routeEvaluation.non_comparable_reason ?? 'Cross-DTM or unavailable data'}` : routeEvaluation.route_totals_comparable === true ? 'YES (single DTM)' : 'UNKNOWN (not reported)'}`,
-            `- Slope Range: mean ${routeEvaluation.cost_breakdown.measured_terrain.mean_slope_deg ?? 'N/A'}° · peak ${routeEvaluation.cost_breakdown.measured_terrain.max_slope_deg ?? 'N/A'}°`,
-            `- Effort Status: ${formatEffortStatusLabel(routeEvaluation.effort_status)}`,
-            `- Measured Terrain Effort Index: ${formatMeasuredEffortDisplay(routeEvaluation.measured_terrain_effort_index ?? routeEvaluation.cost_breakdown.derived_terrain.terrain_effort_index)}`,
-            ...routeEvaluation.legs.map((l) => {
-              const cov = formatLegCoverageBreakdown(l)
-              return `  * Leg ${l.leg_index} (${l.from_label} → ${l.to_label}): ${l.classification} · ${formatLegDtmLabel(l)} · ${formatDistance(l.distance_m)} · ${cov.validLine} · ${cov.footprintLine} · ${cov.gapLine} · peak slope ${l.max_slope_deg ?? 'N/A'}°`
-            }),
-            `- Selection Policy Note: 95% whole-route HiRISE coherence and 75% per-leg fallback thresholds are deterministic software selection policies, NOT scientific accuracy guarantees.`,
-            ...(routeEvaluation.dataset_transitions ?? []).map(
-              (tr) => `  * Transition Leg ${tr.between_legs[0]} → ${tr.between_legs[1]}: ${tr.from_item_id ?? 'None'} → ${tr.to_item_id ?? 'None'} (${tr.note})`,
-            ),
-            ...(routeEvaluation.stac_candidate_stats ?? []).map(
-              (st) => `  * STAC ${formatStacCandidateStatLine(st)}`,
-            ),
-            ...((routeEvaluation.dtm_cap_skipped_candidates ?? []).length > 0
-              ? [`  * 2-COG Cap Skipped: ${(routeEvaluation.dtm_cap_skipped_candidates ?? []).join(', ')}`]
-              : []),
-          ].join('\n')
-        : coverage
+  const unifiedMissionContext = useMemo(
+    () =>
+      buildUnifiedMissionContext({
+        region: activeRegion,
+        waypoints,
+        routeEvaluation,
+        routeEvaluationError: evalError,
+        geologyResult: externalGeologyResult ?? null,
+        geologyError: externalGeologyError ?? null,
+        geologyRegionId: geologyRegionId ?? null,
+        geologyCoord: geologyCoord ?? null,
+        ephemResult,
+        ephemError,
+        latestTerrainWindow: scopedTerrainWindow,
+        latestProfile: latestProfile ?? null,
+        selectedDtm,
+        evaAssumptions: {
+          speedKmh: evaSimulation.speed,
+          shiftHours: evaSimulation.shift,
+          reservePct: evaSimulation.reserve,
+          slopeConcernDeg: Number(slopeConcernDeg) || 15,
+          distanceKm: evaSimulation.distanceKm,
+          rawHours: evaSimulation.rawHours,
+          effectiveHours: evaSimulation.effectiveHours,
+          solsRequired: evaSimulation.solsRequired,
+        },
+        apiStatus: {
+          phase: connectivity.phase,
+          targetApiBase: connectivity.targetApiBase,
+          claudeEnabled: Boolean(connectivity.health?.ai?.enabled),
+        },
+      }),
+    [
+      activeRegion,
+      waypoints,
+      routeEvaluation,
+      evalError,
+      externalGeologyResult,
+      externalGeologyError,
+      geologyRegionId,
+      geologyCoord,
+      ephemResult,
+      ephemError,
+      scopedTerrainWindow,
+      latestProfile,
+      selectedDtm,
+      evaSimulation,
+      slopeConcernDeg,
+      connectivity.phase,
+      connectivity.targetApiBase,
+      connectivity.health?.ai?.enabled,
+    ],
+  )
+
+  const briefingText = useMemo(
+    () =>
+      formatMissionBriefingMarkdown(unifiedMissionContext, {
+        coverageSummaryLine: coverage
           ? `- STAC Corridor Check: ${coverage.items.length} catalogued DTMs (${hiriseCount} HiRISE, ${ctxCount} CTX) — ${dataConfidenceLabel}`
-          : '- Live COG terrain evaluation has not yet been executed for the active waypoints.',
-      '',
-      '## 4. Regional Missing-Data & Coverage Gaps',
-      ...activeRegion.missingDataSummary.map((gap) => `- ${gap}`),
-      '',
-      '## 5. Regional Environmental Context',
-      `- Climate Overview: ${activeRegion.environmentProfile.climateSummary}`,
-      `- Solar & Seasonality: ${activeRegion.environmentProfile.seasonAndSolarNote}`,
-      `- Dust & Atmosphere: ${activeRegion.environmentProfile.dustContext}`,
-      `- Communications: ${activeRegion.environmentProfile.commGeometryNote}`,
-      ...activeRegion.environmentProfile.factors.map(
-        (f) => `- **${f.parameter}** [${f.classification}]: ${f.value} (${f.source})`,
-      ),
-      '',
-      '## 6. Modelled EVA Effort (Illustrative · Non-Validated)',
-      `- Parameters: ${evaSimulation.speed} km/h nominal speed, ${evaSimulation.reserve}% contingency, ${evaSimulation.shift} h/sol EVA shift, ${slopeConcernDeg}° concern threshold.`,
-      evaSimulation.distanceKm > 0
-        ? `- Estimated Traverse Duration: ${evaSimulation.effectiveHours.toFixed(2)} h (${evaSimulation.solsRequired} EVA sol(s)). ${routeEvaluation ? routeEvaluation.estimated_eva.note : 'Geodesic distance only.'}`
-        : '- Add ≥2 waypoints to compute illustrative EVA timing.',
-      '',
-      '## 7. Provenance & Outstanding Operational Risks',
-      getBriefingDtmLine(routeEvaluation, selectedDtm),
-      `- Primary Reference DTM: ${activeRegion.primaryDtm.itemId} (${activeRegion.primaryDtm.verticalReference})`,
-      `- Latest Terrain Explorer Window (active region/DTM): ${scopedTerrainWindow ? `${scopedTerrainWindow.item_id ?? scopedTerrainWindow.product?.item_id} (max slope ${scopedTerrainWindow.slope_distribution?.max_slope_deg?.toFixed(2) ?? 'N/A'}°)` : 'None sampled for active region/DTM'}`,
-      '- Unobserved hazards: sub-pixel boulders (<1–20 m), regolith bearing strength, dust cohesion, and subsurface stability.',
-      '- Not an operational NASA navigation or astronaut life-support certification product.',
-    ]
-    return lines.join('\n')
-  }, [
-    activeRegion,
-    connectivity.phase,
-    connectivity.targetApiBase,
-    selectedTargetsInRoute,
-    waypoints,
-    summary,
-    routeEvaluation,
-    distinctRouteDtms,
-    selectedDtm,
-    coverage,
-    hiriseCount,
-    ctxCount,
-    dataConfidenceLabel,
-    evaSimulation,
-    slopeConcernDeg,
-    scopedTerrainWindow,
-  ])
+          : undefined,
+        selectedDtmLine: getBriefingDtmLine(routeEvaluation, selectedDtm),
+        environmentProfile: activeRegion.environmentProfile,
+      }),
+    [unifiedMissionContext, coverage, hiriseCount, ctxCount, dataConfidenceLabel, routeEvaluation, selectedDtm, activeRegion.environmentProfile],
+  )
 
   async function copyBriefing() {
     try {
@@ -1475,18 +1497,7 @@ export function MissionPlanner({
                 onClick={() =>
                   downloadFile(
                     `marsight-briefing-${activeRegion.id}.json`,
-                    JSON.stringify(
-                      {
-                        region: activeRegion.id,
-                        waypoints,
-                        routeEvaluation,
-                        environment: activeRegion.environmentProfile,
-                        evaAssumptions: evaSimulation,
-                        generatedAt: new Date().toISOString(),
-                      },
-                      null,
-                      2,
-                    ),
+                    formatMissionBriefingJson(unifiedMissionContext, activeRegion.environmentProfile, waypoints),
                     'application/json;charset=utf-8',
                   )
                 }

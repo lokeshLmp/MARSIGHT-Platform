@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { MARS_REGIONS } from '../shared/marsRegions.ts'
 import { MARS_BASEMAP_LAYERS } from './marsBasemaps.ts'
 import {
   buildScientificContext,
   createNewConversation,
   formatResponseAsMarkdown,
+  getSuggestedResearchQuestions,
   loadSavedConversations,
   MAX_SAVED_CONVERSATIONS,
   saveConversations,
@@ -15,9 +17,34 @@ import {
 
 test('suggested research questions include all core planetary science prompts', () => {
   assert.equal(SUGGESTED_RESEARCH_QUESTIONS.length, 5)
-  assert.ok(SUGGESTED_RESEARCH_QUESTIONS.some((q) => q.includes('Jezero Crater')))
+  assert.ok(SUGGESTED_RESEARCH_QUESTIONS.every((q) => !q.includes('Jezero')))
+  assert.ok(SUGGESTED_RESEARCH_QUESTIONS.some((q) => q.includes('selected region')))
   assert.ok(SUGGESTED_RESEARCH_QUESTIONS.some((q) => q.includes('elevation profile')))
   assert.ok(SUGGESTED_RESEARCH_QUESTIONS.some((q) => q.includes('limitations')))
+})
+
+test('suggested research questions update across Jezero -> Gale -> South Polar -> Jezero and fallback safely', () => {
+  const jezero = getSuggestedResearchQuestions(MARS_REGIONS.jezero)
+  assert.equal(jezero.length, 5)
+  assert.ok(jezero.every((q) => q.includes('Jezero Crater')))
+  assert.ok(jezero.every((q) => !q.includes('Gale') && !q.includes('South Polar')))
+
+  const gale = getSuggestedResearchQuestions(MARS_REGIONS.gale)
+  assert.equal(gale.length, 5)
+  assert.ok(gale.every((q) => q.includes('Gale Crater')))
+  assert.ok(gale.every((q) => !q.includes('Jezero') && !q.includes('South Polar')))
+
+  const southPolar = getSuggestedResearchQuestions(MARS_REGIONS['south-polar'])
+  assert.equal(southPolar.length, 5)
+  assert.ok(southPolar.every((q) => q.includes('South Polar Cap')))
+  assert.ok(southPolar.every((q) => !q.includes('Jezero') && !q.includes('Gale')))
+
+  const jezeroAgain = getSuggestedResearchQuestions(MARS_REGIONS.jezero)
+  assert.deepEqual(jezeroAgain, jezero)
+
+  const blankFallback = getSuggestedResearchQuestions({ id: 'jezero', shortName: '   ' })
+  assert.deepEqual(blankFallback, [...SUGGESTED_RESEARCH_QUESTIONS])
+  assert.deepEqual(getSuggestedResearchQuestions(null), [...SUGGESTED_RESEARCH_QUESTIONS])
 })
 
 test('conversation storage creates, persists, isolates, and caps conversations cleanly', () => {

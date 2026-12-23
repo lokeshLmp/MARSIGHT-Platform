@@ -1,6 +1,7 @@
 import type { ElevationProfile, TerrainWindowAnalysis } from './terrainApi'
 import type { MarsLayerDefinition } from './marsBasemaps'
 import type { ExplorationLevelId } from './marsExplorationLevels'
+import type { MarsRegionConfig } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 
 export interface ConversationTurn {
@@ -128,13 +129,31 @@ export const MAPPED_COLLECTION_NAMES = new Set([
   'mro_hirise_uncontrolled_observations',
 ])
 
-export const SUGGESTED_RESEARCH_QUESTIONS: readonly string[] = [
-  'Explain the geological significance of Jezero Crater.',
-  'Compare available terrain observations for this region.',
-  'Explain the elevation profile of the selected DTM.',
-  'What are the limitations of this dataset?',
-  'Which available observations could support further investigation?',
-]
+export function getSuggestedResearchQuestions(
+  region?: Pick<MarsRegionConfig, 'id' | 'shortName'> | null,
+): string[] {
+  const regionName = region?.shortName?.trim()
+  if (!regionName) {
+    return [
+      'Explain the geological context of the selected region.',
+      'Compare available terrain observations for this region.',
+      'Explain the elevation profile of the selected DTM.',
+      'What are the limitations of this dataset?',
+      'Which available observations could support further investigation?',
+    ]
+  }
+
+  const subject = region?.id === 'south-polar' ? `the ${regionName}` : regionName
+  return [
+    `Explain the geological context of ${subject}.`,
+    `Compare available terrain observations for ${subject}.`,
+    `Explain the elevation profile of the selected ${regionName} DTM.`,
+    `What are the dataset limitations for ${subject}?`,
+    `Which available observations could support further investigation in ${subject}?`,
+  ]
+}
+
+export const SUGGESTED_RESEARCH_QUESTIONS: readonly string[] = getSuggestedResearchQuestions(null)
 
 export const STORAGE_KEY = 'marsight-intelligence-conversations-v1'
 export const MAX_SAVED_CONVERSATIONS = 16
