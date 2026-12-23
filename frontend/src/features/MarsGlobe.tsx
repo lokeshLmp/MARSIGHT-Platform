@@ -15,6 +15,7 @@ import {
   Math as CesiumMath,
   PerspectiveFrustum,
   PolygonHierarchy,
+  PolylineDashMaterialProperty,
   Rectangle,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
@@ -24,7 +25,7 @@ import {
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { apiUrl } from '../shared/apiClient'
-import type { ScienceTarget } from '../shared/marsRegions'
+import type { MarsRegionId, ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { MarsightMark } from '../shared/ui/MarsightMark'
 import {
@@ -49,6 +50,13 @@ import {
   type ExplorationMode,
   type RegionalStyleId,
 } from './marsExplorationLevels'
+import {
+  buildRouteCoverageOverlay,
+  type RouteCoverageSpan,
+  type RouteDtmTransitionMarker,
+  type RouteGapMarker,
+} from './routeCoverageGeometry'
+import type { RouteEvaluationResult } from './terrainApi'
 import './mars-globe.css'
 
 export {
@@ -82,6 +90,57 @@ const CANONICAL_LAYER_ORDER: AnyMarsLayerId[] = [
 
 const reducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+const ROUTE_COLORS = {
+  valid: '#4ec9a0',
+  nodata: '#e6a94b',
+  out_of_coverage: '#c96f80',
+  unevaluated: '#d8916b',
+  transition: '#7ce7ff',
+} as const
+
+// Non-color-only SVG marker icons (inline data URLs — zero network requests, zero deps)
+const NODATA_DIAMOND_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">' +
+      '<polygon points="11,2 20,11 11,20 2,11" fill="#14110b" stroke="#e6a94b" stroke-width="2.5"/>' +
+      '<circle cx="11" cy="11" r="2.2" fill="#e6a94b"/></svg>',
+  )
+
+const OOB_RING_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">' +
+      '<circle cx="11" cy="11" r="8" fill="#180e11" stroke="#c96f80" stroke-width="2.3"/>' +
+      '<line x1="7.5" y1="7.5" x2="14.5" y2="14.5" stroke="#c96f80" stroke-width="2.1"/>' +
+      '<line x1="14.5" y1="7.5" x2="7.5" y2="14.5" stroke="#c96f80" stroke-width="2.1"/></svg>',
+  )
+
+const DTM_TRANSITION_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26">' +
+      '<polygon points="13,2 24,13 13,24 2,13" fill="#0b161b" stroke="#7ce7ff" stroke-width="2.4"/>' +
+      '<polygon points="13,7 19,13 13,19 7,13" fill="#7ce7ff"/></svg>',
+  )
+
+type SelectedRouteInspect =
+  | { kind: 'span'; data: RouteCoverageSpan }
+  | { kind: 'gap'; data: RouteGapMarker }
+  | { kind: 'transition'; data: RouteDtmTransitionMarker }
+
+function formatPct(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'Unavailable'
+  return `${(value * 100).toFixed(1)}%`
+}
+
+function formatCoverageStateLabel(state: string): string {
+  if (state === 'valid') return 'Valid sampled span'
+  if (state === 'nodata') return 'NoData / unverified gap'
+  if (state === 'out_of_coverage') return 'Out of DTM coverage'
+  return 'Unevaluated baseline'
+}
 
 export type ViewportExploreEvent = {
   bounds: [number, number, number, number]
@@ -122,7 +181,12 @@ export type MarsGlobeProps = {
   landmarks?: MarsLandmark[]
   scienceTargets?: ScienceTarget[]
   footprints?: GlobeFootprint[]
+  activeRegionId?: MarsRegionId | null
   routeWaypoints?: GlobeRouteWaypoint[]
+  routeEvaluation?: RouteEvaluationResult | null
+  routeEvaluationError?: string | null
+  routeEvaluationRegionId?: MarsRegionId | null
+  routeEvaluationWaypointKey?: string | null
   focusTarget?: GlobeFocusTarget | null
   selectedCoordinate?: MarsCoordinate | null
   onCoordinateSelect?: (coord: MarsCoordinate) => void
@@ -210,7 +274,12 @@ export function MarsGlobe({
   landmarks = [],
   scienceTargets = [],
   footprints = [],
+  activeRegionId = null,
   routeWaypoints = [],
+  routeEvaluation = null,
+  routeEvaluationError = null,
+  routeEvaluationRegionId = null,
+  routeEvaluationWaypointKey = null,
   focusTarget = null,
   selectedCoordinate = null,
   onCoordinateSelect,
@@ -229,7 +298,13 @@ export function MarsGlobe({
   const layerErrorTrackerRef = useRef(createLayerErrorTracker(4))
   const cogOverlayLayerRef = useRef<{ key: string; layer: ImageryLayer } | null>(null)
   const overlayEntitiesRef = useRef<Entity[]>([])
+  const routeEntitiesRef = useRef<Entity[]>([])
   const hoveredFootprintIdRef = useRef<string | null>(null)
+  const [coverageToggle, setCoverageToggle] = useState<boolean | null>(null)
+  const [legendExpanded, setLegendExpanded] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 560 : true,
+  )
+  const [selectedRouteInspect, setSelectedRouteInspect] = useState<SelectedRouteInspect | null>(null)
   const activeRef = useRef(active)
   const modeRef = useRef(mode)
   const wasInMapRef = useRef(mode === 'map')
@@ -539,18 +614,49 @@ export function MarsGlobe({
       window.addEventListener('pointerup', onPointerUp)
       window.addEventListener('pointercancel', onPointerUp)
 
-      // Hover & click picking: footprints / landmarks first, then ellipsoid surface coordinates
+      // Hover & click picking: prioritize route evidence over underlying footprints/targets via drillPick
+      const findPickedProps = (pos: Cartesian2) => {
+        const hits = activeViewer.scene.drillPick(pos, 16) as Array<{
+          id?: Entity & { properties?: Record<string, { getValue?: () => unknown }> }
+        }>
+        let transition: RouteDtmTransitionMarker | undefined
+        let gap: RouteGapMarker | undefined
+        let span: RouteCoverageSpan | undefined
+        let target: ScienceTarget | undefined
+        let landmark: MarsLandmark | undefined
+        let footprint: GlobeFootprint | undefined
+        for (const hit of hits) {
+          const props = hit?.id?.properties
+          if (!props) continue
+          if (!transition) transition = props.marsightDtmTransition?.getValue?.() as RouteDtmTransitionMarker | undefined
+          if (!gap) gap = props.marsightRouteGap?.getValue?.() as RouteGapMarker | undefined
+          if (!span) span = props.marsightRouteSpan?.getValue?.() as RouteCoverageSpan | undefined
+          if (!target) target = props.marsightScienceTarget?.getValue?.() as ScienceTarget | undefined
+          if (!landmark) landmark = props.marsightLandmark?.getValue?.() as MarsLandmark | undefined
+          if (!footprint) footprint = props.marsightFootprint?.getValue?.() as GlobeFootprint | undefined
+        }
+        return { transition, gap, span, target, landmark, footprint }
+      }
+
       handler = new ScreenSpaceEventHandler(canvas)
       handler.setInputAction((movement: { endPosition: Cartesian2 }) => {
         if (!activeRef.current || activeViewer.isDestroyed()) return
+        // Lightweight single-hit pick on hover; drillPick is reserved for LEFT_CLICK.
         const pickedObj = activeViewer.scene.pick(movement.endPosition) as
           | { id?: Entity & { properties?: Record<string, { getValue?: () => unknown }> } }
           | undefined
-        const pickedFp = pickedObj?.id?.properties?.marsightFootprint?.getValue?.() as GlobeFootprint | undefined
-        const pickedLm = pickedObj?.id?.properties?.marsightLandmark?.getValue?.() as MarsLandmark | undefined
-        const pickedTarget = pickedObj?.id?.properties?.marsightScienceTarget?.getValue?.() as ScienceTarget | undefined
+        const hoverProps = pickedObj?.id?.properties
+        const pickedFp = hoverProps?.marsightFootprint?.getValue?.() as GlobeFootprint | undefined
+        const hasInteractive = Boolean(
+          pickedFp ||
+            hoverProps?.marsightLandmark?.getValue?.() ||
+            hoverProps?.marsightScienceTarget?.getValue?.() ||
+            hoverProps?.marsightRouteSpan?.getValue?.() ||
+            hoverProps?.marsightRouteGap?.getValue?.() ||
+            hoverProps?.marsightDtmTransition?.getValue?.(),
+        )
         hoveredFootprintIdRef.current = pickedFp ? pickedFp.id : null
-        canvas.style.cursor = pickedFp || pickedLm || pickedTarget ? 'pointer' : ''
+        canvas.style.cursor = hasInteractive ? 'pointer' : ''
 
         const picked = activeViewer.camera.pickEllipsoid(movement.endPosition, MARS_ELLIPSOID, cameraScratch)
         if (picked) {
@@ -569,26 +675,30 @@ export function MarsGlobe({
 
       handler.setInputAction((click: { position: Cartesian2 }) => {
         if (!activeRef.current || activeViewer.isDestroyed()) return
-        const pickedObj = activeViewer.scene.pick(click.position) as
-          | { id?: Entity & { properties?: Record<string, unknown> } }
-          | undefined
-        const entity = pickedObj?.id
-        if (entity && entity.properties) {
-          const fpProp = entity.properties.marsightFootprint?.getValue?.() as GlobeFootprint | undefined
-          if (fpProp) {
-            onFootprintSelectRef.current?.(fpProp)
-            return
-          }
-          const lmProp = entity.properties.marsightLandmark?.getValue?.() as MarsLandmark | undefined
-          if (lmProp) {
-            onLandmarkSelectRef.current?.(lmProp)
-            return
-          }
-          const targetProp = entity.properties.marsightScienceTarget?.getValue?.() as ScienceTarget | undefined
-          if (targetProp) {
-            onScienceTargetSelectRef.current?.(targetProp)
-            return
-          }
+        const found = findPickedProps(click.position)
+        if (found.transition) {
+          setSelectedRouteInspect({ kind: 'transition', data: found.transition })
+          return
+        }
+        if (found.gap) {
+          setSelectedRouteInspect({ kind: 'gap', data: found.gap })
+          return
+        }
+        if (found.span) {
+          setSelectedRouteInspect({ kind: 'span', data: found.span })
+          return
+        }
+        if (found.target) {
+          onScienceTargetSelectRef.current?.(found.target)
+          return
+        }
+        if (found.landmark) {
+          onLandmarkSelectRef.current?.(found.landmark)
+          return
+        }
+        if (found.footprint) {
+          onFootprintSelectRef.current?.(found.footprint)
+          return
         }
         const picked = activeViewer.camera.pickEllipsoid(click.position, MARS_ELLIPSOID, cameraScratch)
         if (picked) {
@@ -931,46 +1041,6 @@ export function MarsGlobe({
       overlayEntitiesRef.current.push(centerPoint)
     }
 
-    if (routeWaypoints.length > 0) {
-      const positions = routeWaypoints.map((wp) =>
-        Cartesian3.fromDegrees(wp.lonDeg, wp.latDeg, 3500, MARS_ELLIPSOID),
-      )
-      if (positions.length > 1) {
-        const lineEntity = viewer.entities.add({
-          polyline: {
-            positions,
-            width: 3,
-            material: Color.fromCssColorString('#f27554'),
-            clampToGround: false,
-          },
-        })
-        overlayEntitiesRef.current.push(lineEntity)
-      }
-      routeWaypoints.forEach((wp, index) => {
-        const pointEntity = viewer.entities.add({
-          position: Cartesian3.fromDegrees(wp.lonDeg, wp.latDeg, 4500, MARS_ELLIPSOID),
-          point: {
-            pixelSize: 9,
-            color: Color.fromCssColorString('#f6b289'),
-            outlineColor: Color.fromCssColorString('#141110'),
-            outlineWidth: 2,
-          },
-          label: wp.label
-            ? {
-                text: `WP${index + 1}`,
-                font: '11px Inter, sans-serif',
-                fillColor: Color.fromCssColorString('#f2f0ec'),
-                showBackground: true,
-                backgroundColor: Color.fromCssColorString('#111317').withAlpha(0.8),
-                pixelOffset: new Cartesian2(0, -16),
-                distanceDisplayCondition: new DistanceDisplayCondition(0, 3_200_000),
-              }
-            : undefined,
-        })
-        overlayEntitiesRef.current.push(pointEntity)
-      })
-    }
-
     for (const target of scienceTargets) {
       const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
       const targetColor = Color.fromCssColorString(isObserved ? '#73c6a3' : '#e2a45b')
@@ -1030,7 +1100,203 @@ export function MarsGlobe({
       })
       overlayEntitiesRef.current.push(areaEntity)
     }
-  }, [mode, footprints, landmarks, scienceTargets, routeWaypoints, selectedCoordinate, explorationLevel])
+  }, [mode, footprints, landmarks, scienceTargets, selectedCoordinate, explorationLevel])
+
+  // Pure, deterministic P3-P0.2 route coverage overlay model
+  const routeOverlay = useMemo(
+    () =>
+      buildRouteCoverageOverlay({
+        waypoints: routeWaypoints,
+        routeEvaluation,
+        routeEvaluationError,
+        activeRegionId,
+        routeEvaluationRegionId,
+        routeEvaluationWaypointKey,
+      }),
+    [
+      routeWaypoints,
+      routeEvaluation,
+      routeEvaluationError,
+      activeRegionId,
+      routeEvaluationRegionId,
+      routeEvaluationWaypointKey,
+    ],
+  )
+
+  const routeEvalStamp = routeEvaluation?.processed_at ?? null
+  useEffect(() => {
+    setCoverageToggle(null)
+    setSelectedRouteInspect(null)
+  }, [routeOverlay.status, routeEvalStamp, activeRegionId])
+
+  const effectiveShowCoverage = coverageToggle ?? routeOverlay.status === 'evaluated'
+
+  useEffect(() => {
+    if (!effectiveShowCoverage || mode !== 'map') {
+      setSelectedRouteInspect(null)
+    }
+  }, [effectiveShowCoverage, mode])
+
+  // Dedicated routeEntitiesRef lifecycle: updating route evidence or toggling overlay
+  // never destroys/recreates landmarks, footprints, science targets, or the Cesium Viewer.
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed()) return
+
+    for (const entity of routeEntitiesRef.current) {
+      viewer.entities.remove(entity)
+    }
+    routeEntitiesRef.current = []
+
+    if (mode !== 'map' || routeOverlay.status === 'empty') return
+
+    const drawCoverage = effectiveShowCoverage && routeOverlay.status === 'evaluated'
+
+    if (drawCoverage) {
+      for (const span of routeOverlay.spans) {
+        if (span.coordinates.length < 2) continue
+        const heightM =
+          span.state === 'out_of_coverage' ? 3750 : span.state === 'nodata' ? 3700 : 3600
+        const positions = span.coordinates.map((pt) =>
+          Cartesian3.fromDegrees(pt.lonDeg, pt.latDeg, heightM, MARS_ELLIPSOID),
+        )
+        const material =
+          span.state === 'valid'
+            ? Color.fromCssColorString(ROUTE_COLORS.valid)
+            : span.state === 'nodata'
+              ? new PolylineDashMaterialProperty({
+                  color: Color.fromCssColorString(ROUTE_COLORS.nodata),
+                  dashLength: 14,
+                  dashPattern: 0x0ff0,
+                })
+              : span.state === 'out_of_coverage'
+                ? new PolylineDashMaterialProperty({
+                    color: Color.fromCssColorString(ROUTE_COLORS.out_of_coverage),
+                    dashLength: 8,
+                    dashPattern: 0x0f0f,
+                  })
+                : Color.fromCssColorString(ROUTE_COLORS.unevaluated)
+
+        const spanEntity = viewer.entities.add({
+          name: formatCoverageStateLabel(span.state),
+          properties: { marsightRouteSpan: span },
+          polyline: {
+            positions,
+            width: span.state === 'out_of_coverage' ? 3.5 : 4,
+            material,
+            clampToGround: false,
+          },
+        })
+        routeEntitiesRef.current.push(spanEntity)
+      }
+
+      for (const gap of routeOverlay.gapMarkers) {
+        const gapEntity = viewer.entities.add({
+          name: gap.state === 'nodata' ? 'NoData sample gap' : 'Out-of-coverage sample gap',
+          position: Cartesian3.fromDegrees(gap.lonDeg, gap.latDeg, 4200, MARS_ELLIPSOID),
+          properties: { marsightRouteGap: gap },
+          billboard: {
+            image: gap.state === 'nodata' ? NODATA_DIAMOND_ICON : OOB_RING_ICON,
+            width: 18,
+            height: 18,
+            disableDepthTestDistance: 1_200_000,
+          },
+        })
+        routeEntitiesRef.current.push(gapEntity)
+      }
+
+      for (const tr of routeOverlay.transitionMarkers) {
+        const trEntity = viewer.entities.add({
+          name: `DTM Transition (Leg ${tr.betweenLegs[0]} → ${tr.betweenLegs[1]})`,
+          position: Cartesian3.fromDegrees(tr.lonDeg, tr.latDeg, 4700, MARS_ELLIPSOID),
+          properties: { marsightDtmTransition: tr },
+          billboard: {
+            image: DTM_TRANSITION_ICON,
+            width: 22,
+            height: 22,
+            disableDepthTestDistance: 1_500_000,
+          },
+          label: {
+            text: '⇄ DTM',
+            font: 'bold 10px Inter, sans-serif',
+            fillColor: Color.fromCssColorString('#d9f8ff'),
+            showBackground: true,
+            backgroundColor: Color.fromCssColorString('#0a151b').withAlpha(0.86),
+            pixelOffset: new Cartesian2(0, 18),
+            distanceDisplayCondition: new DistanceDisplayCondition(0, 1_800_000),
+          },
+        })
+        routeEntitiesRef.current.push(trEntity)
+      }
+    } else if (routeWaypoints.length > 1) {
+      // Neutral baseline (unevaluated, stale, error, or coverage toggle OFF).
+      // Split across antimeridian to prevent equatorial chord artifacts.
+      const isStaleOrError = routeOverlay.status === 'stale' || routeOverlay.status === 'error'
+      let chunk: Cartesian3[] = []
+      const flushBaseline = () => {
+        if (chunk.length < 2) {
+          chunk = []
+          return
+        }
+        const baselineEntity = viewer.entities.add({
+          polyline: {
+            positions: chunk,
+            width: 2.6,
+            material: isStaleOrError
+              ? new PolylineDashMaterialProperty({
+                  color: Color.fromCssColorString(ROUTE_COLORS.unevaluated),
+                  dashLength: 10,
+                  dashPattern: 0x0ff0,
+                })
+              : Color.fromCssColorString(ROUTE_COLORS.unevaluated),
+            clampToGround: false,
+          },
+        })
+        routeEntitiesRef.current.push(baselineEntity)
+        chunk = []
+      }
+      routeWaypoints.forEach((wp, idx) => {
+        if (idx > 0 && Math.abs(wp.lonDeg - routeWaypoints[idx - 1].lonDeg) > 180) {
+          flushBaseline()
+        }
+        chunk.push(Cartesian3.fromDegrees(wp.lonDeg, wp.latDeg, 3500, MARS_ELLIPSOID))
+      })
+      flushBaseline()
+    }
+
+    routeWaypoints.forEach((wp, index) => {
+      const pointEntity = viewer.entities.add({
+        position: Cartesian3.fromDegrees(wp.lonDeg, wp.latDeg, 4500, MARS_ELLIPSOID),
+        point: {
+          pixelSize: 8.5,
+          color: Color.fromCssColorString('#f6b289'),
+          outlineColor: Color.fromCssColorString('#141110'),
+          outlineWidth: 2,
+        },
+        label: wp.label
+          ? {
+              text: `WP${index + 1}`,
+              font: '11px Inter, sans-serif',
+              fillColor: Color.fromCssColorString('#f2f0ec'),
+              showBackground: true,
+              backgroundColor: Color.fromCssColorString('#111317').withAlpha(0.8),
+              pixelOffset: new Cartesian2(0, -16),
+              distanceDisplayCondition: new DistanceDisplayCondition(0, 3_200_000),
+            }
+          : undefined,
+      })
+      routeEntitiesRef.current.push(pointEntity)
+    })
+
+    return () => {
+      if (!viewer.isDestroyed()) {
+        for (const entity of routeEntitiesRef.current) {
+          viewer.entities.remove(entity)
+        }
+        routeEntitiesRef.current = []
+      }
+    }
+  }, [mode, routeOverlay, routeWaypoints, effectiveShowCoverage])
 
   // Fly camera to focusTarget when triggered
   useEffect(() => {
@@ -1134,6 +1400,292 @@ export function MarsGlobe({
         <p className="globe-layer-notice" role="status">
           {activeNotice}
         </p>
+      )}
+
+      {mode === 'map' && routeOverlay.status !== 'empty' && (
+        <div className="route-cov-shell" aria-label="Route coverage overlay controls and legend">
+          <div className="route-cov-bar">
+            <span className={`route-cov-status status-${routeOverlay.status}`}>
+              <i aria-hidden="true" />
+              {routeOverlay.status === 'evaluated'
+                ? `COVERAGE: ${formatPct(routeOverlay.summary.sampledValidFraction)} sampled valid`
+                : routeOverlay.status === 'stale'
+                  ? 'STALE EVALUATION'
+                  : routeOverlay.status === 'error'
+                    ? 'EVALUATION FAILED'
+                    : 'UNEVALUATED ROUTE'}
+            </span>
+
+            <div className="route-cov-actions">
+              <button
+                type="button"
+                className={`route-cov-toggle ${effectiveShowCoverage ? 'active' : ''}`}
+                aria-pressed={effectiveShowCoverage}
+                disabled={routeOverlay.status !== 'evaluated'}
+                onClick={() => setCoverageToggle((prev) => !(prev ?? routeOverlay.status === 'evaluated'))}
+              >
+                Overlay: {effectiveShowCoverage ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                className="route-cov-legend-btn"
+                aria-expanded={legendExpanded}
+                onClick={() => setLegendExpanded((v) => !v)}
+              >
+                Legend {legendExpanded ? '▾' : '▸'}
+              </button>
+            </div>
+          </div>
+
+          {legendExpanded && (
+            <div className="route-cov-body">
+              <p className="route-cov-msg">{routeOverlay.summary.statusMessage}</p>
+
+              <ul className="route-cov-swatches" aria-label="Line and marker key">
+                <li>
+                  <span className="rc-swatch rc-valid" aria-hidden="true" />
+                  Valid sampled span
+                </li>
+                <li>
+                  <span className="rc-swatch rc-nodata" aria-hidden="true" />
+                  NoData / unverified (◇)
+                </li>
+                <li>
+                  <span className="rc-swatch rc-oob" aria-hidden="true" />
+                  Out of coverage (⊗)
+                </li>
+                <li>
+                  <span className="rc-swatch rc-neutral" aria-hidden="true" />
+                  Unevaluated / stale
+                </li>
+                <li>
+                  <span className="rc-swatch rc-dtm" aria-hidden="true" />
+                  DTM transition (◈)
+                </li>
+              </ul>
+
+              {routeOverlay.status === 'evaluated' && (
+                <div className="route-cov-stats">
+                  <span>
+                    <strong>Sampled valid pixels:</strong> {routeOverlay.summary.validSamples}/
+                    {routeOverlay.summary.requestedSamples} ({formatPct(routeOverlay.summary.sampledValidFraction)}) ·
+                    NoData {routeOverlay.summary.nodataSamples} · OOB {routeOverlay.summary.outOfCoverageSamples}
+                  </span>
+                  {routeOverlay.summary.perLegFootprintFractions.length > 0 && (
+                    <span>
+                      <strong>STAC footprint overlap (≠ valid pixels):</strong>{' '}
+                      {routeOverlay.summary.perLegFootprintFractions
+                        .map(
+                          (pair) =>
+                            `Leg ${pair.legIndex}: ${formatPct(pair.footprintFraction)} footprint vs ${formatPct(pair.sampledValidFraction)} valid`,
+                        )
+                        .join(' · ')}
+                    </span>
+                  )}
+                  <span>
+                    <strong>DTMs used ({routeOverlay.summary.distinctDtmIds.length}):</strong>{' '}
+                    {routeOverlay.summary.distinctDtmIds.length > 0
+                      ? routeOverlay.summary.distinctDtmIds.join(', ')
+                      : 'None'}
+                    {routeOverlay.summary.transitionCount > 0
+                      ? ` · ${routeOverlay.summary.transitionCount} transition(s)`
+                      : ''}
+                    {routeOverlay.summary.routeTotalsComparable === false ? ' · Non-comparable cross-DTM totals' : ''}
+                  </span>
+                  {routeOverlay.summary.stacTruncatedCollections.length > 0 && (
+                    <span className="route-cov-warn">
+                      STAC search truncated (incomplete candidate list):{' '}
+                      {routeOverlay.summary.stacTruncatedCollections.join(', ')}.
+                    </span>
+                  )}
+                  {routeOverlay.summary.dtmCapSkippedCandidates.length > 0 && (
+                    <span className="route-cov-warn">
+                      2-COG route cap skipped: {routeOverlay.summary.dtmCapSkippedCandidates.join(', ')}.
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {routeOverlay.status === 'evaluated' &&
+                effectiveShowCoverage &&
+                (routeOverlay.transitionMarkers.length > 0 || routeOverlay.gapMarkers.length > 0) && (
+                  <div className="route-cov-chips" role="group" aria-label="Quick inspect route markers">
+                    {routeOverlay.transitionMarkers.map((tr) => (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        className="route-cov-chip chip-dtm"
+                        onClick={() => setSelectedRouteInspect({ kind: 'transition', data: tr })}
+                      >
+                        ◈ Inspect DTM Leg {tr.betweenLegs[0]}→{tr.betweenLegs[1]}
+                      </button>
+                    ))}
+                    {routeOverlay.gapMarkers.slice(0, 6).map((gap) => (
+                      <button
+                        key={gap.id}
+                        type="button"
+                        className={`route-cov-chip chip-${gap.state === 'nodata' ? 'nodata' : 'oob'}`}
+                        onClick={() => setSelectedRouteInspect({ kind: 'gap', data: gap })}
+                      >
+                        {gap.state === 'nodata' ? '◇' : '⊗'} Inspect {gap.state === 'nodata' ? 'NoData' : 'OOB'} Leg{' '}
+                        {gap.legIndex} ({gap.distanceM.toFixed(0)} m)
+                      </button>
+                    ))}
+                    {routeOverlay.gapMarkers.length > 6 && (
+                      <span className="route-cov-chip-more" role="note">
+                        +{routeOverlay.gapMarkers.length - 6} more gap marker(s) on globe
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              <p className="route-cov-caveat">
+                Sampled centreline only (not continuous corridor verification). Missing evidence is not proof of safe
+                terrain. Click any route span, gap marker, or DTM transition marker to inspect provenance.
+              </p>
+            </div>
+          )}
+
+          {selectedRouteInspect && (
+            <div className="route-cov-inspector" role="region" aria-label="Selected route evidence details">
+              <div className="route-cov-inspector-head">
+                <strong>
+                  {selectedRouteInspect.kind === 'transition'
+                    ? `DTM Transition · Leg ${selectedRouteInspect.data.betweenLegs[0]} → ${selectedRouteInspect.data.betweenLegs[1]}`
+                    : selectedRouteInspect.kind === 'gap'
+                      ? `${selectedRouteInspect.data.state === 'nodata' ? 'NoData Sample Gap' : 'Out-of-Coverage Sample Gap'} · Leg ${selectedRouteInspect.data.legIndex}`
+                      : `${formatCoverageStateLabel(selectedRouteInspect.data.state)}${
+                          selectedRouteInspect.data.legIndex != null ? ` · Leg ${selectedRouteInspect.data.legIndex}` : ''
+                        }`}
+                </strong>
+                <button
+                  type="button"
+                  className="route-cov-close"
+                  aria-label="Dismiss route evidence inspector"
+                  onClick={() => setSelectedRouteInspect(null)}
+                >
+                  ×
+                </button>
+              </div>
+
+              {selectedRouteInspect.kind === 'transition' ? (
+                <dl className="route-cov-dl">
+                  <div>
+                    <dt>Boundary Waypoint</dt>
+                    <dd>
+                      {selectedRouteInspect.data.waypointLabel} ({formatLat(selectedRouteInspect.data.latDeg)},{' '}
+                      {formatLon(selectedRouteInspect.data.lonDeg)})
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>From DTM (Leg {selectedRouteInspect.data.betweenLegs[0]})</dt>
+                    <dd>
+                      {selectedRouteInspect.data.fromItemId ?? 'None (no intersecting DTM)'}
+                      {selectedRouteInspect.data.fromCollection ? ` · ${selectedRouteInspect.data.fromCollection}` : ''}
+                      {selectedRouteInspect.data.fromResolutionM != null
+                        ? ` · ~${selectedRouteInspect.data.fromResolutionM} m`
+                        : ''}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>To DTM (Leg {selectedRouteInspect.data.betweenLegs[1]})</dt>
+                    <dd>
+                      {selectedRouteInspect.data.toItemId ?? 'None (no intersecting DTM)'}
+                      {selectedRouteInspect.data.toCollection ? ` · ${selectedRouteInspect.data.toCollection}` : ''}
+                      {selectedRouteInspect.data.toResolutionM != null
+                        ? ` · ~${selectedRouteInspect.data.toResolutionM} m`
+                        : ''}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Vertical References</dt>
+                    <dd>
+                      From: {selectedRouteInspect.data.fromVerticalReference ?? 'Unavailable'} | To:{' '}
+                      {selectedRouteInspect.data.toVerticalReference ?? 'Unavailable'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Note</dt>
+                    <dd>{selectedRouteInspect.data.note}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <dl className="route-cov-dl">
+                  <div>
+                    <dt>Segment / Leg</dt>
+                    <dd>
+                      {selectedRouteInspect.data.fromLabel ?? '—'} → {selectedRouteInspect.data.toLabel ?? '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Samples &amp; Spacing</dt>
+                    <dd>
+                      {selectedRouteInspect.kind === 'gap'
+                        ? `${selectedRouteInspect.data.isolated ? 'Isolated 1-sample gap' : 'Unconnected gap'} at ${selectedRouteInspect.data.distanceM.toFixed(0)} m`
+                        : `${selectedRouteInspect.data.sampleCount} samples (${selectedRouteInspect.data.intervalCount} interval(s))`}
+                      {selectedRouteInspect.data.approxSampleSpacingM != null
+                        ? ` · ~${selectedRouteInspect.data.approxSampleSpacingM} m spacing`
+                        : ''}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>DTM Product</dt>
+                    <dd>
+                      {selectedRouteInspect.data.dtmItemId ?? 'None (out of coverage / unavailable)'}
+                      {selectedRouteInspect.data.dtmCollection ? ` · ${selectedRouteInspect.data.dtmCollection}` : ''}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Posting &amp; Overview</dt>
+                    <dd>
+                      {selectedRouteInspect.data.dtmResolutionM != null
+                        ? `~${selectedRouteInspect.data.dtmResolutionM} m`
+                        : 'Unavailable'}
+                      {selectedRouteInspect.data.overviewFactorUsed != null
+                        ? ` (${selectedRouteInspect.data.overviewFactorUsed}× overview)`
+                        : ''}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Vertical Reference</dt>
+                    <dd>{selectedRouteInspect.data.verticalReference ?? 'Unavailable'}</dd>
+                  </div>
+                  <div>
+                    <dt>Leg Sample Counts</dt>
+                    <dd>
+                      Valid {selectedRouteInspect.data.legValidSamples ?? '—'} /{' '}
+                      {selectedRouteInspect.data.legRequestedSamples ?? '—'} · NoData{' '}
+                      {selectedRouteInspect.data.legNodataSamples ?? '—'} · OOB{' '}
+                      {selectedRouteInspect.data.legOobSamples ?? '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>STAC Footprint vs Valid</dt>
+                    <dd>
+                      Footprint {formatPct(selectedRouteInspect.data.footprintIntersectionFraction)} · Valid pixels{' '}
+                      {selectedRouteInspect.data.legRequestedSamples
+                        ? formatPct(
+                            (selectedRouteInspect.data.legValidSamples ?? 0) /
+                              selectedRouteInspect.data.legRequestedSamples,
+                          )
+                        : 'Unavailable'}
+                    </dd>
+                  </div>
+                  {selectedRouteInspect.data.uncertaintyNotes.length > 0 && (
+                    <div>
+                      <dt>Limitations</dt>
+                      <dd>{selectedRouteInspect.data.uncertaintyNotes.join(' ')}</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+
+              <p className="route-cov-caveat">
+                GSD does not establish resolving power. Sampled centreline evidence does not certify route safety.
+              </p>
+            </div>
+          )}
+        </div>
       )}
 
       <div ref={stageRef} className={`globe-stage ${status === 'fallback' ? 'fallback' : ''}`}>

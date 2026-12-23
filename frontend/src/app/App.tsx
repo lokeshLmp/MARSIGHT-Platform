@@ -590,7 +590,12 @@ export function App() {
                 landmarks={MARS_LANDMARKS}
                 scienceTargets={activeRegion.scienceTargets}
                 footprints={globeFootprints}
+                activeRegionId={activeRegionId}
                 routeWaypoints={routeWaypoints}
+                routeEvaluation={routeEvaluation}
+                routeEvaluationError={routeEvaluationError}
+                routeEvaluationRegionId={routeEvalMeta?.regionId ?? null}
+                routeEvaluationWaypointKey={routeEvalMeta?.waypointKey ?? null}
                 focusTarget={focusTarget}
                 selectedCoordinate={selectedCoord}
                 onCoordinateSelect={handleGlobeCoordSelect}

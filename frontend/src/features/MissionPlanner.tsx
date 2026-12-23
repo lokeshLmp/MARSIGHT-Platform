@@ -424,6 +424,7 @@ export function MissionPlanner({
     const token = evalSeqRef.current.next()
     setEvalBusy(true)
     setEvalError(null)
+    setRouteEvaluation(null)
     try {
       const res = await evaluateRouteTerrain(
         {
