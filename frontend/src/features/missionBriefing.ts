@@ -1,10 +1,15 @@
-import type { MarsRegionConfig, MarsRegionId, RegionDtmRef } from '../shared/marsRegions'
+import type { MarsRegionConfig, MarsRegionId, RegionDtmRef, ScienceTarget } from '../shared/marsRegions'
 import { summarizeMarsRoute } from '../shared/planetaryMath.ts'
 import {
   EVIDENCE_CATEGORY_LABELS,
   type EvidenceCategory,
   type ScientificEvidenceRecord,
 } from '../shared/scientificEvidence.ts'
+import {
+  buildTargetEvidenceRecord,
+  computeDistanceToActiveRoute,
+  TARGET_CATEGORY_LABELS,
+} from './scienceTargetIntelligence.ts'
 import {
   formatEffortStatusLabel,
   formatLegCoverageBreakdown,
@@ -83,6 +88,7 @@ export interface EvaBriefingAssumptions {
 export interface UnifiedMissionContextInput {
   region: MarsRegionConfig
   waypoints: BriefingWaypoint[]
+  selectedScienceTarget?: ScienceTarget | null
   routeEvaluation: RouteEvaluationResult | null
   routeEvaluationError?: string | null
   routeEvaluationRegionId?: MarsRegionId | null
@@ -212,6 +218,35 @@ export interface UnifiedMissionContext {
     scientific_objective: string
     provenance_note: string
   }>
+  selected_science_target: {
+    id: string
+    name: string
+    region_id: MarsRegionId
+    observation_status: string
+    target_category: string
+    evidence_category: EvidenceCategory
+    lat_deg: number
+    lon_deg: number
+    in_active_route: boolean
+    distance_to_route_m: number | null
+    observed_facts: string[]
+    literature_claims: string[]
+    external_references: Array<{ label: string; url: string }>
+    limitations: string[]
+    missing_data_state: string
+    date_verified: boolean
+  } | null
+  nearby_reference_targets: Array<{
+    id: string
+    name: string
+    observation_status: string
+    target_category: string
+    evidence_category: EvidenceCategory
+    lat_deg: number
+    lon_deg: number
+    distance_to_route_m: number | null
+    nearest_waypoint_label: string | null
+  }>
   route_waypoint_signature: string
   waypoints: Array<{ label: string; lat_deg: number; lon_deg: number; target_id: string | null }>
   geodesic_summary: {
@@ -301,6 +336,56 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
       scientific_objective: t.scientificObjective,
       provenance_note: t.provenanceNote,
     }))
+
+  const activeSelectedTarget =
+    input.selectedScienceTarget && input.selectedScienceTarget.regionId === input.region.id
+      ? input.selectedScienceTarget
+      : null
+
+  const selectedTargetRouteRel = activeSelectedTarget
+    ? computeDistanceToActiveRoute(activeSelectedTarget, input.waypoints)
+    : null
+
+  const selectedScienceTargetSummary = activeSelectedTarget
+    ? {
+        id: activeSelectedTarget.id,
+        name: activeSelectedTarget.name,
+        region_id: activeSelectedTarget.regionId,
+        observation_status: activeSelectedTarget.observationStatus,
+        target_category: TARGET_CATEGORY_LABELS[activeSelectedTarget.evidence.targetCategory],
+        evidence_category: activeSelectedTarget.evidence.evidenceCategory,
+        lat_deg: activeSelectedTarget.latDeg,
+        lon_deg: activeSelectedTarget.lonDeg,
+        in_active_route: Boolean(selectedTargetRouteRel?.inActiveRoute),
+        distance_to_route_m: selectedTargetRouteRel ? selectedTargetRouteRel.distanceToRouteMeters : null,
+        observed_facts: [...activeSelectedTarget.evidence.observedFacts],
+        literature_claims: [...activeSelectedTarget.evidence.literatureClaims],
+        external_references: activeSelectedTarget.evidence.externalReferences.map((r) => ({
+          label: r.label,
+          url: r.url,
+        })),
+        limitations: [...activeSelectedTarget.evidence.limitations],
+        missing_data_state: activeSelectedTarget.evidence.missingDataState,
+        date_verified: activeSelectedTarget.evidence.dateVerified,
+      }
+    : null
+
+  const nearbyReferenceTargets = input.region.scienceTargets
+    .filter((t) => !selectedIds.has(t.id))
+    .map((t) => {
+      const rel = computeDistanceToActiveRoute(t, input.waypoints)
+      return {
+        id: t.id,
+        name: t.name,
+        observation_status: t.observationStatus,
+        target_category: TARGET_CATEGORY_LABELS[t.evidence.targetCategory],
+        evidence_category: t.evidence.evidenceCategory,
+        lat_deg: t.latDeg,
+        lon_deg: t.lonDeg,
+        distance_to_route_m: rel ? rel.distanceToRouteMeters : null,
+        nearest_waypoint_label: rel ? rel.nearestWaypoint.label : null,
+      }
+    })
 
   const routeStale = isRouteEvalStale(input, waypointKey)
   const geoStale = isGeologyStale(input)
@@ -558,6 +643,10 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
     records.push(input.ephemResult.provenance)
   }
 
+  if (activeSelectedTarget) {
+    records.push(buildTargetEvidenceRecord(activeSelectedTarget, input.region.name))
+  }
+
   return {
     schema_version: MISSION_BRIEFING_SCHEMA_VERSION,
     generated_at: generatedAt,
@@ -578,6 +667,8 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
       missing_data_summary: [...input.region.missingDataSummary],
     },
     selected_targets: selectedTargets,
+    selected_science_target: selectedScienceTargetSummary,
+    nearby_reference_targets: nearbyReferenceTargets,
     route_waypoint_signature: waypointKey,
     waypoints: input.waypoints.map((w) => ({
       label: w.label,
@@ -635,6 +726,7 @@ export function formatMissionBriefingMarkdown(
     `API Status: ${ctx.api_status.phase.toUpperCase()} (${ctx.api_status.target_api_base || 'unspecified'}) · Claude AI: ${ctx.api_status.claude_enabled ? 'ENABLED' : 'DISABLED'}`,
     '',
     '## 1. Selected Science Targets & Objectives',
+    '### Active Route Targets (explicitly linked to waypoints)',
     ctx.selected_targets.length > 0
       ? ctx.selected_targets
           .map(
@@ -643,6 +735,27 @@ export function formatMissionBriefingMarkdown(
           )
           .join('\n')
       : '- No named region science targets added to active Marswalk yet.',
+    '',
+    '### Selected Science Target (Inspector Focus — Not an active waypoint unless listed above)',
+    ctx.selected_science_target
+      ? [
+          `- **${ctx.selected_science_target.name}** [${ctx.selected_science_target.observation_status} · ${EVIDENCE_CATEGORY_LABELS[ctx.selected_science_target.evidence_category]}] (${ctx.selected_science_target.lat_deg.toFixed(4)}°, ${ctx.selected_science_target.lon_deg.toFixed(4)}°)`,
+          `  * Status vs Route: ${ctx.selected_science_target.in_active_route ? 'Linked to active route' : `Reference only (NOT a waypoint)${ctx.selected_science_target.distance_to_route_m != null ? ` · ${formatDistanceMeters(ctx.selected_science_target.distance_to_route_m)} from route` : ''}`}`,
+          `  * Observed in MARSIGHT: ${ctx.selected_science_target.observed_facts.join(' | ')}`,
+          `  * External Literature References: ${ctx.selected_science_target.literature_claims.join(' | ')}`,
+          `  * Missing Data / Date Verified: ${ctx.selected_science_target.missing_data_state} · date_verified=${ctx.selected_science_target.date_verified}`,
+        ].join('\n')
+      : '- No science target currently focused in inspector.',
+    '',
+    '### Nearby Reference Targets (NOT in active route)',
+    ctx.nearby_reference_targets.length > 0
+      ? ctx.nearby_reference_targets
+          .map(
+            (t) =>
+              `- **${t.name}** [${t.observation_status} · ${t.target_category} · ${EVIDENCE_CATEGORY_LABELS[t.evidence_category]}] (${t.lat_deg.toFixed(4)}°, ${t.lon_deg.toFixed(4)}°)${t.distance_to_route_m != null ? ` — ${formatDistanceMeters(t.distance_to_route_m)} from route (nearest WP: ${t.nearest_waypoint_label ?? '—'})` : ' — no active route'}`,
+          )
+          .join('\n')
+      : '- All regional science targets are already linked to active route waypoints.',
     '',
     '## 2. Planned Marswalk Traverse (Mars 2000 Ellipsoid · 3,396.19 × 3,376.20 km)',
     ctx.waypoints.length === 0

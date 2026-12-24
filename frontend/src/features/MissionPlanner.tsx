@@ -5,7 +5,17 @@ import {
   ORDERED_MARS_REGIONS,
   type MarsRegionId,
   type ScienceTarget,
+  type TargetCategory,
 } from '../shared/marsRegions'
+import { EVIDENCE_CATEGORY_LABELS, type EvidenceCategory } from '../shared/scientificEvidence'
+import {
+  computeDistanceToActiveRoute,
+  DEFAULT_TARGET_FILTERS,
+  filterScienceTargets,
+  formatTargetDistance,
+  TARGET_CATEGORY_LABELS,
+  type ObservationFilter,
+} from './scienceTargetIntelligence'
 import { summarizeMarsRoute, type MarsCoordinate } from '../shared/planetaryMath'
 import {
   buildUnifiedMissionContext,
@@ -151,6 +161,9 @@ export function MissionPlanner({
   externalEphemError,
   onEphemResultChange,
   onEphemErrorChange,
+  selectedScienceTarget,
+  onInspectScienceTarget,
+  onClearScienceTarget,
 }: {
   onBack: () => void
   activeRegionId: MarsRegionId
@@ -172,6 +185,9 @@ export function MissionPlanner({
   externalEphemError?: string | null
   onEphemResultChange?: (res: MarsEphemerisResult | null) => void
   onEphemErrorChange?: (err: string | null) => void
+  selectedScienceTarget?: ScienceTarget | null
+  onInspectScienceTarget?: (target: ScienceTarget) => void
+  onClearScienceTarget?: () => void
 }) {
   const activeRegion = getMarsRegionById(activeRegionId)
 
@@ -218,6 +234,10 @@ export function MissionPlanner({
   const [ephemTimestamp, setEphemTimestamp] = useState('')
   const [ephemBusy, setEphemBusy] = useState(false)
   const [localEphemError, setLocalEphemError] = useState<string | null>(null)
+  const [targetQuery, setTargetQuery] = useState(DEFAULT_TARGET_FILTERS.query)
+  const [targetObsFilter, setTargetObsFilter] = useState<ObservationFilter>(DEFAULT_TARGET_FILTERS.observationFilter)
+  const [targetCategoryFilter, setTargetCategoryFilter] = useState<TargetCategory | 'all'>(DEFAULT_TARGET_FILTERS.targetCategory)
+  const [targetEvidenceFilter, setTargetEvidenceFilter] = useState<EvidenceCategory | 'all'>(DEFAULT_TARGET_FILTERS.evidenceCategory)
   const [localEphemResult, setLocalEphemResult] = useState<MarsEphemerisResult | null>(null)
   const ephemResult = externalEphemResult !== undefined ? externalEphemResult : localEphemResult
   const ephemError = externalEphemError !== undefined ? externalEphemError : localEphemError
@@ -304,6 +324,10 @@ export function MissionPlanner({
     setCompareError(null)
     setEphemResult(null)
     setEphemError(null)
+    setTargetQuery(DEFAULT_TARGET_FILTERS.query)
+    setTargetObsFilter(DEFAULT_TARGET_FILTERS.observationFilter)
+    setTargetCategoryFilter(DEFAULT_TARGET_FILTERS.targetCategory)
+    setTargetEvidenceFilter(DEFAULT_TARGET_FILTERS.evidenceCategory)
     setLatInput(activeRegion.center.latDeg.toFixed(4))
     setLonInput(activeRegion.center.lonDeg.toFixed(4))
   }, [
@@ -331,6 +355,10 @@ export function MissionPlanner({
     setEvalError(null)
     setComparisonResult(null)
     setCompareError(null)
+    setTargetQuery(DEFAULT_TARGET_FILTERS.query)
+    setTargetObsFilter(DEFAULT_TARGET_FILTERS.observationFilter)
+    setTargetCategoryFilter(DEFAULT_TARGET_FILTERS.targetCategory)
+    setTargetEvidenceFilter(DEFAULT_TARGET_FILTERS.evidenceCategory)
   }
 
   function addManualWaypoint(event: FormEvent<HTMLFormElement>) {
@@ -538,6 +566,7 @@ export function MissionPlanner({
       buildUnifiedMissionContext({
         region: activeRegion,
         waypoints,
+        selectedScienceTarget: selectedScienceTarget ?? null,
         routeEvaluation,
         routeEvaluationError: evalError,
         geologyResult: externalGeologyResult ?? null,
@@ -568,6 +597,7 @@ export function MissionPlanner({
     [
       activeRegion,
       waypoints,
+      selectedScienceTarget,
       routeEvaluation,
       evalError,
       externalGeologyResult,
@@ -817,42 +847,151 @@ export function MissionPlanner({
             </div>
           )}
 
-          {/* Region Science Targets Catalogue (P1.1) */}
+          {/* Region Science Targets Catalogue (P1.1 + P3-P0.3) */}
           <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--line)' }}>
-            <span className="eyebrow">SCIENCE TARGETS · {activeRegion.shortName.toUpperCase()}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="eyebrow">SCIENCE TARGETS · {activeRegion.shortName.toUpperCase()}</span>
+              {selectedScienceTarget && onClearScienceTarget && (
+                <button
+                  type="button"
+                  className="secondary-action"
+                  style={{ minHeight: 24, padding: '2px 8px', fontSize: 10.5 }}
+                  onClick={onClearScienceTarget}
+                >
+                  Clear selection
+                </button>
+              )}
+            </div>
+            <div className="target-filter-bar" role="search" aria-label="Filter planner science targets">
+              <input
+                type="search"
+                className="target-filter-input"
+                placeholder="Search regional science targets…"
+                value={targetQuery}
+                onChange={(e) => setTargetQuery(e.target.value)}
+                aria-label="Search planner science targets"
+              />
+              <div className="target-filter-row">
+                <select
+                  className="target-filter-select"
+                  value={targetObsFilter}
+                  onChange={(e) => setTargetObsFilter(e.target.value as ObservationFilter)}
+                  aria-label="Filter planner targets by status"
+                >
+                  <option value="all">All status</option>
+                  <option value="observed">Observed in DTM/mosaic</option>
+                  <option value="candidate">Candidate only</option>
+                  <option value="in_route">In active route</option>
+                </select>
+                <select
+                  className="target-filter-select"
+                  value={targetCategoryFilter}
+                  onChange={(e) => setTargetCategoryFilter(e.target.value as TargetCategory | 'all')}
+                  aria-label="Filter planner targets by category"
+                >
+                  <option value="all">All categories</option>
+                  {(Object.keys(TARGET_CATEGORY_LABELS) as TargetCategory[]).map((key) => (
+                    <option key={key} value={key}>
+                      {TARGET_CATEGORY_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="target-filter-select"
+                  value={targetEvidenceFilter}
+                  onChange={(e) => setTargetEvidenceFilter(e.target.value as EvidenceCategory | 'all')}
+                  aria-label="Filter planner targets by evidence category"
+                >
+                  <option value="all">All evidence types</option>
+                  {(Object.keys(EVIDENCE_CATEGORY_LABELS) as EvidenceCategory[]).map((key) => (
+                    <option key={key} value={key}>
+                      {EVIDENCE_CATEGORY_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
             <div className="target-cards-list">
-              {activeRegion.scienceTargets.map((target) => {
-                const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
-                return (
-                  <article className="science-target-card" key={target.id}>
-                    <div className="science-target-head">
-                      <div>
-                        <strong>{target.name}</strong>
-                        <small>{target.featureType}</small>
-                      </div>
-                      <span className={isObserved ? 'tag-doc' : 'tag-illustrative'}>
-                        {isObserved ? 'OBSERVED DATA' : 'CANDIDATE'}
-                      </span>
-                    </div>
-                    <p>{target.scientificObjective}</p>
-                    <small>
-                      {target.latDeg.toFixed(4)}°, {target.lonDeg.toFixed(4)}° · {target.provenanceNote}
-                    </small>
-                    <div className="science-target-foot">
-                      <button
-                        type="button"
-                        className="secondary-action"
-                        onClick={() => addScienceTargetToMarswalk(target)}
-                      >
-                        + Add to Marswalk
-                      </button>
-                      <a href={target.sourceUrl} target="_blank" rel="noreferrer">
-                        Source ↗
-                      </a>
-                    </div>
-                  </article>
+              {(() => {
+                const filtered = filterScienceTargets(
+                  activeRegion.scienceTargets,
+                  {
+                    query: targetQuery,
+                    observationFilter: targetObsFilter,
+                    targetCategory: targetCategoryFilter,
+                    evidenceCategory: targetEvidenceFilter,
+                  },
+                  waypoints,
                 )
-              })}
+                if (filtered.length === 0) {
+                  return (
+                    <p className="planner-limitation-note">
+                      No science targets match the active filter criteria.
+                    </p>
+                  )
+                }
+                return filtered.map((target) => {
+                  const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
+                  const routeRel = computeDistanceToActiveRoute(target, waypoints)
+                  return (
+                    <article
+                      className={`science-target-card ${selectedScienceTarget?.id === target.id ? 'is-selected' : ''}`}
+                      key={target.id}
+                    >
+                      <div className="science-target-head">
+                        <div>
+                          <strong>{target.name}</strong>
+                          <small>
+                            {TARGET_CATEGORY_LABELS[target.evidence.targetCategory]} ·{' '}
+                            {EVIDENCE_CATEGORY_LABELS[target.evidence.evidenceCategory]}
+                          </small>
+                        </div>
+                        <span className={isObserved ? 'tag-doc' : 'tag-illustrative'}>
+                          {isObserved ? '● OBSERVED' : '◇ CANDIDATE'}
+                        </span>
+                      </div>
+                      <div className="target-meta-row">
+                        {routeRel?.inActiveRoute ? (
+                          <span className="target-pill in-route">In active route</span>
+                        ) : routeRel ? (
+                          <span className="target-pill">
+                            Nearby · {formatTargetDistance(routeRel.nearestWaypoint.distanceMeters)} to WP
+                            {routeRel.nearestWaypoint.waypointIndex + 1}
+                          </span>
+                        ) : null}
+                        <span className="target-pill">Date unverified</span>
+                      </div>
+                      <p>{target.scientificObjective}</p>
+                      <small>
+                        {target.latDeg.toFixed(4)}°, {target.lonDeg.toFixed(4)}° · {target.provenanceNote}
+                      </small>
+                      <div className="science-target-foot">
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {onInspectScienceTarget && (
+                            <button
+                              type="button"
+                              className="secondary-action"
+                              onClick={() => onInspectScienceTarget(target)}
+                            >
+                              Inspect evidence
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="secondary-action"
+                            onClick={() => addScienceTargetToMarswalk(target)}
+                          >
+                            + Add to Marswalk
+                          </button>
+                        </div>
+                        <a href={target.sourceUrl} target="_blank" rel="noreferrer">
+                          Source ↗
+                        </a>
+                      </div>
+                    </article>
+                  )
+                })
+              })()}
             </div>
           </div>
         </section>

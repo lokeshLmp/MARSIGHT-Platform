@@ -125,6 +125,42 @@ const DTM_TRANSITION_ICON =
       '<polygon points="13,7 19,13 13,19 7,13" fill="#7ce7ff"/></svg>',
   )
 
+// Non-color-only SVG icons for curated science targets (P3-P0.3):
+// observed = filled ringed circle, candidate = open diamond, selected = luminous outer halo
+const OBSERVED_TARGET_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">' +
+      '<circle cx="11" cy="11" r="7.5" fill="#0d1a16" stroke="#73c6a3" stroke-width="2.2"/>' +
+      '<circle cx="11" cy="11" r="3.4" fill="#73c6a3"/></svg>',
+  )
+
+const OBSERVED_TARGET_SELECTED_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">' +
+      '<circle cx="15" cy="15" r="12.5" fill="rgba(115,198,163,0.18)" stroke="#d6f5e8" stroke-width="2"/>' +
+      '<circle cx="15" cy="15" r="7.2" fill="#0d1a16" stroke="#73c6a3" stroke-width="2.4"/>' +
+      '<circle cx="15" cy="15" r="3.3" fill="#d6f5e8"/></svg>',
+  )
+
+const CANDIDATE_TARGET_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">' +
+      '<polygon points="11,3 19,11 11,19 3,11" fill="#1b140c" stroke="#e2a45b" stroke-width="2.2"/>' +
+      '<circle cx="11" cy="11" r="1.8" fill="none" stroke="#e2a45b" stroke-width="1.6"/></svg>',
+  )
+
+const CANDIDATE_TARGET_SELECTED_ICON =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">' +
+      '<polygon points="15,2 28,15 15,28 2,15" fill="rgba(226,164,91,0.18)" stroke="#fae3c2" stroke-width="2"/>' +
+      '<polygon points="15,7 23,15 15,23 7,15" fill="#1b140c" stroke="#e2a45b" stroke-width="2.3"/>' +
+      '<circle cx="15" cy="15" r="2.2" fill="#fae3c2"/></svg>',
+  )
+
 type SelectedRouteInspect =
   | { kind: 'span'; data: RouteCoverageSpan }
   | { kind: 'gap'; data: RouteGapMarker }
@@ -180,6 +216,7 @@ export type MarsGlobeProps = {
   cogOverlayAlpha?: number
   landmarks?: MarsLandmark[]
   scienceTargets?: ScienceTarget[]
+  selectedScienceTargetId?: string | null
   footprints?: GlobeFootprint[]
   activeRegionId?: MarsRegionId | null
   routeWaypoints?: GlobeRouteWaypoint[]
@@ -273,6 +310,7 @@ export function MarsGlobe({
   cogOverlayAlpha = 0.85,
   landmarks = [],
   scienceTargets = [],
+  selectedScienceTargetId = null,
   footprints = [],
   activeRegionId = null,
   routeWaypoints = [],
@@ -1043,26 +1081,35 @@ export function MarsGlobe({
 
     for (const target of scienceTargets) {
       const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
-      const targetColor = Color.fromCssColorString(isObserved ? '#73c6a3' : '#e2a45b')
+      const isSelected = target.id === selectedScienceTargetId
+      const prefix = isObserved ? '●' : '◇'
+      const icon = isObserved
+        ? isSelected
+          ? OBSERVED_TARGET_SELECTED_ICON
+          : OBSERVED_TARGET_ICON
+        : isSelected
+          ? CANDIDATE_TARGET_SELECTED_ICON
+          : CANDIDATE_TARGET_ICON
       const targetEntity = viewer.entities.add({
         name: target.name,
-        position: Cartesian3.fromDegrees(target.lonDeg, target.latDeg, 4800, MARS_ELLIPSOID),
+        position: Cartesian3.fromDegrees(target.lonDeg, target.latDeg, isSelected ? 5200 : 4800, MARS_ELLIPSOID),
         properties: { marsightScienceTarget: target },
-        point: {
-          pixelSize: 8,
-          color: targetColor,
-          outlineColor: Color.fromCssColorString('#080a0f'),
-          outlineWidth: 1.75,
-          distanceDisplayCondition: new DistanceDisplayCondition(0, 1_400_000),
+        billboard: {
+          image: icon,
+          width: isSelected ? 28 : 20,
+          height: isSelected ? 28 : 20,
+          disableDepthTestDistance: isSelected ? 2_000_000 : 900_000,
+          distanceDisplayCondition: new DistanceDisplayCondition(0, isSelected ? 4_000_000 : 1_400_000),
         },
         label: {
-          text: target.name.split('/')[0].trim(),
-          font: '11px Inter, sans-serif',
+          text: `${prefix} ${target.name.split('/')[0].trim()}`,
+          font: isSelected ? 'bold 11.5px Inter, sans-serif' : '10.5px Inter, sans-serif',
           fillColor: Color.fromCssColorString(isObserved ? '#d6f5e8' : '#fae3c2'),
           showBackground: true,
-          backgroundColor: Color.fromCssColorString('#0b0d13').withAlpha(0.84),
-          pixelOffset: new Cartesian2(0, -15),
-          distanceDisplayCondition: new DistanceDisplayCondition(0, 750_000),
+          backgroundColor: Color.fromCssColorString(isSelected ? '#122126' : '#0b0d13').withAlpha(isSelected ? 0.94 : 0.8),
+          pixelOffset: new Cartesian2(0, isSelected ? -26 : 19),
+          // Declutter close-zoom labels vs WP1/WP2/WP3 and DTM transition markers
+          distanceDisplayCondition: new DistanceDisplayCondition(0, isSelected ? 1_600_000 : 420_000),
         },
       })
       overlayEntitiesRef.current.push(targetEntity)
@@ -1100,7 +1147,7 @@ export function MarsGlobe({
       })
       overlayEntitiesRef.current.push(areaEntity)
     }
-  }, [mode, footprints, landmarks, scienceTargets, selectedCoordinate, explorationLevel])
+  }, [mode, footprints, landmarks, scienceTargets, selectedScienceTargetId, selectedCoordinate, explorationLevel])
 
   // Pure, deterministic P3-P0.2 route coverage overlay model
   const routeOverlay = useMemo(

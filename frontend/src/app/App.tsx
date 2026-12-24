@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useApiConnectivity } from '../shared/apiConnectivity'
 import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
 import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
@@ -13,9 +13,21 @@ import { MarsIntelligencePanel } from '../features/MarsIntelligencePanel'
 import { MarsIntelligenceWorkspace } from '../features/MarsIntelligenceWorkspace'
 import { MissionPlanner, type RouteWaypoint } from '../features/MissionPlanner'
 import { ResourceCatalogue } from '../features/ResourceCatalogue'
-import type { DatasetItem, DatasetsResponse } from '../features/resourceCatalogueApi'
+import { discoverDatasets, type DatasetItem, type DatasetsResponse } from '../features/resourceCatalogueApi'
 import { computeWaypointKey } from '../features/missionBriefing'
-import { buildCogPreviewUrl, type ElevationProfile, type GeologyIdentifyResult, type MarsEphemerisResult, type RouteEvaluationResult, type TerrainWindowAnalysis } from '../features/terrainApi'
+import { createRequestSequence, isAbortError } from '../features/missionState'
+import { buildTargetStacBbox, createEmptySlot } from '../features/scienceTargetIntelligence'
+import { ScienceTargetInspector, type ScienceTargetCorrelationState } from '../features/ScienceTargetInspector'
+import {
+  buildCogPreviewUrl,
+  fetchMarsEphemeris,
+  identifyGeologyUnit,
+  type ElevationProfile,
+  type GeologyIdentifyResult,
+  type MarsEphemerisResult,
+  type RouteEvaluationResult,
+  type TerrainWindowAnalysis,
+} from '../features/terrainApi'
 import { TerrainExplorer, type CogAnalysisTarget } from '../features/TerrainExplorer'
 
 type Theme = 'dark' | 'light'
@@ -128,6 +140,15 @@ export function App() {
 
   const [activeRegionId, setActiveRegionId] = useState<MarsRegionId>('jezero')
   const [selectedScienceTarget, setSelectedScienceTarget] = useState<ScienceTarget | null>(null)
+  const [targetInspectorOpen, setTargetInspectorOpen] = useState(false)
+  const [targetCorrelation, setTargetCorrelation] = useState<ScienceTargetCorrelationState>(() => ({
+    stac: createEmptySlot<DatasetsResponse>(),
+    geology: createEmptySlot<GeologyIdentifyResult>(),
+    ephemeris: createEmptySlot<MarsEphemerisResult>(),
+  }))
+  const targetAbortRef = useRef<AbortController | null>(null)
+  const targetSeqRef = useRef(createRequestSequence())
+  const inspectorWrapRef = useRef<HTMLDivElement | null>(null)
   const [basemapLayer, setBasemapLayer] = useState<MarsBasemapLayerId>('viking_vis')
   const [explorationMode, setExplorationMode] = useState<ExplorationMode>('auto')
   const [regionalStyle, setRegionalStyle] = useState<RegionalStyleId>('optical')
@@ -183,10 +204,171 @@ export function App() {
 
   const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
 
+  const clearTargetCorrelation = useCallback(() => {
+    targetAbortRef.current?.abort()
+    targetAbortRef.current = null
+    targetSeqRef.current.next()
+    setTargetCorrelation({
+      stac: createEmptySlot<DatasetsResponse>(),
+      geology: createEmptySlot<GeologyIdentifyResult>(),
+      ephemeris: createEmptySlot<MarsEphemerisResult>(),
+    })
+  }, [])
+
+  const correlateTargetEvidence = useCallback((target: ScienceTarget, regionId: MarsRegionId) => {
+    targetAbortRef.current?.abort()
+    const controller = new AbortController()
+    targetAbortRef.current = controller
+    const seq = targetSeqRef.current.next()
+    const isFresh = () => targetSeqRef.current.isLatest(seq) && !controller.signal.aborted
+
+    setTargetCorrelation({
+      stac: { status: 'loading', data: null, error: null, targetId: target.id, regionId, requestSeq: seq, fetchedAt: null },
+      geology: { status: 'loading', data: null, error: null, targetId: target.id, regionId, requestSeq: seq, fetchedAt: null },
+      ephemeris: { status: 'loading', data: null, error: null, targetId: target.id, regionId, requestSeq: seq, fetchedAt: null },
+    })
+
+    const { bbox, wrapAntimeridian } = buildTargetStacBbox(target, 0.08)
+
+    void discoverDatasets(bbox, 'all_with_obs', 12, controller.signal, 1, wrapAntimeridian)
+      .then((res) => {
+        if (!isFresh()) return
+        const hasUnavailable = res.collections.some((c) => c.status === 'unavailable')
+        const hasTruncated = res.collections.some((c) => c.status === 'ok' && c.matched != null && c.matched > c.returned)
+        const nextStatus = hasUnavailable || hasTruncated ? 'partial' : 'success'
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          stac: {
+            status: nextStatus,
+            data: res,
+            error: null,
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: new Date().toISOString(),
+          },
+        }))
+      })
+      .catch((err) => {
+        if (isAbortError(err) || !isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          stac: {
+            status: 'error',
+            data: null,
+            error: err instanceof Error ? err.message : 'STAC discovery failed.',
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: null,
+          },
+        }))
+      })
+
+    void identifyGeologyUnit(target.lonDeg, target.latDeg, controller.signal)
+      .then((res) => {
+        if (!isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          geology: {
+            status: res.found ? 'success' : 'unavailable',
+            data: res,
+            error: null,
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: res.retrieved_at,
+          },
+        }))
+      })
+      .catch((err) => {
+        if (isAbortError(err) || !isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          geology: {
+            status: 'error',
+            data: null,
+            error: err instanceof Error ? err.message : 'USGS SIM 3292 identify request failed.',
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: null,
+          },
+        }))
+      })
+
+    void fetchMarsEphemeris({ lonDeg: target.lonDeg, latDeg: target.latDeg }, controller.signal)
+      .then((res) => {
+        if (!isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          ephemeris: {
+            status: 'success',
+            data: res,
+            error: null,
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: res.timestamp_utc,
+          },
+        }))
+      })
+      .catch((err) => {
+        if (isAbortError(err) || !isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          ephemeris: {
+            status: 'error',
+            data: null,
+            error: err instanceof Error ? err.message : 'Mars24 ephemeris request failed.',
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: null,
+          },
+        }))
+      })
+  }, [])
+
+  useEffect(() => () => { targetAbortRef.current?.abort() }, [])
+
+  const handleInspectScienceTarget = useCallback(
+    (target: ScienceTarget, opts?: { fly?: boolean }) => {
+      setSelectedScienceTarget(target)
+      setTargetInspectorOpen(true)
+      setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
+      if (opts?.fly) {
+        setFocusTarget({
+          latDeg: target.latDeg,
+          lonDeg: target.lonDeg,
+          heightMeters: 45_000,
+          label: target.name,
+          seq: Date.now(),
+        })
+      }
+      correlateTargetEvidence(target, target.regionId)
+      if (typeof window !== 'undefined') {
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        window.setTimeout(() => {
+          inspectorWrapRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
+        }, 40)
+      }
+    },
+    [correlateTargetEvidence],
+  )
+
+  const handleClearScienceTarget = useCallback(() => {
+    setSelectedScienceTarget(null)
+    setTargetInspectorOpen(false)
+    clearTargetCorrelation()
+  }, [clearTargetCorrelation])
+
   const handleSelectRegion = useCallback((regionId: MarsRegionId) => {
     const region = getMarsRegionById(regionId)
     setActiveRegionId(regionId)
     setSelectedScienceTarget(null)
+    setTargetInspectorOpen(false)
+    clearTargetCorrelation()
     setRouteWaypoints([])
     setLatestTerrainWindow(null)
     setLatestProfile(null)
@@ -213,7 +395,7 @@ export function App() {
       label: region.primaryDtm.label,
       centerCoord: region.primaryDtm.centerCoord,
     })
-  }, [])
+  }, [clearTargetCorrelation])
 
   const handleChangeRouteWaypoints = useCallback((next: RouteWaypoint[]) => {
     setRouteWaypoints(next)
@@ -270,7 +452,7 @@ export function App() {
     setGeologyMeta(null)
   }, [])
 
-  const handleAddWaypointFromMap = useCallback((coord: MarsCoordinate, customLabel?: string) => {
+  const handleAddWaypointFromMap = useCallback((coord: MarsCoordinate, customLabel?: string, targetId?: string) => {
     setRouteWaypoints((prev) => [
       ...prev,
       {
@@ -278,6 +460,7 @@ export function App() {
         label: customLabel?.trim() || `Map WP-${String(prev.length + 1).padStart(2, '0')}`,
         latDeg: coord.latDeg,
         lonDeg: coord.lonDeg,
+        ...(targetId ? { targetId } : {}),
       },
     ])
     setRouteEvaluation(null)
@@ -589,6 +772,7 @@ export function App() {
                 cogOverlayAlpha={cogOverlayAlpha}
                 landmarks={MARS_LANDMARKS}
                 scienceTargets={activeRegion.scienceTargets}
+                selectedScienceTargetId={selectedScienceTarget?.id ?? null}
                 footprints={globeFootprints}
                 activeRegionId={activeRegionId}
                 routeWaypoints={routeWaypoints}
@@ -605,15 +789,7 @@ export function App() {
                   setFocusTarget({ latDeg: lm.latDeg, lonDeg: lm.lonDeg, heightMeters: lm.heightMeters, label: lm.name, seq: Date.now() })
                 }}
                 onScienceTargetSelect={(target) => {
-                  setSelectedScienceTarget(target)
-                  setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
-                  setFocusTarget({
-                    latDeg: target.latDeg,
-                    lonDeg: target.lonDeg,
-                    heightMeters: 45_000,
-                    label: target.name,
-                    seq: Date.now(),
-                  })
+                  handleInspectScienceTarget(target, { fly: true })
                 }}
                 onViewportExplore={setViewportEvent}
                 onLayerStateChange={({ level, altitudeKm, primaryLayer }) => {
@@ -652,6 +828,9 @@ export function App() {
                 onToggleCogOverlay={handleToggleCogOverlay}
                 selectedScienceTarget={selectedScienceTarget}
                 onSelectScienceTarget={setSelectedScienceTarget}
+                onInspectScienceTarget={(target) => handleInspectScienceTarget(target, { fly: true })}
+                onClearScienceTarget={handleClearScienceTarget}
+                routeWaypoints={routeWaypoints}
                 connectivity={connectivity}
                 onSelectPreset={(target) => {
                   setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
@@ -676,6 +855,38 @@ export function App() {
             )}
           </div>
         </div>
+
+        {(view === 'map' || view === 'planner') && targetInspectorOpen && selectedScienceTarget && (
+          <div className="content-wrap" ref={inspectorWrapRef}>
+            <ScienceTargetInspector
+              target={selectedScienceTarget}
+              region={activeRegion}
+              waypoints={routeWaypoints}
+              selectedCoord={selectedCoord}
+              correlation={targetCorrelation}
+              onClose={() => setTargetInspectorOpen(false)}
+              onRefreshLiveEvidence={(target) => correlateTargetEvidence(target, target.regionId)}
+              onFlyToTarget={(target) => {
+                setSelectedCoord({ latDeg: target.latDeg, lonDeg: target.lonDeg })
+                setFocusTarget({
+                  latDeg: target.latDeg,
+                  lonDeg: target.lonDeg,
+                  heightMeters: 45_000,
+                  label: target.name,
+                  seq: Date.now(),
+                })
+                if (view !== 'map') setView('map')
+              }}
+              onAddWaypoint={(target) =>
+                handleAddWaypointFromMap({ latDeg: target.latDeg, lonDeg: target.lonDeg }, target.name, target.id)
+              }
+              onAnalyzeDtmInTerrain={(item) => {
+                setTargetInspectorOpen(false)
+                handleAnalyzeCogInTerrain(item)
+              }}
+            />
+          </div>
+        )}
 
         <ErrorBoundary>
           {view === 'overview' && (
@@ -876,6 +1087,9 @@ export function App() {
               externalEphemError={ephemError}
               onEphemResultChange={handleEphemResultChange}
               onEphemErrorChange={setEphemError}
+              selectedScienceTarget={selectedScienceTarget}
+              onInspectScienceTarget={(target) => handleInspectScienceTarget(target, { fly: false })}
+              onClearScienceTarget={handleClearScienceTarget}
             />
           )}
 

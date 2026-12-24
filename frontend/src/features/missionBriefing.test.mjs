@@ -466,3 +466,59 @@ test('mobile evidence completeness matrix provides semantic card labels at <=520
   }
   assert.match(css, /@media \(max-width: 520px\)[\s\S]*\.mission-matrix-table td::before[\s\S]*attr\(data-label\)/)
 })
+
+test('P3-P0.3 briefing separates active route targets, focused inspector target, and nearby reference targets', () => {
+  const butler = MARS_REGIONS.jezero.scienceTargets.find((t) => t.id === 'jez-butler-site')
+  const fixedTs = '2026-12-24T09:00:00.000Z'
+  const wpKey = computeWaypointKey(JEZERO_ROUTE_B_WP)
+
+  const ctx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: JEZERO_ROUTE_B_WP,
+    selectedScienceTarget: butler,
+    routeEvaluation: SAMPLE_ROUTE_EVAL,
+    routeEvaluationRegionId: 'jezero',
+    routeEvaluationWaypointKey: wpKey,
+    geologyResult: SAMPLE_GEOLOGY,
+    geologyRegionId: 'jezero',
+    geologyCoord: { latDeg: 18.38, lonDeg: 77.58 },
+    ephemResult: SAMPLE_EPHEM,
+    ephemRegionId: 'jezero',
+    generatedAt: fixedTs,
+  })
+
+  // Active route targets exclude Butler; selected_science_target marks in_active_route=false
+  assert.equal(ctx.selected_targets.some((t) => t.id === 'jez-butler-site'), false)
+  assert.equal(ctx.selected_science_target?.id, 'jez-butler-site')
+  assert.equal(ctx.selected_science_target?.in_active_route, false)
+  assert.equal(ctx.selected_science_target?.date_verified, false)
+  assert.ok((ctx.selected_science_target?.distance_to_route_m ?? 0) > 1000)
+
+  // Nearby reference targets include Butler & Belva only, never active route waypoints
+  const nearbyIds = ctx.nearby_reference_targets.map((t) => t.id)
+  assert.equal(nearbyIds.includes('jez-butler-site'), true)
+  assert.equal(nearbyIds.includes('jez-belva-scarp'), true)
+  assert.equal(nearbyIds.includes('jez-three-forks'), false)
+
+  // Markdown preserves explicit separation sections and determinism
+  const md1 = formatMissionBriefingMarkdown(ctx, { environmentProfile: MARS_REGIONS.jezero.environmentProfile })
+  const md2 = formatMissionBriefingMarkdown(ctx, { environmentProfile: MARS_REGIONS.jezero.environmentProfile })
+  assert.equal(md1, md2)
+  assert.match(md1, /### Active Route Targets/)
+  assert.match(md1, /### Selected Science Target \(Inspector Focus — Not an active waypoint unless listed above\)/)
+  assert.match(md1, /### Nearby Reference Targets \(NOT in active route\)/)
+  assert.match(md1, /Reference only \(NOT a waypoint\)/)
+  assert.match(md1, /External Literature References:/)
+
+  // Cross-region selectedScienceTarget is ignored cleanly
+  const crossRegion = buildUnifiedMissionContext({
+    region: MARS_REGIONS.gale,
+    waypoints: [],
+    selectedScienceTarget: butler,
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: null,
+    generatedAt: fixedTs,
+  })
+  assert.equal(crossRegion.selected_science_target, null)
+})

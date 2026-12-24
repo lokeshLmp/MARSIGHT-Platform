@@ -1,5 +1,6 @@
 import type { MarsBasemapLayerId, MarsSiteMosaicId } from '../features/marsBasemaps'
 import type { MarsCoordinate } from './planetaryMath'
+import type { EvidenceCategory } from './scientificEvidence'
 
 export type MarsRegionId = 'jezero' | 'gale' | 'south-polar'
 
@@ -23,6 +24,47 @@ export interface RegionLayerCoverage {
   stacCollection?: string
 }
 
+export type TargetCategory =
+  | 'landing_reference'
+  | 'dtm_validation'
+  | 'landform_margin'
+  | 'stratigraphic_ridge'
+  | 'candidate_mineralogy'
+  | 'coverage_boundary'
+
+export interface TargetProductRef {
+  refId: string
+  kind: 'hirise_dtm' | 'ctx_dtm' | 'site_mosaic' | 'stac_collection' | 'boundary_check'
+  label: string
+  collection?: 'mro_hirise_socet_dtms' | 'mro_ctx_controlled_usgs_dtms' | 'mro_hirise_uncontrolled_observations'
+  itemId?: string
+  siteMosaicId?: MarsSiteMosaicId
+  resolutionLabel?: string
+  role: 'primary_terrain' | 'alternate_terrain' | 'optical_context' | 'collection_scope' | 'boundary_verification'
+}
+
+export interface TargetLiteratureRef {
+  label: string
+  url: string
+  note: string
+}
+
+export interface TargetEvidenceProfile {
+  targetCategory: TargetCategory
+  evidenceCategory: EvidenceCategory
+  supportingProductRefs: TargetProductRef[]
+  observedFacts: string[]
+  literatureClaims: string[]
+  externalReferences: TargetLiteratureRef[]
+  crsNote: string
+  verticalReference: string | null
+  verificationDate: string | null
+  dateVerified: boolean
+  verificationDateNote: string
+  limitations: string[]
+  missingDataState: string
+}
+
 export interface ScienceTarget {
   id: string
   regionId: MarsRegionId
@@ -35,6 +77,7 @@ export interface ScienceTarget {
   supportingProducts: string[]
   provenanceNote: string
   sourceUrl: string
+  evidence: TargetEvidenceProfile
 }
 
 export interface RouteAlternativePreset {
@@ -300,6 +343,63 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_002387_1985_003798_1985_A01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)', 'jez_ctx (6 m/px)'],
         provenanceNote: 'Coordinate observed inside Mars Trek Jezero HiRISE 25 cm orthomosaic and DTEEC_002387 STAC strip.',
         sourceUrl: 'https://mars.nasa.gov/mars2020/',
+        evidence: {
+          targetCategory: 'landing_reference',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'jez-butler-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_002387_1985_003798_1985_A01 (HiRISE DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_002387_1985_003798_1985_A01',
+              resolutionLabel: '1.02 m/px native',
+              role: 'primary_terrain',
+            },
+            {
+              refId: 'jez-butler-hirise-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero HiRISE Controlled Orthomosaic',
+              siteMosaicId: 'jez_hirise',
+              resolutionLabel: '0.25 m/px',
+              role: 'optical_context',
+            },
+            {
+              refId: 'jez-butler-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero CTX Orthomosaic (SOCET Set)',
+              siteMosaicId: 'jez_ctx',
+              resolutionLabel: '6 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Coordinate lies inside the bounded Mars Trek Jezero HiRISE (0.25 m/px) optical mosaic extent.',
+            'Reference point intersects the DTEEC_002387_1985_003798_1985_A01 HiRISE SOCET Set DTM used in Jezero Route A.',
+          ],
+          literatureClaims: [
+            'Designated Mars 2020 Perseverance landing site on Jezero crater floor fractured plains.',
+            'Geological interpretation contrasting volcanic/igneous floor units with deltaic strata comes from published mission literature, not MARSIGHT raster analysis.',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Mars 2020 Perseverance Mission',
+              url: 'https://mars.nasa.gov/mars2020/',
+              note: 'Official mission reference for landing location and geologic setting.',
+            },
+          ],
+          crsNote: 'STAC HiRISE DTM uses Mars (2015) Sphere / Ocentric Equirectangular; Trek mosaics use Mars 2000 Equirectangular.',
+          verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy).',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'No live Perseverance rover position, NAVCAM mesh, or in-situ geochemistry is ingested.',
+            'Optical mosaics provide reflectance only, not elevation or mineralogy.',
+            'HiRISE 1 m/px posting does not resolve sub-metre boulders or regolith bearing strength.',
+          ],
+          missingDataState: 'no_in_situ_rover_or_spectral_data',
+        },
       },
       {
         id: 'jez-belva-scarp',
@@ -313,6 +413,54 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_048842_1985_048908_1985_U01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)'],
         provenanceNote: 'Directly sampled in live backend COG verification (Mars 2015 Equirectangular sphere).',
         sourceUrl: 'https://stac.astrogeology.usgs.gov/api/collections/mro_hirise_socet_dtms/items/DTEEC_048842_1985_048908_1985_U01',
+        evidence: {
+          targetCategory: 'dtm_validation',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'jez-belva-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_048842_1985_048908_1985_U01 (HiRISE DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_048842_1985_048908_1985_U01',
+              resolutionLabel: '1.02 m/px native',
+              role: 'alternate_terrain',
+            },
+            {
+              refId: 'jez-belva-hirise-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero HiRISE Controlled Orthomosaic',
+              siteMosaicId: 'jez_hirise',
+              resolutionLabel: '0.25 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Coordinate lies within DTEEC_048842_1985_048908_1985_U01 (eastern Jezero HiRISE DTM strip).',
+            'Within bounded Mars Trek Jezero HiRISE (0.25 m/px) optical mosaic extent.',
+          ],
+          literatureClaims: [
+            'Represents an eastern delta scarp margin near Belva crater discussed in Mars 2020 terrain studies.',
+          ],
+          externalReferences: [
+            {
+              label: 'USGS STAC Item DTEEC_048842_1985_048908_1985_U01',
+              url: 'https://stac.astrogeology.usgs.gov/api/collections/mro_hirise_socet_dtms/items/DTEEC_048842_1985_048908_1985_U01',
+              note: 'Official USGS Astrogeology STAC metadata record.',
+            },
+          ],
+          crsNote: 'Mars (2015) Sphere / Ocentric Equirectangular in DTEEC_048842 COG.',
+          verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy).',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; STAC datetime values are unverified as acquisition times.',
+          limitations: [
+            'DTEEC_048842 covers the eastern delta and Belva margin only (partial/OOB west of ~77.46° E).',
+            'SOCET Set stereo matching can leave NoData gaps and ~0.5–1 m artefacts.',
+            'Local slope sampling does not certify safe surface traversal.',
+          ],
+          missingDataState: 'eastern_strip_only_west_oob',
+        },
       },
       {
         id: 'jez-three-forks',
@@ -326,6 +474,62 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_002387_1985_003798_1985_A01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)', 'jez_ctx (6 m/px)'],
         provenanceNote: 'Observed in Jezero HiRISE & CTX mosaics and directly sampled inside DTEEC_002387 (4.08 m overview).',
         sourceUrl: 'https://mars.nasa.gov/mars2020/',
+        evidence: {
+          targetCategory: 'landform_margin',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'jez-tf-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_002387_1985_003798_1985_A01 (HiRISE DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_002387_1985_003798_1985_A01',
+              resolutionLabel: '1.02 m/px native',
+              role: 'primary_terrain',
+            },
+            {
+              refId: 'jez-tf-hirise-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero HiRISE Controlled Orthomosaic',
+              siteMosaicId: 'jez_hirise',
+              resolutionLabel: '0.25 m/px',
+              role: 'optical_context',
+            },
+            {
+              refId: 'jez-tf-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero CTX Orthomosaic (SOCET Set)',
+              siteMosaicId: 'jez_ctx',
+              resolutionLabel: '6 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Center coordinate of primary Jezero demonstration DTM DTEEC_002387_1985_003798_1985_A01.',
+            'Within both Jezero HiRISE (0.25 m/px) and CTX (6 m/px) optical mosaics.',
+          ],
+          literatureClaims: [
+            'Interpreted in published Mars 2020 science literature as a fluvio-deltaic fan margin with depositional foresets.',
+            'Grain-size transitions cannot be measured directly from 1–4 m/px orbital DTMs.',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Mars 2020 Perseverance Mission',
+              url: 'https://mars.nasa.gov/mars2020/',
+              note: 'External mission context for Three Forks delta front.',
+            },
+          ],
+          crsNote: 'Mars (2015) Sphere / Ocentric Equirectangular (DTEEC_002387); Mars 2000 Equirectangular (Trek mosaics).',
+          verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy).',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'Multi-km route evaluations read 4× COG overview (~4.08 m posting), smoothing steeper local ledges.',
+            'Grain size, sediment cohesion, and regolith stability are not observed in ingested datasets.',
+          ],
+          missingDataState: 'no_in_situ_grain_size_or_stability_data',
+        },
       },
       {
         id: 'jez-neretva-bright-angel',
@@ -339,6 +543,62 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_002387_1985_003798_1985_A01 (1.02 m/px live COG)', 'jez_hirise (0.25 m/px)', 'J10_048842 CTX DTM (~20 m/px)'],
         provenanceNote: 'Covered by Jezero HiRISE optical mosaic and DTEEC_002387 elevation strip (plus broader CTX context).',
         sourceUrl: 'https://mars.nasa.gov/mars2020/',
+        evidence: {
+          targetCategory: 'landform_margin',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'jez-ba-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_002387_1985_003798_1985_A01 (HiRISE DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_002387_1985_003798_1985_A01',
+              resolutionLabel: '1.02 m/px native',
+              role: 'primary_terrain',
+            },
+            {
+              refId: 'jez-ba-ctx-dtm',
+              kind: 'ctx_dtm',
+              label: 'J10_048842_1986_XN_18N282W__J11_048908_1986_XN_18N282W (CTX DTM)',
+              collection: 'mro_ctx_controlled_usgs_dtms',
+              itemId: 'J10_048842_1986_XN_18N282W__J11_048908_1986_XN_18N282W',
+              resolutionLabel: '20.12 m/px native',
+              role: 'alternate_terrain',
+            },
+            {
+              refId: 'jez-ba-hirise-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero HiRISE Controlled Orthomosaic',
+              siteMosaicId: 'jez_hirise',
+              resolutionLabel: '0.25 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Lies within Jezero HiRISE optical mosaic and DTEEC_002387_1985_003798_1985_A01 strip bounds.',
+            'Alternative regional CTX DTM (~20.12 m/px) is listed for broader corridor context only.',
+          ],
+          literatureClaims: [
+            'Bright Angel / Neretva Vallis margin hosts light-toned sedimentary exposures reported by Mars 2020 mission literature.',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Mars 2020 Perseverance Mission',
+              url: 'https://mars.nasa.gov/mars2020/',
+              note: 'External mission reference for Neretva Vallis / Bright Angel margin.',
+            },
+          ],
+          crsNote: 'HiRISE DTM uses Mars (2015) Sphere Equirectangular; CTX DTM uses its own STAC-declared projection.',
+          verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy).',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'CTX (~20 m/px) is ~20× coarser than native HiRISE and must not be treated as equivalent terrain resolution.',
+            'No CRISM or PIXL/SHERLOC compositional data is ingested in MARSIGHT.',
+          ],
+          missingDataState: 'no_spectral_or_in_situ_composition_data',
+        },
       },
       {
         id: 'jez-rim-carbonate',
@@ -352,6 +612,52 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['jez_ctx (6 m/px)', 'mro_ctx_controlled_usgs_dtms'],
         provenanceNote: 'Candidate location outside high-res Jezero HiRISE mosaic eastern core; no CRISM cube ingested here.',
         sourceUrl: 'https://stac.astrogeology.usgs.gov/docs/data/mars/ctxdtms/',
+        evidence: {
+          targetCategory: 'candidate_mineralogy',
+          evidenceCategory: 'unavailable',
+          supportingProductRefs: [
+            {
+              refId: 'jez-rim-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Jezero CTX Orthomosaic (SOCET Set)',
+              siteMosaicId: 'jez_ctx',
+              resolutionLabel: '6 m/px',
+              role: 'optical_context',
+            },
+            {
+              refId: 'jez-rim-ctx-col',
+              kind: 'stac_collection',
+              label: 'USGS STAC mro_ctx_controlled_usgs_dtms collection',
+              collection: 'mro_ctx_controlled_usgs_dtms',
+              resolutionLabel: '~20 m/px typical',
+              role: 'collection_scope',
+            },
+          ],
+          observedFacts: [
+            'Candidate point lies near/outside the primary DTEEC_002387 HiRISE strip boundary, motivating CTX STAC discovery.',
+          ],
+          literatureClaims: [
+            'Possible Mg-carbonate shoreline signature is referenced strictly from external orbital spectroscopy literature.',
+          ],
+          externalReferences: [
+            {
+              label: 'USGS STAC CTX Controlled DTMs Documentation',
+              url: 'https://stac.astrogeology.usgs.gov/docs/data/mars/ctxdtms/',
+              note: 'Documents collection coverage and ASP stereo processing limitations.',
+            },
+          ],
+          crsNote: 'Exact CRS depends on dynamically matched STAC item; never assume cross-product CRS identity.',
+          verticalReference: null,
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Candidate target without a pinned verified DTM product or verification timestamp.',
+          limitations: [
+            'CRISM mineralogical spectral cubes are NOT ingested — Mg-carbonate presence is unverified in MARSIGHT.',
+            'CTX (~20 m/px) elevation products smooth narrow scarps and shoreline benches.',
+            'Automatic STAC ranking selects intersecting products dynamically; no specific CTX item is guaranteed.',
+          ],
+          missingDataState: 'no_crism_cube_and_no_pinned_hirise_dtm',
+        },
       },
     ],
     routeAlternatives: [
@@ -580,6 +886,53 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['gale_ctx (~6 m/px)', 'mro_ctx_controlled_usgs_dtms'],
         provenanceNote: 'Observed in Gale CTX mosaic; lies northeast of the DTEEC_019698 HiRISE foothills strip.',
         sourceUrl: 'https://science.nasa.gov/mission/msl-curiosity/',
+        evidence: {
+          targetCategory: 'landing_reference',
+          evidenceCategory: 'measured_orbital_observation',
+          supportingProductRefs: [
+            {
+              refId: 'gale-bradbury-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Gale CTX Orthomosaic (~6 m/px)',
+              siteMosaicId: 'gale_ctx',
+              resolutionLabel: '~6 m/px',
+              role: 'optical_context',
+            },
+            {
+              refId: 'gale-bradbury-ctx-col',
+              kind: 'stac_collection',
+              label: 'USGS STAC mro_ctx_controlled_usgs_dtms collection',
+              collection: 'mro_ctx_controlled_usgs_dtms',
+              resolutionLabel: '~20 m/px typical',
+              role: 'collection_scope',
+            },
+          ],
+          observedFacts: [
+            'Lies within the bounded Mars Trek Gale CTX (~6 m/px) optical mosaic extent.',
+            'Located northeast of Gale primary foothills HiRISE DTM (DTEEC_019698_1750_019988_1750_U01).',
+          ],
+          literatureClaims: [
+            'Historical MSL Curiosity landing site on Peace Vallis alluvial fan deposits (Aeolis Palus).',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Science · MSL Curiosity Mission',
+              url: 'https://science.nasa.gov/mission/msl-curiosity/',
+              note: 'Official historical landing site reference.',
+            },
+          ],
+          crsNote: 'Mars Trek Gale CTX mosaic uses Mars 2000 Equirectangular; STAC CTX DTMs vary per product.',
+          verticalReference: null,
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'No Mars Trek sub-metre HiRISE base mosaic exists for Gale Crater.',
+            'No live Curiosity rover telemetry or HAZCAM feed is connected.',
+            'Lies outside the primary foothills HiRISE DTM strip.',
+          ],
+          missingDataState: 'no_hirise_base_mosaic_or_pinned_dtm',
+        },
       },
       {
         id: 'gale-vera-rubin',
@@ -593,6 +946,52 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_019698_1750_019988_1750_U01 (1.01 m/px live COG)', 'gale_ctx (~6 m/px)'],
         provenanceNote: 'Lies within DTEEC_019698_1750_019988_1750_U01 HiRISE DTM extent.',
         sourceUrl: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
+        evidence: {
+          targetCategory: 'stratigraphic_ridge',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'gale-vrr-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_019698_1750_019988_1750_U01 (HiRISE DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_019698_1750_019988_1750_U01',
+              resolutionLabel: '1.01 m/px native',
+              role: 'primary_terrain',
+            },
+            {
+              refId: 'gale-vrr-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Gale CTX Orthomosaic (~6 m/px)',
+              siteMosaicId: 'gale_ctx',
+              resolutionLabel: '~6 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Lies within Gale primary HiRISE DTM DTEEC_019698_1750_019988_1750_U01 bounds and Gale CTX (~6 m/px) optical mosaic.',
+          ],
+          literatureClaims: [
+            'Hematite-bearing stratigraphic ridge attribution comes from published MSL/CRISM literature, not ingested spectral cubes.',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Science · Curiosity Proposed Path up Mount Sharp',
+              url: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
+              note: 'Reference map article; not a live rover feed.',
+            },
+          ],
+          crsNote: 'STAC HiRISE DTM projection must be verified from product metadata; Trek CTX uses Mars 2000 Equirectangular.',
+          verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy).',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'No CRISM spectral cube or CheMin mineralogy data is ingested in MARSIGHT.',
+            'No Mars Trek sub-metre HiRISE base mosaic exists for Gale.',
+          ],
+          missingDataState: 'no_mineralogical_cube_ingested',
+        },
       },
       {
         id: 'gale-gediz-vallis',
@@ -606,6 +1005,52 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_019698_1750_019988_1750_U01 (1.01 m/px live COG)', 'gale_ctx (~6 m/px)'],
         provenanceNote: 'Covered by DTEEC_019698_1750_019988_1750_U01 and NASA proposed-path reference.',
         sourceUrl: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
+        evidence: {
+          targetCategory: 'landform_margin',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'gale-gv-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_019698_1750_019988_1750_U01 (HiRISE DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_019698_1750_019988_1750_U01',
+              resolutionLabel: '1.01 m/px native',
+              role: 'primary_terrain',
+            },
+            {
+              refId: 'gale-gv-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Gale CTX Orthomosaic (~6 m/px)',
+              siteMosaicId: 'gale_ctx',
+              resolutionLabel: '~6 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Lies within Gale primary HiRISE DTM DTEEC_019698_1750_019988_1750_U01 bounds and Gale CTX (~6 m/px) optical mosaic.',
+          ],
+          literatureClaims: [
+            'Associated with the Gediz Vallis channel and debris apron along Curiosity’s published Mount Sharp ascent corridor.',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Science · Curiosity Proposed Path up Mount Sharp',
+              url: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
+              note: 'Reference mission-planning article; not a live rover position feed.',
+            },
+          ],
+          crsNote: 'STAC HiRISE DTM projection declared per item; Trek CTX mosaic uses Mars 2000 Equirectangular.',
+          verticalReference: 'Controlled to MOLA Mars 2000 equipotential datum (~100 m MOLA horizontal control accuracy).',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'Sub-metre talus blocks and loose sand ripples are unresolved at DTM overview scales.',
+            'Topographic slope values do not substitute for trafficability or hazard certification.',
+          ],
+          missingDataState: 'no_submetre_hazard_or_rover_data',
+        },
       },
       {
         id: 'gale-mount-sharp-sulfate',
@@ -619,6 +1064,52 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEEC_019698_1750_019988_1750_U01 vicinity', 'gale_ctx (~6 m/px)'],
         provenanceNote: 'Candidate orbital target inside southern DTEEC_019698 extent; mineralogical verification external.',
         sourceUrl: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
+        evidence: {
+          targetCategory: 'candidate_mineralogy',
+          evidenceCategory: 'unavailable',
+          supportingProductRefs: [
+            {
+              refId: 'gale-sulfate-hirise-dtm',
+              kind: 'hirise_dtm',
+              label: 'DTEEC_019698_1750_019988_1750_U01 (vicinity reference)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEEC_019698_1750_019988_1750_U01',
+              resolutionLabel: '1.01 m/px native',
+              role: 'primary_terrain',
+            },
+            {
+              refId: 'gale-sulfate-ctx-mosaic',
+              kind: 'site_mosaic',
+              label: 'Gale CTX Orthomosaic (~6 m/px)',
+              siteMosaicId: 'gale_ctx',
+              resolutionLabel: '~6 m/px',
+              role: 'optical_context',
+            },
+          ],
+          observedFacts: [
+            'Candidate point near southern extent of DTEEC_019698_1750_019988_1750_U01; exact valid pixel coverage requires live route/COG sampling.',
+          ],
+          literatureClaims: [
+            'Upper Mount Sharp sulfate-bearing unit label derives from published orbital spectroscopy and MSL literature.',
+          ],
+          externalReferences: [
+            {
+              label: 'NASA Science · Curiosity Proposed Path up Mount Sharp',
+              url: 'https://science.nasa.gov/resource/curiositys-proposed-path-up-mount-sharp/',
+              note: 'External stratigraphic target context.',
+            },
+          ],
+          crsNote: 'Verify exact CRS from live STAC item metadata before elevation comparisons.',
+          verticalReference: null,
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Candidate target without independent verification timestamp.',
+          limitations: [
+            'Mineralogical verification is strictly external — no CRISM cubes ingested.',
+            'Southern strip vicinity does not guarantee gap-free DTM coverage at this coordinate.',
+          ],
+          missingDataState: 'external_mineralogy_unverified_in_platform',
+        },
       },
     ],
     routeAlternatives: [
@@ -829,6 +1320,46 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEPD_076532_0920_076203_0920_A01 (2.01 m/px live COG)'],
         provenanceNote: 'Mapped inside DTEPD_076532_0920_076203_0920_A01 (`2287x4969`, PDS MISSING_CONSTANT -3.40282e38).',
         sourceUrl: 'https://www.uahirise.org/dtm/dtm.php?ID=ESP_076532_0920',
+        evidence: {
+          targetCategory: 'dtm_validation',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'sp-center-dtepd',
+              kind: 'hirise_dtm',
+              label: 'DTEPD_076532_0920_076203_0920_A01 (HiRISE Polar DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEPD_076532_0920_076203_0920_A01',
+              resolutionLabel: '2.0 m/px native',
+              role: 'primary_terrain',
+            },
+          ],
+          observedFacts: [
+            'Registered in backend dataset registry (2287×4969 float32, Polar Stereographic CRS, NoData -3.4028226550889045e38).',
+            'Center coordinate inside DTEPD_076532_0920_076203_0920_A01 footprint.',
+          ],
+          literatureClaims: [
+            'South Polar residual cap (Planum Australe) CO2/water-ice stratigraphy context from published HiRISE/PDS documentation.',
+          ],
+          externalReferences: [
+            {
+              label: 'UA HiRISE DTM ESP_076532_0920',
+              url: 'https://www.uahirise.org/dtm/dtm.php?ID=ESP_076532_0920',
+              note: 'Official University of Arizona HiRISE product documentation.',
+            },
+          ],
+          crsNote: 'Projected Mars South Polar Stereographic CRS (required for metric derivatives; avoid equirectangular distortion).',
+          verticalReference: 'Mars 2000 Datum; metres above the Martian equipotential surface.',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'THEMIS Day/Night IR mosaics cover ±65° only and are completely absent at -87.9° S.',
+            'Zero USGS CTX controlled DTMs exist in this polar bounding box.',
+            'Subsurface ice thickness and crust strength are not measured by surface DTMs.',
+          ],
+          missingDataState: 'no_themis_ir_and_no_ctx_dtm',
+        },
       },
       {
         id: 'sp-scarp-margin',
@@ -842,6 +1373,45 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['DTEPD_076532_0920_076203_0920_A01 (2.01 m/px live COG)'],
         provenanceNote: 'Within DTEPD_076532_0920_076203_0920_A01 bounds ([-116.72..-112.21, -87.97..-87.84]).',
         sourceUrl: 'https://stac.astrogeology.usgs.gov/api/collections/mro_hirise_socet_dtms/items/DTEPD_076532_0920_076203_0920_A01',
+        evidence: {
+          targetCategory: 'landform_margin',
+          evidenceCategory: 'measured_terrain_product',
+          supportingProductRefs: [
+            {
+              refId: 'sp-scarp-dtepd',
+              kind: 'hirise_dtm',
+              label: 'DTEPD_076532_0920_076203_0920_A01 (HiRISE Polar DTM)',
+              collection: 'mro_hirise_socet_dtms',
+              itemId: 'DTEPD_076532_0920_076203_0920_A01',
+              resolutionLabel: '2.0 m/px native',
+              role: 'primary_terrain',
+            },
+          ],
+          observedFacts: [
+            'Falls within DTEPD_076532_0920_076203_0920_A01 bounding coordinates ([-116.72..-112.21, -87.97..-87.84]).',
+          ],
+          literatureClaims: [
+            'Interpreted in polar geology literature as layered sublimation-trough scarp topography.',
+          ],
+          externalReferences: [
+            {
+              label: 'USGS STAC Item DTEPD_076532_0920_076203_0920_A01',
+              url: 'https://stac.astrogeology.usgs.gov/api/collections/mro_hirise_socet_dtms/items/DTEPD_076532_0920_076203_0920_A01',
+              note: 'Official USGS Astrogeology STAC item metadata.',
+            },
+          ],
+          crsNote: 'Mars South Polar Stereographic CRS.',
+          verticalReference: 'Mars 2000 Datum; metres above the Martian equipotential surface.',
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Curated reference record; no automated verification timestamp is persisted.',
+          limitations: [
+            'THEMIS IR thermal data absent beyond 65° S.',
+            'No CTX DTM fallback exists outside DTEPD_076532.',
+            'Seasonal frost/sublimation overhangs cannot be resolved reliably from a single-epoch DTM.',
+          ],
+          missingDataState: 'no_themis_ir_and_no_ctx_fallback',
+        },
       },
       {
         id: 'sp-perimeter-candidate',
@@ -855,6 +1425,42 @@ export const MARS_REGIONS: Record<MarsRegionId, MarsRegionConfig> = {
         supportingProducts: ['USGS STAC boundary check'],
         provenanceNote: 'Intentional candidate coordinate just east/north of DTEPD_076532 footprint to verify gap honesty.',
         sourceUrl: 'https://www.uahirise.org/dtm/dtm.php?ID=ESP_076532_0920',
+        evidence: {
+          targetCategory: 'coverage_boundary',
+          evidenceCategory: 'unavailable',
+          supportingProductRefs: [
+            {
+              refId: 'sp-edge-boundary-check',
+              kind: 'boundary_check',
+              label: 'USGS STAC boundary check (outside DTEPD_076532)',
+              role: 'boundary_verification',
+            },
+          ],
+          observedFacts: [
+            'Intentionally positioned outside DTEPD_076532_0920_076203_0920_A01 bounds to verify honest out-of-coverage reporting.',
+          ],
+          literatureClaims: [
+            'No site-specific stratigraphic claim asserted; serves purely as a coverage-boundary test destination.',
+          ],
+          externalReferences: [
+            {
+              label: 'UA HiRISE DTM ESP_076532_0920',
+              url: 'https://www.uahirise.org/dtm/dtm.php?ID=ESP_076532_0920',
+              note: 'Reference defining the nearby HiRISE DTM coverage extent.',
+            },
+          ],
+          crsNote: 'Polar coordinates (-87.82° S, -112.10° E); equirectangular basemaps strongly distort geometry here.',
+          verticalReference: null,
+          verificationDate: null,
+          dateVerified: false,
+          verificationDateNote: 'Boundary candidate; no verified DTM product covers this point.',
+          limitations: [
+            'Outside DTEPD_076532 footprint — terrain must remain Not Evaluated unless another verified DTM is discovered.',
+            'Missing DTM coverage is NOT evidence of flat or safe terrain.',
+            'THEMIS IR (±65°) and CTX DTMs are unavailable here.',
+          ],
+          missingDataState: 'outside_registered_dtm_footprint',
+        },
       },
     ],
     routeAlternatives: [
