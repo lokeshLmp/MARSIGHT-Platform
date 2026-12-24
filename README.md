@@ -220,15 +220,6 @@ uvicorn main:app --reload
 
 > **Note:** Adjust the working directories, dependency manifests, and application entry point to match the repository's actual structure.
 
-## Deployment
-
-| Service | Environment |
-|:--|:--|
-| Web Application | [MARSIGHT Web](https://marsight-platform-web.onrender.com/) |
-| Backend API | [MARSIGHT API](https://marsight-platform-api.onrender.com/) |
-
-The frontend and backend are deployed as separate services. Production configuration is managed through environment variables and service-level configuration.
-
 ## Project Scope
 
 MARSIGHT is an independent planetary exploration software project developed in connection with the NASA Space Apps Challenge 2026.
