@@ -612,6 +612,91 @@ export async function identifyGeologyUnit(
   return apiFetchJson<GeologyIdentifyResult>(`/api/v1/geology/identify?${query.toString()}`, { signal })
 }
 
+export type SolCurveMode = 'from_timestamp' | 'local_sol'
+
+export type IlluminationRegime =
+  | 'mixed_diurnal_sampled'
+  | 'always_above_horizon_sampled'
+  | 'always_at_or_below_horizon_sampled'
+
+export type GrazingRefinementStatus =
+  | 'not_triggered'
+  | 'refined_no_crossing_found'
+  | 'refined_additional_crossing_found'
+  | 'partially_refined_no_crossing_found'
+  | 'partially_refined_additional_crossing_found'
+
+export interface MarsSolCurveSample {
+  sample_index: number
+  timestamp_utc: string
+  sol_progress_hours: number
+  is_sol_end_boundary: boolean
+  local_sol_number: number
+  sol_number: number
+  msd: number
+  ls_deg: number
+  lmst_hours: number
+  lmst_hms: string
+  ltst_hours: number
+  ltst_hms: string
+  solar_elevation_deg: number
+  solar_zenith_deg: number
+  solar_azimuth_deg: number
+}
+
+export interface MarsSolCurveIllumination {
+  illumination_regime: IlluminationRegime
+  classification_basis: 'fixed_288_substep_grid_unobstructed_ellipsoid'
+  estimated_sun_above_ellipsoid_mars_hours: number
+  duration_basis: 'fixed_grid_estimate_unobstructed_ellipsoid'
+  base_grid_substeps: number
+  base_grid_point_count: number
+  base_grid_step_mars_minutes: number
+  base_grid_crossing_count: number
+  grazing_horizon_risk: boolean
+  grazing_horizon_threshold_deg: number
+  grazing_extremum_count: number
+  grazing_refined_extremum_count: number
+  grazing_unrefined_extremum_count: number
+  grazing_refinement_truncated: boolean
+  grazing_refined_interval_count: number
+  grazing_additional_evaluations: number
+  grazing_refinement_status: GrazingRefinementStatus
+  grazing_refinement_note?: string
+  grazing_boundary_candidate_indices: number[]
+  refinement_subintervals_per_interval: number
+  refinement_interior_points_per_interval: number
+  refinement_step_mars_seconds: number
+  refinement_step_earth_seconds: number
+  sampling_limitation_note: string
+}
+
+export interface MarsSolCurveResult {
+  algorithm: string
+  evidence_basis: EvidenceCategory
+  mode: SolCurveMode
+  reference_timestamp_utc: string
+  start_utc: string
+  end_utc: string
+  local_sol_start_number: number
+  longitude_input_east_deg: number
+  longitude_input_west_deg: number
+  latitude_input_deg: number
+  sample_count: number
+  sol_duration_earth_seconds: number
+  x_axis_convention: string
+  periodicity_note: string
+  reference_snapshot: MarsEphemerisResult
+  illumination: MarsSolCurveIllumination
+  samples: MarsSolCurveSample[]
+  earth_mars_distance_status: 'unavailable_not_computed'
+  earth_mars_light_time_status: 'unavailable_not_computed'
+  coordinate_convention: string
+  timestamp_assumption: string
+  accuracy_note: string
+  provenance: ScientificEvidenceRecord
+}
+
 export async function fetchMarsEphemeris(
   params: { timestampUtc?: string; lonDeg?: number; latDeg?: number } = {},
   signal?: AbortSignal,
@@ -622,6 +707,29 @@ export async function fetchMarsEphemeris(
   if (params.latDeg !== undefined) query.set('lat_deg', String(params.latDeg))
   const qs = query.toString()
   return apiFetchJson<MarsEphemerisResult>(qs ? `/api/v1/environment/ephemeris?${qs}` : '/api/v1/environment/ephemeris', { signal })
+}
+
+export async function fetchMarsSolCurve(
+  params: {
+    timestampUtc?: string
+    lonDeg: number
+    latDeg: number
+    samples?: number
+    mode?: SolCurveMode
+  },
+  signal?: AbortSignal,
+): Promise<MarsSolCurveResult> {
+  const query = new URLSearchParams({
+    lon_deg: String(params.lonDeg),
+    lat_deg: String(params.latDeg),
+    samples: String(params.samples ?? 49),
+    mode: params.mode ?? 'local_sol',
+  })
+  if (params.timestampUtc) query.set('timestamp', params.timestampUtc)
+  return apiFetchJson<MarsSolCurveResult>(`/api/v1/environment/ephemeris/sol-curve?${query.toString()}`, {
+    signal,
+    timeoutMs: 30_000,
+  })
 }
 
 export type RouteComparisonRow = {

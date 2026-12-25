@@ -42,15 +42,20 @@ import {
   compareRouteAlternatives,
   evaluateRouteTerrain,
   fetchMarsEphemeris,
+  fetchMarsSolCurve,
   normalizeCogCollection,
   type ElevationProfile,
   type GeologyIdentifyResult,
   type MarsEphemerisResult,
+  type MarsSolCurveResult,
   type RouteClassification,
   type RouteComparisonResult,
   type RouteEvaluationResult,
+  type SolCurveMode,
   type TerrainWindowAnalysis,
 } from './terrainApi'
+import { resolveEnvironmentalProvenance } from '../shared/environmentalProvenance'
+import { SolElevationChart } from './SolElevationChart'
 import './mission-planner.css'
 
 export type RouteWaypoint = MarsCoordinate & {
@@ -161,6 +166,10 @@ export function MissionPlanner({
   externalEphemError,
   onEphemResultChange,
   onEphemErrorChange,
+  externalSolCurve,
+  externalSolCurveError,
+  onSolCurveChange,
+  onSolCurveErrorChange,
   selectedScienceTarget,
   onInspectScienceTarget,
   onClearScienceTarget,
@@ -185,6 +194,10 @@ export function MissionPlanner({
   externalEphemError?: string | null
   onEphemResultChange?: (res: MarsEphemerisResult | null) => void
   onEphemErrorChange?: (err: string | null) => void
+  externalSolCurve?: MarsSolCurveResult | null
+  externalSolCurveError?: string | null
+  onSolCurveChange?: (res: MarsSolCurveResult | null) => void
+  onSolCurveErrorChange?: (err: string | null) => void
   selectedScienceTarget?: ScienceTarget | null
   onInspectScienceTarget?: (target: ScienceTarget) => void
   onClearScienceTarget?: () => void
@@ -258,6 +271,34 @@ export function MissionPlanner({
   const ephemAbortRef = useRef<AbortController | null>(null)
   const ephemSeqRef = useRef(createRequestSequence())
 
+  const [solCurveMode, setSolCurveMode] = useState<SolCurveMode>(() => externalSolCurve?.mode ?? 'local_sol')
+  const [solCurveBusy, setSolCurveBusy] = useState(false)
+  const [localSolCurve, setLocalSolCurve] = useState<MarsSolCurveResult | null>(null)
+  const [localSolCurveError, setLocalSolCurveError] = useState<string | null>(null)
+  const [solCurveMeta, setSolCurveMeta] = useState<{
+    regionId: MarsRegionId
+    mode: SolCurveMode
+    timestampInput: string
+  } | null>(null)
+  const solCurve = externalSolCurve !== undefined ? externalSolCurve : localSolCurve
+  const solCurveError = externalSolCurveError !== undefined ? externalSolCurveError : localSolCurveError
+  const setSolCurve = useCallback(
+    (res: MarsSolCurveResult | null) => {
+      if (onSolCurveChange) onSolCurveChange(res)
+      else setLocalSolCurve(res)
+    },
+    [onSolCurveChange],
+  )
+  const setSolCurveError = useCallback(
+    (err: string | null) => {
+      if (onSolCurveErrorChange) onSolCurveErrorChange(err)
+      else setLocalSolCurveError(err)
+    },
+    [onSolCurveErrorChange],
+  )
+  const solCurveAbortRef = useRef<AbortController | null>(null)
+  const solCurveSeqRef = useRef(createRequestSequence())
+
   const summary = useMemo(() => summarizeMarsRoute(waypoints), [waypoints])
 
   const evaSimulation = useMemo(() => {
@@ -286,9 +327,13 @@ export function MissionPlanner({
     ephemSeqRef.current.invalidate()
     ephemAbortRef.current?.abort()
     ephemAbortRef.current = null
+    solCurveSeqRef.current.invalidate()
+    solCurveAbortRef.current?.abort()
+    solCurveAbortRef.current = null
     setEvalBusy(false)
     setCompareBusy(false)
     setEphemBusy(false)
+    setSolCurveBusy(false)
   }, [])
 
   useEffect(() => {
@@ -324,6 +369,9 @@ export function MissionPlanner({
     setCompareError(null)
     setEphemResult(null)
     setEphemError(null)
+    setSolCurve(null)
+    setSolCurveError(null)
+    setSolCurveMeta(null)
     setTargetQuery(DEFAULT_TARGET_FILTERS.query)
     setTargetObsFilter(DEFAULT_TARGET_FILTERS.observationFilter)
     setTargetCategoryFilter(DEFAULT_TARGET_FILTERS.targetCategory)
@@ -339,6 +387,8 @@ export function MissionPlanner({
     setEvalError,
     setEphemResult,
     setEphemError,
+    setSolCurve,
+    setSolCurveError,
   ])
 
   function handleRegionSwitch(nextId: MarsRegionId) {
@@ -544,6 +594,47 @@ export function MissionPlanner({
     }
   }
 
+  async function runMarsSolCurve(modeOverride?: SolCurveMode) {
+    const requestedMode = modeOverride ?? solCurveMode
+    solCurveAbortRef.current?.abort()
+    const controller = new AbortController()
+    solCurveAbortRef.current = controller
+    const token = solCurveSeqRef.current.next()
+    setSolCurveBusy(true)
+    setSolCurveError(null)
+    try {
+      const trimmedTs = ephemTimestamp.trim()
+      const res = await fetchMarsSolCurve(
+        {
+          timestampUtc: trimmedTs || undefined,
+          lonDeg: activeRegion.center.lonDeg,
+          latDeg: activeRegion.center.latDeg,
+          samples: 49,
+          mode: requestedMode,
+        },
+        controller.signal,
+      )
+      if (!solCurveSeqRef.current.isLatest(token) || controller.signal.aborted) return
+      setSolCurve(res)
+      setSolCurveMeta({ regionId: activeRegionId, mode: requestedMode, timestampInput: trimmedTs })
+    } catch (cause) {
+      if (isAbortError(cause) || !solCurveSeqRef.current.isLatest(token)) return
+      setSolCurve(null)
+      setSolCurveMeta(null)
+      setSolCurveError(cause instanceof Error ? cause.message : 'Mars24 sol-curve request failed.')
+    } finally {
+      if (solCurveSeqRef.current.isLatest(token)) setSolCurveBusy(false)
+    }
+  }
+
+  const solCurveStale = Boolean(
+    solCurve &&
+      (solCurve.mode !== solCurveMode ||
+        (solCurveMeta
+          ? solCurveMeta.regionId !== activeRegionId || solCurveMeta.timestampInput !== ephemTimestamp.trim()
+          : ephemTimestamp.trim().length > 0 && ephemTimestamp.trim() !== solCurve.reference_timestamp_utc)),
+  )
+
   const ephemState = useMemo(
     () => formatEphemerisState({ loading: ephemBusy, error: ephemError, result: ephemResult }),
     [ephemBusy, ephemError, ephemResult],
@@ -575,6 +666,11 @@ export function MissionPlanner({
         geologyCoord: geologyCoord ?? null,
         ephemResult,
         ephemError,
+        ephemRegionId: ephemResult ? activeRegionId : null,
+        solCurve,
+        solCurveError,
+        solCurveRegionId: solCurve ? (solCurveMeta?.regionId ?? activeRegionId) : null,
+        solCurveStale,
         latestTerrainWindow: scopedTerrainWindow,
         latestProfile: latestProfile ?? null,
         selectedDtm,
@@ -606,6 +702,10 @@ export function MissionPlanner({
       geologyCoord,
       ephemResult,
       ephemError,
+      solCurve,
+      solCurveError,
+      solCurveMeta,
+      solCurveStale,
       scopedTerrainWindow,
       latestProfile,
       selectedDtm,
@@ -1446,19 +1546,31 @@ export function MissionPlanner({
         </p>
 
         <div className="survival-grid">
-          {activeRegion.environmentProfile.factors.map((item) => (
-            <article className="survival-card" key={item.parameter}>
-              <div className="survival-card-top">
-                <strong>{item.parameter}</strong>
-                <span className={item.classification === 'ENGINEERING ASSUMPTION' ? 'tag-illustrative' : 'tag-doc'}>
-                  {item.classification}
-                </span>
-              </div>
-              <div className="survival-value">{item.value}</div>
-              <p>{item.implication}</p>
-              <small>Source: {item.source}</small>
-            </article>
-          ))}
+          {activeRegion.environmentProfile.factors.map((item) => {
+            const prov = resolveEnvironmentalProvenance(activeRegion.id, item.parameter)
+            return (
+              <article className="survival-card" key={item.parameter}>
+                <div className="survival-card-top">
+                  <strong>{item.parameter}</strong>
+                  <span className={item.classification === 'ENGINEERING ASSUMPTION' ? 'tag-illustrative' : 'tag-doc'}>
+                    {item.classification}
+                  </span>
+                </div>
+                <div className="survival-value">{item.value}</div>
+                <p>{item.implication}</p>
+                <small>
+                  Provenance: <strong>{prov.label}</strong>
+                  {prov.canonicalEvidenceCategory
+                    ? ` (${EVIDENCE_CATEGORY_LABELS[prov.canonicalEvidenceCategory]})`
+                    : ' (non-canonical reference)'}{' '}
+                  · Source: {item.source}
+                  {prov.provenanceClass === 'orbital_geometry_reference_range'
+                    ? ' · Static orbital range only; instantaneous Mars24 Earth–Mars distance & light time remain unavailable_not_computed.'
+                    : ''}
+                </small>
+              </article>
+            )
+          })}
         </div>
 
         <div className="ephemeris-panel" aria-label="Mars24 solar time and season ephemeris">
@@ -1515,6 +1627,16 @@ export function MissionPlanner({
               </small>
             </>
           )}
+          <SolElevationChart
+            title={`1-Sol Solar Elevation Curve · ${activeRegion.shortName}`}
+            curve={solCurve}
+            loading={solCurveBusy}
+            error={solCurveError}
+            stale={solCurveStale}
+            mode={solCurveMode}
+            onModeChange={setSolCurveMode}
+            onCompute={(nextMode) => void runMarsSolCurve(nextMode)}
+          />
         </div>
 
         {/* Mission Simulation / EVA Traverse Model */}

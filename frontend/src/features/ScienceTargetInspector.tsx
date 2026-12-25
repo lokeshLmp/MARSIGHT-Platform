@@ -16,13 +16,15 @@ import {
   type CorrelatedSlot,
   type TargetWaypointLike,
 } from './scienceTargetIntelligence'
-import type { GeologyIdentifyResult, MarsEphemerisResult } from './terrainApi'
+import type { GeologyIdentifyResult, MarsEphemerisResult, MarsSolCurveResult, SolCurveMode } from './terrainApi'
+import { SolElevationChart } from './SolElevationChart'
 import { SIM3292_SAFETY_DISCLAIMER } from './missionBriefing'
 
 export interface ScienceTargetCorrelationState {
   stac: CorrelatedSlot<DatasetsResponse>
   geology: CorrelatedSlot<GeologyIdentifyResult>
   ephemeris: CorrelatedSlot<MarsEphemerisResult>
+  solCurve?: CorrelatedSlot<MarsSolCurveResult>
 }
 
 export interface ScienceTargetInspectorProps {
@@ -31,6 +33,9 @@ export interface ScienceTargetInspectorProps {
   waypoints: ReadonlyArray<TargetWaypointLike>
   selectedCoord: MarsCoordinate | null
   correlation: ScienceTargetCorrelationState
+  solCurveMode?: SolCurveMode
+  onSolCurveModeChange?: (mode: SolCurveMode) => void
+  onComputeSolCurve?: (target: ScienceTarget, mode: SolCurveMode) => void
   onClose: () => void
   onRefreshLiveEvidence: (target: ScienceTarget) => void
   onFlyToTarget?: (target: ScienceTarget) => void
@@ -54,6 +59,9 @@ export function ScienceTargetInspector({
   waypoints,
   selectedCoord,
   correlation,
+  solCurveMode = 'local_sol',
+  onSolCurveModeChange,
+  onComputeSolCurve,
   onClose,
   onRefreshLiveEvidence,
   onFlyToTarget,
@@ -70,10 +78,13 @@ export function ScienceTargetInspector({
   const stacSlot = stacFresh ? correlation.stac : null
   const geoSlot = geoFresh ? correlation.geology : null
   const ephemSlot = ephemFresh ? correlation.ephemeris : null
+  const solCurveFresh = correlation.solCurve ? isSlotFreshFor(correlation.solCurve, target.id, region.id) : false
+  const solCurveSlot = solCurveFresh && correlation.solCurve ? correlation.solCurve : null
 
   const stacStatus = stacSlot?.status ?? 'idle'
   const geoStatus = geoSlot?.status ?? 'idle'
   const ephemStatus = ephemSlot?.status ?? 'idle'
+  const solCurveStatus = solCurveSlot?.status ?? 'idle'
 
   const stacItems = stacSlot?.data?.items ?? null
   const stacTruncatedCollections = (stacSlot?.data?.collections ?? []).filter(
@@ -360,6 +371,17 @@ export function ScienceTargetInspector({
             Deterministic orbital calculation (NASA GISS Mars24) — NOT live weather, dust, or temperature telemetry.
             Earth–Mars distance and one-way light time are not computed here.
           </p>
+          <SolElevationChart
+            compact
+            title={`1-Sol Solar Curve · ${target.name.split('(')[0].trim()}`}
+            curve={solCurveSlot?.data ?? null}
+            loading={solCurveStatus === 'loading'}
+            error={solCurveStatus === 'error' ? solCurveSlot?.error ?? 'Sol-curve request failed.' : null}
+            stale={Boolean(solCurveSlot?.data && solCurveSlot.data.mode !== solCurveMode)}
+            mode={solCurveMode}
+            onModeChange={onSolCurveModeChange}
+            onCompute={onComputeSolCurve ? (nextMode) => onComputeSolCurve(target, nextMode) : undefined}
+          />
         </section>
 
         {/* E. External Scientific References */}

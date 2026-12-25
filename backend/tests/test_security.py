@@ -471,6 +471,37 @@ class SecurityHardeningTests(unittest.TestCase):
         bad = self.client.get("/api/v1/environment/ephemeris?timestamp=2000-01-06T00:00:00")
         self.assertEqual(bad.status_code, 422)
 
+    def test_sol_curve_endpoint_shares_ephemeris_rate_limiter_and_validates(self) -> None:
+        origin = "http://localhost:5173"
+        # Missing required lat_deg rejected
+        missing_lat = self.client.get("/api/v1/environment/ephemeris/sol-curve?lon_deg=77.4")
+        self.assertEqual(missing_lat.status_code, 422)
+        # Out-of-range samples rejected
+        bad_samples = self.client.get("/api/v1/environment/ephemeris/sol-curve?lon_deg=77.4&lat_deg=18.4&samples=98")
+        self.assertEqual(bad_samples.status_code, 422)
+
+        with patch.dict(os.environ, {"MARSIGHT_RATE_LIMIT_EPHEMERIS_PER_MIN": "2"}):
+            reset_api_rate_limits()
+            r1 = self.client.get(
+                "/api/v1/environment/ephemeris?timestamp=2000-01-06T00:00:00Z&lon_deg=0&lat_deg=0",
+                headers={"Origin": origin},
+            )
+            r2 = self.client.get(
+                "/api/v1/environment/ephemeris/sol-curve?timestamp=2000-01-06T00:00:00Z&lon_deg=77.45&lat_deg=18.44&samples=13",
+                headers={"Origin": origin},
+            )
+            r3 = self.client.get(
+                "/api/v1/environment/ephemeris/sol-curve?timestamp=2000-01-06T00:00:00Z&lon_deg=77.45&lat_deg=18.44&samples=13",
+                headers={"Origin": origin},
+            )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r3.status_code, 429)
+        self.assertEqual(r3.headers.get("access-control-allow-origin"), origin)
+        self.assertIn("retry-after", r3.headers.get("access-control-expose-headers", "").lower())
+        _assert_security_headers(self, dict(r2.headers), "default-src 'none'")
+        _assert_security_headers(self, dict(r3.headers), "default-src 'none'")
+
 
 if __name__ == "__main__":
     unittest.main()

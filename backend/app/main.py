@@ -103,7 +103,7 @@ def _rate_limiter_for_path(method: str, path: str):
         return routes_rate_limiter
     if path == "/api/v1/geology/identify":
         return geology_identify_rate_limiter
-    if path == "/api/v1/environment/ephemeris":
+    if path == "/api/v1/environment/ephemeris" or path.startswith("/api/v1/environment/ephemeris/"):
         return ephemeris_rate_limiter
     if path.startswith("/api/v1/dtm/"):
         if "/cog-" in path:

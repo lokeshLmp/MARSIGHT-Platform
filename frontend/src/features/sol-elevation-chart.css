@@ -1,0 +1,262 @@
+.sol-curve-box {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.sol-curve-box.is-compact {
+  padding: 10px;
+}
+
+.sol-curve-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sol-curve-eyebrow {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+  font-weight: 600;
+}
+
+.sol-curve-head h4 {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.sol-curve-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sol-curve-select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 11px;
+  max-width: 100%;
+}
+
+.sol-curve-btn {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.sol-curve-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sol-curve-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--muted);
+}
+
+.sol-curve-badge strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sol-curve-badge.regime-mixed {
+  border-color: var(--cool);
+  color: var(--text);
+}
+
+.sol-curve-badge.regime-above {
+  border-color: var(--amber);
+  color: var(--text);
+}
+
+.sol-curve-badge.regime-below {
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
+
+.sol-curve-badge.is-warn {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+:root[data-theme="light"] .sol-curve-badge.is-warn {
+  border-color: #8a5210;
+  color: #7c480c;
+  background: rgba(179, 115, 39, 0.08);
+}
+
+:root[data-theme="light"] .sol-curve-horizon {
+  stroke: #8a5210;
+}
+
+.sol-curve-callout {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.sol-curve-callout.is-error {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sol-curve-callout.is-warn {
+  border-color: var(--amber);
+  color: var(--text);
+}
+
+.sol-curve-callout.is-info {
+  border-color: var(--cool);
+  color: var(--text);
+}
+
+.sol-curve-empty {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.sol-curve-svg-wrap {
+  min-width: 0;
+  width: 100%;
+  overflow-x: auto;
+}
+
+.sol-curve-svg {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  display: block;
+}
+
+.sol-curve-gridline {
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.sol-curve-horizon {
+  stroke: var(--amber);
+  stroke-width: 1.3;
+  stroke-dasharray: 5 3;
+}
+
+.sol-curve-axis-label {
+  fill: var(--faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sol-curve-axis-title {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.sol-curve-line {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sol-curve-dot {
+  cursor: pointer;
+  transition: r 0.12s ease;
+}
+
+.sol-curve-dot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sol-curve-dot.is-day {
+  fill: var(--accent);
+  opacity: 0.72;
+}
+
+.sol-curve-dot.is-night {
+  fill: var(--cool);
+  opacity: 0.65;
+}
+
+.sol-curve-dot.is-active {
+  fill: var(--text);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  opacity: 1;
+}
+
+.sol-curve-readout {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.sol-curve-readout code {
+  color: var(--text);
+  font-size: 10.5px;
+}
+
+.sol-curve-meta {
+  display: grid;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.sol-curve-meta code {
+  font-size: 10px;
+  color: var(--text);
+}
+
+.sol-curve-note {
+  color: var(--faint);
+}
+
+@media (max-width: 520px) {
+  .sol-curve-controls {
+    width: 100%;
+  }
+
+  .sol-curve-select,
+  .sol-curve-btn {
+    flex: 1 1 100%;
+  }
+}
