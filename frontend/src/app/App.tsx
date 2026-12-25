@@ -21,11 +21,14 @@ import { ScienceTargetInspector, type ScienceTargetCorrelationState } from '../f
 import {
   buildCogPreviewUrl,
   fetchMarsEphemeris,
+  fetchMarsSolCurve,
   identifyGeologyUnit,
   type ElevationProfile,
   type GeologyIdentifyResult,
   type MarsEphemerisResult,
+  type MarsSolCurveResult,
   type RouteEvaluationResult,
+  type SolCurveMode,
   type TerrainWindowAnalysis,
 } from '../features/terrainApi'
 import { TerrainExplorer, type CogAnalysisTarget } from '../features/TerrainExplorer'
@@ -145,9 +148,13 @@ export function App() {
     stac: createEmptySlot<DatasetsResponse>(),
     geology: createEmptySlot<GeologyIdentifyResult>(),
     ephemeris: createEmptySlot<MarsEphemerisResult>(),
+    solCurve: createEmptySlot<MarsSolCurveResult>(),
   }))
+  const [targetSolCurveMode, setTargetSolCurveMode] = useState<SolCurveMode>('local_sol')
   const targetAbortRef = useRef<AbortController | null>(null)
   const targetSeqRef = useRef(createRequestSequence())
+  const targetSolCurveAbortRef = useRef<AbortController | null>(null)
+  const targetSolCurveSeqRef = useRef(createRequestSequence())
   const inspectorWrapRef = useRef<HTMLDivElement | null>(null)
   const [basemapLayer, setBasemapLayer] = useState<MarsBasemapLayerId>('viking_vis')
   const [explorationMode, setExplorationMode] = useState<ExplorationMode>('auto')
@@ -188,6 +195,9 @@ export function App() {
   const [ephemResult, setEphemResult] = useState<MarsEphemerisResult | null>(null)
   const [ephemError, setEphemError] = useState<string | null>(null)
   const [ephemRegionId, setEphemRegionId] = useState<MarsRegionId | null>(null)
+  const [solCurve, setSolCurve] = useState<MarsSolCurveResult | null>(null)
+  const [solCurveError, setSolCurveError] = useState<string | null>(null)
+  const [solCurveRegionId, setSolCurveRegionId] = useState<MarsRegionId | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -208,10 +218,14 @@ export function App() {
     targetAbortRef.current?.abort()
     targetAbortRef.current = null
     targetSeqRef.current.next()
+    targetSolCurveAbortRef.current?.abort()
+    targetSolCurveAbortRef.current = null
+    targetSolCurveSeqRef.current.next()
     setTargetCorrelation({
       stac: createEmptySlot<DatasetsResponse>(),
       geology: createEmptySlot<GeologyIdentifyResult>(),
       ephemeris: createEmptySlot<MarsEphemerisResult>(),
+      solCurve: createEmptySlot<MarsSolCurveResult>(),
     })
   }, [])
 
@@ -222,10 +236,14 @@ export function App() {
     const seq = targetSeqRef.current.next()
     const isFresh = () => targetSeqRef.current.isLatest(seq) && !controller.signal.aborted
 
+    targetSolCurveAbortRef.current?.abort()
+    targetSolCurveAbortRef.current = null
+    targetSolCurveSeqRef.current.next()
     setTargetCorrelation({
       stac: { status: 'loading', data: null, error: null, targetId: target.id, regionId, requestSeq: seq, fetchedAt: null },
       geology: { status: 'loading', data: null, error: null, targetId: target.id, regionId, requestSeq: seq, fetchedAt: null },
       ephemeris: { status: 'loading', data: null, error: null, targetId: target.id, regionId, requestSeq: seq, fetchedAt: null },
+      solCurve: createEmptySlot<MarsSolCurveResult>(),
     })
 
     const { bbox, wrapAntimeridian } = buildTargetStacBbox(target, 0.08)
@@ -330,7 +348,64 @@ export function App() {
       })
   }, [])
 
-  useEffect(() => () => { targetAbortRef.current?.abort() }, [])
+  const handleComputeTargetSolCurve = useCallback((target: ScienceTarget, mode: SolCurveMode) => {
+    targetSolCurveAbortRef.current?.abort()
+    const controller = new AbortController()
+    targetSolCurveAbortRef.current = controller
+    const seq = targetSolCurveSeqRef.current.next()
+    const isFresh = () => targetSolCurveSeqRef.current.isLatest(seq) && !controller.signal.aborted
+    const regionId = target.regionId
+
+    setTargetCorrelation((prev) => ({
+      ...prev,
+      solCurve: {
+        status: 'loading',
+        data: null,
+        error: null,
+        targetId: target.id,
+        regionId,
+        requestSeq: seq,
+        fetchedAt: null,
+      },
+    }))
+
+    void fetchMarsSolCurve({ lonDeg: target.lonDeg, latDeg: target.latDeg, samples: 49, mode }, controller.signal)
+      .then((res) => {
+        if (!isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          solCurve: {
+            status: 'success',
+            data: res,
+            error: null,
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: res.reference_timestamp_utc,
+          },
+        }))
+      })
+      .catch((err) => {
+        if (isAbortError(err) || !isFresh()) return
+        setTargetCorrelation((prev) => ({
+          ...prev,
+          solCurve: {
+            status: 'error',
+            data: null,
+            error: err instanceof Error ? err.message : 'Mars24 sol-curve request failed.',
+            targetId: target.id,
+            regionId,
+            requestSeq: seq,
+            fetchedAt: null,
+          },
+        }))
+      })
+  }, [])
+
+  useEffect(() => () => {
+    targetAbortRef.current?.abort()
+    targetSolCurveAbortRef.current?.abort()
+  }, [])
 
   const handleInspectScienceTarget = useCallback(
     (target: ScienceTarget, opts?: { fly?: boolean }) => {
@@ -381,6 +456,9 @@ export function App() {
     setEphemResult(null)
     setEphemError(null)
     setEphemRegionId(null)
+    setSolCurve(null)
+    setSolCurveError(null)
+    setSolCurveRegionId(null)
     setSelectedCoord(region.center)
     setFocusTarget({
       latDeg: region.center.latDeg,
@@ -441,6 +519,14 @@ export function App() {
     (res: MarsEphemerisResult | null) => {
       setEphemResult(res)
       setEphemRegionId(res ? activeRegionId : null)
+    },
+    [activeRegionId],
+  )
+
+  const handleSolCurveChange = useCallback(
+    (res: MarsSolCurveResult | null) => {
+      setSolCurve(res)
+      setSolCurveRegionId(res ? activeRegionId : null)
     },
     [activeRegionId],
   )
@@ -864,6 +950,9 @@ export function App() {
               waypoints={routeWaypoints}
               selectedCoord={selectedCoord}
               correlation={targetCorrelation}
+              solCurveMode={targetSolCurveMode}
+              onSolCurveModeChange={setTargetSolCurveMode}
+              onComputeSolCurve={handleComputeTargetSolCurve}
               onClose={() => setTargetInspectorOpen(false)}
               onRefreshLiveEvidence={(target) => correlateTargetEvidence(target, target.regionId)}
               onFlyToTarget={(target) => {
@@ -1087,6 +1176,10 @@ export function App() {
               externalEphemError={ephemError}
               onEphemResultChange={handleEphemResultChange}
               onEphemErrorChange={setEphemError}
+              externalSolCurve={solCurve}
+              externalSolCurveError={solCurveError}
+              onSolCurveChange={handleSolCurveChange}
+              onSolCurveErrorChange={setSolCurveError}
               selectedScienceTarget={selectedScienceTarget}
               onInspectScienceTarget={(target) => handleInspectScienceTarget(target, { fly: false })}
               onClearScienceTarget={handleClearScienceTarget}
@@ -1105,6 +1198,7 @@ export function App() {
               latestTerrainWindow={latestTerrainWindow}
               latestProfile={latestProfile}
               routeWaypoints={routeWaypoints}
+              selectedScienceTarget={selectedScienceTarget}
               discoveredItemIds={discoveredItemIds}
               routeEvaluation={routeEvaluation}
               routeEvaluationError={routeEvaluationError}
@@ -1116,6 +1210,9 @@ export function App() {
               ephemResult={ephemResult}
               ephemError={ephemError}
               ephemRegionId={ephemRegionId}
+              solCurve={solCurve}
+              solCurveError={solCurveError}
+              solCurveRegionId={solCurveRegionId}
               onOpenView={(next) => setView(next)}
             />
           )}

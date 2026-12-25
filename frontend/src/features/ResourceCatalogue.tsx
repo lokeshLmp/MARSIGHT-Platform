@@ -163,7 +163,7 @@ export function ResourceCatalogue({
         <label className="collection-field">Collection<select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="all">HiRISE + CTX DTMs</option><option value="all_with_obs">All DTMs + HiRISE Observations</option><option value="hirise_dtm">HiRISE DTM</option><option value="ctx_dtm">CTX DTM</option><option value="hirise_obs">HiRISE Optical Observations (no elevation)</option></select></label>
         <button type="submit" disabled={busy}>{busy ? 'Loading…' : 'Discover datasets'}</button>
       </form>
-      <p id="bbox-help" className="dataset-help">Coordinates use east-positive longitude. Antimeridian-crossing boxes are not supported. Results are research metadata and are not validated for mission or safety use.</p>
+      <p id="bbox-help" className="dataset-help">Coordinates use east-positive longitude. This search form sends standard bounding boxes (<code>wrap_antimeridian=false</code> by default); antimeridian-crossing boxes are not enabled in this form even though the backend API supports <code>wrap_antimeridian=true</code>. Results are research metadata and are not validated for mission or safety use.</p>
       {error && <p className="dataset-state error" role="alert">{error}</p>}
       {busy && <p className="dataset-state" role="status">Contacting the configured metadata service…</p>}
       {discovery && <>

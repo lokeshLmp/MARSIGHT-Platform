@@ -522,3 +522,129 @@ test('P3-P0.3 briefing separates active route targets, focused inspector target,
   })
   assert.equal(crossRegion.selected_science_target, null)
 })
+
+test('P3-P0.4 briefing integrates sol-curve summary, truncation disclosure, and orthogonal environmental provenance', () => {
+  const fixedTs = '2026-12-25T10:00:00.000Z'
+  const solCurve = {
+    algorithm: 'NASA GISS Mars24 (Allison & McEwen 2000; 2015-06-30 revision)',
+    evidence_basis: 'derived_deterministic_calculation',
+    mode: 'local_sol',
+    reference_timestamp_utc: '2000-01-06T00:00:00Z',
+    start_utc: '2000-01-06T00:00:00Z',
+    end_utc: '2000-01-07T00:39:35.244Z',
+    local_sol_start_number: 44795,
+    longitude_input_east_deg: 77.402,
+    longitude_input_west_deg: 282.598,
+    latitude_input_deg: 18.498,
+    sample_count: 49,
+    sol_duration_earth_seconds: 88775.24414688,
+    x_axis_convention: 'LMST progress',
+    periodicity_note: 'Closed single-sol interval; not strictly periodic.',
+    reference_snapshot: SAMPLE_EPHEM,
+    illumination: {
+      illumination_regime: 'mixed_diurnal_sampled',
+      classification_basis: 'fixed_288_substep_grid_unobstructed_ellipsoid',
+      estimated_sun_above_ellipsoid_mars_hours: 11.84,
+      duration_basis: 'fixed_grid_estimate_unobstructed_ellipsoid',
+      base_grid_substeps: 288,
+      base_grid_point_count: 289,
+      base_grid_step_mars_minutes: 5.0,
+      base_grid_crossing_count: 2,
+      grazing_horizon_risk: true,
+      grazing_horizon_threshold_deg: 0.5,
+      grazing_extremum_count: 5,
+      grazing_refined_extremum_count: 4,
+      grazing_unrefined_extremum_count: 1,
+      grazing_refinement_truncated: true,
+      grazing_refined_interval_count: 8,
+      grazing_additional_evaluations: 120,
+      grazing_refinement_status: 'partially_refined_no_crossing_found',
+      grazing_boundary_candidate_indices: [],
+      refinement_subintervals_per_interval: 16,
+      refinement_interior_points_per_interval: 15,
+      refinement_step_mars_seconds: 18.75,
+      refinement_step_earth_seconds: 19.265460969,
+      sampling_limitation_note: 'Finite 288-substep sampling cannot guarantee detection of arbitrarily short crossings.',
+    },
+    samples: [],
+    earth_mars_distance_status: 'unavailable_not_computed',
+    earth_mars_light_time_status: 'unavailable_not_computed',
+    coordinate_convention: 'East-positive input',
+    timestamp_assumption: 'TAI-UTC=32 s',
+    accuracy_note: 'Analytic Mars24',
+    provenance: {
+      category: 'derived_deterministic_calculation',
+      source: 'https://www.giss.nasa.gov/tools/mars24/help/algorithm.html',
+      product_or_collection_id: 'NASA-GISS-Mars24-AM2000-rev2015-sol-curve',
+      spatial_coverage: 'Single coordinate',
+      date_value: '2000-01-06T00:00:00Z',
+      date_verified: true,
+      processing_method: 'Fixed 288-substep Mars24 curve',
+      limitations: [],
+      missing_data_state: 'earth_mars_distance_and_light_time_not_computed',
+    },
+  }
+
+  const ctx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: [],
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: SAMPLE_EPHEM,
+    ephemRegionId: 'jezero',
+    solCurve,
+    solCurveRegionId: 'jezero',
+    generatedAt: fixedTs,
+  })
+  assert.equal(ctx.sol_curve_status, 'available')
+  const md = formatMissionBriefingMarkdown(ctx, { environmentProfile: MARS_REGIONS.jezero.environmentProfile })
+  assert.match(md, /11\.84 Mars h/)
+  assert.match(md, /REFINEMENT TRUNCATED/)
+  assert.match(md, /Published physical constant \(`published_physical_constant`\)/)
+  assert.match(md, /Orbital geometry reference range \(`orbital_geometry_reference_range`\)/)
+  assert.match(md, /Static orbital range only; instantaneous Mars24 Earth–Mars distance & light time remain unavailable_not_computed\./)
+
+  const jsonPayload = buildMissionBriefingJson(ctx, MARS_REGIONS.jezero.environmentProfile, [])
+  assert.equal(jsonPayload.solCurve?.illumination.grazing_refinement_truncated, true)
+  assert.equal(jsonPayload.missionContext.sol_curve_status, 'available')
+  assert.equal(jsonPayload.environmentalProvenance.length, MARS_REGIONS.jezero.environmentProfile.factors.length)
+  const gravEntry = jsonPayload.environmentalProvenance.find((p) => p.parameter === 'Surface gravity')
+  assert.equal(gravEntry?.provenanceClass, 'published_physical_constant')
+  assert.equal(gravEntry?.provenanceLabel, 'Published physical constant')
+  assert.equal(gravEntry?.canonicalEvidenceCategory, null)
+  assert.equal(gravEntry?.canonicalEvidenceLabel, null)
+  const climEntry = jsonPayload.environmentalProvenance.find((p) => p.parameter === 'Basin elevation & pressure')
+  assert.equal(climEntry?.canonicalEvidenceCategory, 'climatological_range')
+  assert.equal(climEntry?.canonicalEvidenceLabel, 'Climatological range')
+
+  // Region mismatch marks sol curve stale
+  const staleCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.gale,
+    waypoints: [],
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: SAMPLE_EPHEM,
+    ephemRegionId: 'jezero',
+    solCurve,
+    solCurveRegionId: 'jezero',
+    generatedAt: fixedTs,
+  })
+  assert.equal(staleCtx.sol_curve_status, 'stale')
+  assert.match(formatMissionBriefingMarkdown(staleCtx), /SOL CURVE STATUS WARNING: STALE/)
+
+  // Explicit solCurveStale (timestamp/mode change) marks briefing & JSON stale
+  const modeStaleCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: [],
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: SAMPLE_EPHEM,
+    ephemRegionId: 'jezero',
+    solCurve,
+    solCurveRegionId: 'jezero',
+    solCurveStale: true,
+    generatedAt: fixedTs,
+  })
+  assert.equal(modeStaleCtx.sol_curve_status, 'stale')
+  assert.match(formatMissionBriefingMarkdown(modeStaleCtx), /SOL CURVE STATUS WARNING: STALE/)
+})

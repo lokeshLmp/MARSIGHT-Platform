@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
-import { getMarsRegionById, type MarsRegionId } from '../shared/marsRegions'
+import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { EVIDENCE_CATEGORY_LABELS } from '../shared/scientificEvidence'
 import { MarsightMark } from '../shared/ui/MarsightMark'
@@ -25,6 +25,7 @@ import type {
   ElevationProfile,
   GeologyIdentifyResult,
   MarsEphemerisResult,
+  MarsSolCurveResult,
   RouteEvaluationResult,
   TerrainWindowAnalysis,
 } from './terrainApi'
@@ -42,6 +43,11 @@ import {
   type IntelligenceQueryResponse,
   type StoredIntelligenceMessage,
 } from './intelligenceStore'
+import {
+  formatExtremumCount,
+  formatRefinementTruncationDisclosure,
+  ILLUMINATION_REGIME_LABELS,
+} from './solCurveFormatting'
 import { SafeMarkdown } from './SafeMarkdown'
 import './mars-intelligence-workspace.css'
 
@@ -56,6 +62,7 @@ interface MarsIntelligenceWorkspaceProps {
   latestTerrainWindow: TerrainWindowAnalysis | null
   latestProfile: ElevationProfile | null
   routeWaypoints: RouteWaypoint[]
+  selectedScienceTarget?: ScienceTarget | null
   discoveredItemIds: string[]
   routeEvaluation?: RouteEvaluationResult | null
   routeEvaluationError?: string | null
@@ -67,6 +74,9 @@ interface MarsIntelligenceWorkspaceProps {
   ephemResult?: MarsEphemerisResult | null
   ephemError?: string | null
   ephemRegionId?: MarsRegionId | null
+  solCurve?: MarsSolCurveResult | null
+  solCurveError?: string | null
+  solCurveRegionId?: MarsRegionId | null
   onOpenView: (view: 'map' | 'terrain' | 'planner' | 'resources') => void
 }
 
@@ -108,6 +118,7 @@ export function MarsIntelligenceWorkspace({
   latestTerrainWindow,
   latestProfile,
   routeWaypoints,
+  selectedScienceTarget = null,
   discoveredItemIds,
   routeEvaluation = null,
   routeEvaluationError = null,
@@ -119,6 +130,9 @@ export function MarsIntelligenceWorkspace({
   ephemResult = null,
   ephemError = null,
   ephemRegionId = null,
+  solCurve = null,
+  solCurveError = null,
+  solCurveRegionId = null,
   onOpenView,
 }: MarsIntelligenceWorkspaceProps) {
   const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
@@ -205,6 +219,7 @@ export function MarsIntelligenceWorkspace({
       buildUnifiedMissionContext({
         region: activeRegion,
         waypoints: routeWaypoints,
+        selectedScienceTarget,
         routeEvaluation,
         routeEvaluationError,
         routeEvaluationRegionId,
@@ -216,6 +231,9 @@ export function MarsIntelligenceWorkspace({
         ephemResult,
         ephemError,
         ephemRegionId,
+        solCurve,
+        solCurveError,
+        solCurveRegionId,
         latestTerrainWindow,
         latestProfile,
         apiStatus: {
@@ -227,6 +245,7 @@ export function MarsIntelligenceWorkspace({
     [
       activeRegion,
       routeWaypoints,
+      selectedScienceTarget,
       routeEvaluation,
       routeEvaluationError,
       routeEvaluationRegionId,
@@ -238,6 +257,9 @@ export function MarsIntelligenceWorkspace({
       ephemResult,
       ephemError,
       ephemRegionId,
+      solCurve,
+      solCurveError,
+      solCurveRegionId,
       latestTerrainWindow,
       latestProfile,
       connectivity.phase,
@@ -602,6 +624,16 @@ export function MarsIntelligenceWorkspace({
           ))}
         </div>
 
+        {missionContext.selected_science_target && (
+          <p className="mission-ctx-meta" role="status" aria-label="Focused science target context">
+            <strong>Focused inspector target:</strong> {missionContext.selected_science_target.name} (
+            {EVIDENCE_CATEGORY_LABELS[missionContext.selected_science_target.evidence_category]}) ·{' '}
+            {missionContext.selected_science_target.in_active_route
+              ? 'Linked to active route'
+              : 'Reference only (NOT in active route)'}
+          </p>
+        )}
+
         <div className="mission-ctx-grid">
           {/* 1. Route & Terrain Evidence */}
           <article className="mission-ctx-card">
@@ -879,6 +911,22 @@ export function MarsIntelligenceWorkspace({
                       <strong>Earth–Mars distance &amp; light time:</strong> unavailable (not computed by Mars24).
                       Deterministic calculation — NOT live Mars weather or visibility telemetry.
                     </p>
+                    {missionContext.sol_curve && (
+                      <p className="mission-ctx-meta">
+                        <strong>1-sol curve ({missionContext.sol_curve.mode}):</strong>{' '}
+                        {ILLUMINATION_REGIME_LABELS[missionContext.sol_curve.illumination.illumination_regime]} ·{' '}
+                        {missionContext.sol_curve.illumination.estimated_sun_above_ellipsoid_mars_hours.toFixed(2)} Mars
+                        h
+                        {missionContext.sol_curve.illumination.grazing_horizon_risk
+                          ? ` · grazing: ${formatExtremumCount(missionContext.sol_curve.illumination.grazing_extremum_count)}`
+                          : ''}
+                        {missionContext.sol_curve_status === 'stale' ? ' · STALE' : ''}
+                        {(() => {
+                          const trunc = formatRefinementTruncationDisclosure(missionContext.sol_curve.illumination)
+                          return trunc ? ` · ${trunc}` : ''
+                        })()}
+                      </p>
+                    )}
                   </div>
                 )
               })()
@@ -893,6 +941,21 @@ export function MarsIntelligenceWorkspace({
                   Deterministic ephemeris only (NOT live weather). Earth–Mars distance &amp; light time are not
                   computed.
                 </p>
+                {missionContext.sol_curve && (
+                  <p className="mission-ctx-meta">
+                    <strong>1-sol curve ({missionContext.sol_curve.mode}):</strong>{' '}
+                    {ILLUMINATION_REGIME_LABELS[missionContext.sol_curve.illumination.illumination_regime]} ·{' '}
+                    {missionContext.sol_curve.illumination.estimated_sun_above_ellipsoid_mars_hours.toFixed(2)} Mars h
+                    {missionContext.sol_curve.illumination.grazing_horizon_risk
+                      ? ` · grazing: ${formatExtremumCount(missionContext.sol_curve.illumination.grazing_extremum_count)}`
+                      : ''}
+                    {missionContext.sol_curve_status === 'stale' ? ' · STALE' : ''}
+                    {(() => {
+                      const trunc = formatRefinementTruncationDisclosure(missionContext.sol_curve.illumination)
+                      return trunc ? ` · ${trunc}` : ''
+                    })()}
+                  </p>
+                )}
                 <button type="button" className="secondary-action" onClick={() => onOpenView('planner')}>
                   Compute Mars24 in Mission Planner
                 </button>

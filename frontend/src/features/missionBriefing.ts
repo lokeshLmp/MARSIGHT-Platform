@@ -6,6 +6,21 @@ import {
   type ScientificEvidenceRecord,
 } from '../shared/scientificEvidence.ts'
 import {
+  resolveEnvironmentalProvenance,
+  type EnvironmentalProvenanceClass,
+} from '../shared/environmentalProvenance.ts'
+
+export interface ResolvedBriefingEnvironmentalProvenance {
+  parameter: string
+  legacyClassification: string
+  provenanceClass: EnvironmentalProvenanceClass
+  provenanceLabel: string
+  canonicalEvidenceCategory: EvidenceCategory | null
+  canonicalEvidenceLabel: string | null
+  rationale: string
+}
+import { formatSolCurveBriefingLines } from './solCurveFormatting.ts'
+import {
   buildTargetEvidenceRecord,
   computeDistanceToActiveRoute,
   TARGET_CATEGORY_LABELS,
@@ -24,6 +39,7 @@ import type {
   GeologyIdentifyResult,
   LegEvaluation,
   MarsEphemerisResult,
+  MarsSolCurveResult,
   RouteEvaluationResult,
   TerrainWindowAnalysis,
 } from './terrainApi'
@@ -100,6 +116,11 @@ export interface UnifiedMissionContextInput {
   ephemResult: MarsEphemerisResult | null
   ephemError?: string | null
   ephemRegionId?: MarsRegionId | null
+  solCurve?: MarsSolCurveResult | null
+  solCurveError?: string | null
+  solCurveRegionId?: MarsRegionId | null
+  solCurveTargetId?: string | null
+  solCurveStale?: boolean
   latestTerrainWindow?: TerrainWindowAnalysis | null
   latestProfile?: ElevationProfile | null
   selectedDtm?: RegionDtmRef | null
@@ -258,6 +279,8 @@ export interface UnifiedMissionContext {
   route_evidence: UnifiedRouteEvidenceSummary | null
   geology_context: UnifiedGeologySummary | null
   solar_ephemeris: UnifiedEphemerisSummary | null
+  sol_curve: MarsSolCurveResult | null
+  sol_curve_status: EvidenceSourceStatus
   evidence_completeness: EvidenceCompletenessEntry[]
   unavailable_capabilities: string[]
   scientific_records: ScientificEvidenceRecord[]
@@ -268,6 +291,7 @@ export interface UnifiedMissionContext {
   raw_route_evaluation: RouteEvaluationResult | null
   raw_geology_result: GeologyIdentifyResult | null
   raw_ephem_result: MarsEphemerisResult | null
+  raw_sol_curve: MarsSolCurveResult | null
 }
 
 export function computeWaypointKey(
@@ -390,6 +414,19 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
   const routeStale = isRouteEvalStale(input, waypointKey)
   const geoStale = isGeologyStale(input)
   const ephemStale = isEphemerisStale(input)
+  const solCurveStale = Boolean(
+    input.solCurve &&
+      (input.solCurveStale ||
+        (input.solCurveRegionId && input.solCurveRegionId !== input.region.id) ||
+        (input.solCurveTargetId && input.solCurveTargetId !== activeSelectedTarget?.id)),
+  )
+  const solCurveStatus: EvidenceSourceStatus = input.solCurve
+    ? solCurveStale
+      ? 'stale'
+      : 'available'
+    : input.solCurveError
+      ? 'error'
+      : 'unavailable'
 
   // Route evaluation summary (preserve exact backend values; never coerce null -> 0)
   let routeEvidence: UnifiedRouteEvidenceSummary | null = null
@@ -642,6 +679,9 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
   if (input.ephemResult?.provenance) {
     records.push(input.ephemResult.provenance)
   }
+  if (input.solCurve?.provenance) {
+    records.push(input.solCurve.provenance)
+  }
 
   if (activeSelectedTarget) {
     records.push(buildTargetEvidenceRecord(activeSelectedTarget, input.region.name))
@@ -685,6 +725,8 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
     route_evidence: routeEvidence,
     geology_context: geologyContext,
     solar_ephemeris: solarEphemeris,
+    sol_curve: input.solCurve ?? null,
+    sol_curve_status: solCurveStatus,
     evidence_completeness: completeness,
     unavailable_capabilities: [...EXPLICITLY_UNAVAILABLE_CAPABILITIES],
     scientific_records: dedupeScientificRecords(records),
@@ -695,6 +737,7 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
     raw_route_evaluation: input.routeEvaluation,
     raw_geology_result: input.geologyResult,
     raw_ephem_result: input.ephemResult,
+    raw_sol_curve: input.solCurve ?? null,
   }
 }
 
@@ -830,6 +873,9 @@ export function formatMissionBriefingMarkdown(
           `- Note: ${ctx.solar_ephemeris.disclaimer}`,
         ].join('\n')
       : '- Unavailable (Mars24 ephemeris has not been computed yet; Earth–Mars distance & light time are not computed).',
+    ...(ctx.sol_curve
+      ? formatSolCurveBriefingLines(ctx.sol_curve, ctx.sol_curve_status === 'stale')
+      : ['- Sol Elevation Curve: Not computed yet (on-demand via /api/v1/environment/ephemeris/sol-curve).']),
     '',
     '## 6. Evidence Completeness & Provenance',
     ...ctx.evidence_completeness.map(
@@ -850,9 +896,17 @@ export function formatMissionBriefingMarkdown(
       `- Solar & Seasonality: ${options.environmentProfile.seasonAndSolarNote}`,
       `- Dust & Atmosphere: ${options.environmentProfile.dustContext}`,
       `- Communications: ${options.environmentProfile.commGeometryNote}`,
-      ...options.environmentProfile.factors.map(
-        (f) => `- **${f.parameter}** [${f.classification}]: ${f.value} (${f.source})`,
-      ),
+      ...options.environmentProfile.factors.map((f) => {
+        const prov = resolveEnvironmentalProvenance(options.environmentProfile!.regionId, f.parameter)
+        const canonicalPart = prov.canonicalEvidenceCategory
+          ? ` · ${EVIDENCE_CATEGORY_LABELS[prov.canonicalEvidenceCategory]}`
+          : ''
+        const lightTimeDisclosure =
+          prov.provenanceClass === 'orbital_geometry_reference_range'
+            ? ' — Static orbital range only; instantaneous Mars24 Earth–Mars distance & light time remain unavailable_not_computed.'
+            : ''
+        return `- **${f.parameter}** [${f.classification} · ${prov.label} (\`${prov.provenanceClass}\`)${canonicalPart}]: ${f.value} (${f.source})${lightTimeDisclosure}`
+      }),
     )
   }
 
@@ -885,14 +939,16 @@ export interface MissionBriefingJsonPayload {
   routeEvaluation: RouteEvaluationResult | null
   geologyResult: GeologyIdentifyResult | null
   ephemResult: MarsEphemerisResult | null
+  solCurve: MarsSolCurveResult | null
   environment: MarsRegionConfig['environmentProfile']
+  environmentalProvenance: ResolvedBriefingEnvironmentalProvenance[]
   evaAssumptions: EvaBriefingAssumptions | null
   evidenceCompleteness: EvidenceCompletenessEntry[]
   unavailableCapabilities: string[]
   scientificRecords: ScientificEvidenceRecord[]
   missionContext: Omit<
     UnifiedMissionContext,
-    'raw_route_evaluation' | 'raw_geology_result' | 'raw_ephem_result'
+    'raw_route_evaluation' | 'raw_geology_result' | 'raw_ephem_result' | 'raw_sol_curve'
   >
   generatedAt: string
 }
@@ -902,7 +958,27 @@ export function buildMissionBriefingJson(
   environment: MarsRegionConfig['environmentProfile'],
   waypoints: BriefingWaypoint[],
 ): MissionBriefingJsonPayload {
-  const { raw_route_evaluation: _r, raw_geology_result: _g, raw_ephem_result: _e, ...slimContext } = ctx
+  const {
+    raw_route_evaluation: _r,
+    raw_geology_result: _g,
+    raw_ephem_result: _e,
+    raw_sol_curve: _sc,
+    ...slimContext
+  } = ctx
+  const environmentalProvenance: ResolvedBriefingEnvironmentalProvenance[] = environment.factors.map((f) => {
+    const prov = resolveEnvironmentalProvenance(environment.regionId, f.parameter)
+    return {
+      parameter: f.parameter,
+      legacyClassification: f.classification,
+      provenanceClass: prov.provenanceClass,
+      provenanceLabel: prov.label,
+      canonicalEvidenceCategory: prov.canonicalEvidenceCategory,
+      canonicalEvidenceLabel: prov.canonicalEvidenceCategory
+        ? EVIDENCE_CATEGORY_LABELS[prov.canonicalEvidenceCategory]
+        : null,
+      rationale: prov.rationale,
+    }
+  })
   return {
     schemaVersion: ctx.schema_version,
     region: ctx.region.id,
@@ -910,7 +986,9 @@ export function buildMissionBriefingJson(
     routeEvaluation: ctx.raw_route_evaluation,
     geologyResult: ctx.raw_geology_result,
     ephemResult: ctx.raw_ephem_result,
+    solCurve: ctx.raw_sol_curve,
     environment,
+    environmentalProvenance,
     evaAssumptions: ctx.eva_assumptions,
     evidenceCompleteness: ctx.evidence_completeness,
     unavailableCapabilities: ctx.unavailable_capabilities,
