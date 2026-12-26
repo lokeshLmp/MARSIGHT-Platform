@@ -55,7 +55,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #d8a56c;
+  background: var(--amber);
 }
 
 .globe-status.ready i {
@@ -155,7 +155,7 @@
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  border: 2px solid rgba(242, 117, 84, 0.18);
+  border: 2px solid var(--accent-soft);
   border-top-color: var(--accent);
   animation: mars-spin 0.9s linear infinite;
 }
@@ -170,9 +170,9 @@
   margin-top: 6px;
   min-height: 34px;
   padding: 0 14px;
-  border: 1px solid rgba(242, 117, 84, 0.55);
+  border: 1px solid var(--accent-line);
   border-radius: 6px;
-  background: rgba(242, 117, 84, 0.14);
+  background: var(--accent-soft);
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
@@ -181,7 +181,7 @@
 }
 
 .globe-retry-btn:hover {
-  background: rgba(242, 117, 84, 0.24);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
   border-color: var(--accent);
 }
 
@@ -215,7 +215,7 @@
 .hud-level-badge {
   padding: 1px 5px;
   border-radius: 3px;
-  background: rgba(242, 117, 84, 0.16);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 650;
   letter-spacing: 0.06em;
@@ -230,9 +230,9 @@
 .globe-layer-notice {
   margin: 0 0 8px;
   padding: 5px 9px;
-  border: 1px solid rgba(216, 165, 108, 0.45);
+  border: 1px solid var(--amber-line);
   border-radius: 5px;
-  background: rgba(216, 165, 108, 0.1);
+  background: var(--amber-soft);
   color: var(--amber);
   font-size: 11px;
   line-height: 1.4;
@@ -246,6 +246,7 @@
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--panel);
+  box-shadow: var(--shadow-soft);
 }
 
 .globe-controls button {
@@ -269,7 +270,7 @@
 
 .globe-controls button[aria-pressed="true"] {
   color: var(--accent);
-  background: rgba(242, 117, 84, 0.14);
+  background: var(--accent-soft);
 }
 
 .globe-layer-pills {
@@ -286,8 +287,9 @@
 }
 
 .globe-controls .globe-layer-pill.selected {
-  background: rgba(242, 117, 84, 0.18);
+  background: var(--accent-soft);
   color: var(--accent);
+  font-weight: 650;
 }
 
 .globe-controls .globe-expand-btn {
@@ -781,14 +783,14 @@
 
 .sti-badge.is-observed {
   color: var(--green);
-  border-color: rgba(78, 201, 160, 0.45);
-  background: rgba(78, 201, 160, 0.1);
+  border-color: var(--green-line);
+  background: var(--green-soft);
 }
 
 .sti-badge.is-candidate {
   color: var(--amber);
-  border-color: rgba(226, 164, 91, 0.45);
-  background: rgba(226, 164, 91, 0.1);
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
 }
 
 .sti-badge.is-in-route {
@@ -1002,7 +1004,7 @@
 }
 
 .sti-links a {
-  color: var(--accent, #f27554);
+  color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -1026,8 +1028,8 @@
 
 .sti-callout.is-warn {
   color: var(--amber);
-  border-color: rgba(226, 164, 91, 0.45);
-  background: rgba(226, 164, 91, 0.08);
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
 }
 
 .sti-callout.is-error {
