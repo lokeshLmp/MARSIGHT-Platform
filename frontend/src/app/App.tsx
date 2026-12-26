@@ -203,6 +203,10 @@ export function App() {
     const root = document.documentElement
     root.dataset.theme = theme
     root.style.colorScheme = theme
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]')
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', theme === 'light' ? '#f1ede5' : '#070a10')
+    }
     try {
       localStorage.setItem('marsight-theme', theme)
     } catch {

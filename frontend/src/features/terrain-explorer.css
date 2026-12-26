@@ -39,9 +39,9 @@
   align-items: center;
   max-width: 100%;
   padding: 5px 9px;
-  border: 1px solid rgba(226, 164, 91, 0.38);
+  border: 1px solid var(--amber-line);
   border-radius: 5px;
-  background: rgba(226, 164, 91, 0.1);
+  background: var(--amber-soft);
   color: var(--amber);
   font-size: 10px;
   font-weight: 700;
@@ -54,9 +54,9 @@
   align-items: center;
   max-width: 100%;
   padding: 5px 9px;
-  border: 1px solid rgba(115, 198, 163, 0.38);
+  border: 1px solid var(--green-line);
   border-radius: 5px;
-  background: rgba(115, 198, 163, 0.1);
+  background: var(--green-soft);
   color: var(--green);
   font-size: 10px;
   font-weight: 700;
@@ -362,7 +362,7 @@
 .profile-form button {
   height: 36px;
   padding: 0 14px;
-  border: 1px solid rgba(242, 117, 84, 0.55);
+  border: 1px solid var(--accent-line);
   border-radius: 5px;
   background: var(--accent-soft);
   color: var(--text);
@@ -471,9 +471,10 @@
 .terrain-assistant {
   margin: 18px 0;
   padding: 18px;
-  border: 1px solid rgba(226, 164, 91, 0.34);
+  border: 1px solid var(--amber-line);
   border-radius: 9px;
-  background: linear-gradient(115deg, rgba(226, 164, 91, 0.06), var(--panel));
+  background: linear-gradient(115deg, var(--amber-soft), var(--panel));
+  box-shadow: var(--shadow-soft);
   color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
@@ -488,7 +489,7 @@
 
 .assistant-pill {
   padding: 5px 9px;
-  border: 1px solid rgba(226, 164, 91, 0.38);
+  border: 1px solid var(--amber-line);
   border-radius: 5px;
   color: var(--amber);
   font-size: 10px;
@@ -531,7 +532,7 @@
   border: 1px solid var(--accent);
   border-radius: 6px;
   background: var(--accent);
-  color: #1c1411;
+  color: var(--accent-contrast);
   font-size: 12.5px;
   font-weight: 650;
   cursor: pointer;
@@ -550,10 +551,10 @@
 .assistant-error {
   margin: 10px 0 0;
   padding: 10px 12px;
-  border: 1px solid rgba(242, 117, 84, 0.4);
+  border: 1px solid var(--accent-line);
   border-radius: 6px;
   color: var(--text) !important;
-  background: rgba(242, 117, 84, 0.08);
+  background: var(--accent-soft);
   font-size: 12.5px;
 }
 
@@ -612,9 +613,10 @@
 .verified-dtm {
   margin: 18px 0 0;
   padding: 18px;
-  border: 1px solid rgba(116, 169, 200, 0.34);
+  border: 1px solid var(--cool-line);
   border-radius: 9px;
-  background: linear-gradient(115deg, rgba(116, 169, 200, 0.06), var(--panel));
+  background: linear-gradient(115deg, var(--cool-soft), var(--panel));
+  box-shadow: var(--shadow-soft);
 }
 
 .verified-dtm-heading {
@@ -638,7 +640,7 @@
 
 .verified-pill {
   padding: 5px 9px;
-  border: 1px solid rgba(116, 169, 200, 0.38);
+  border: 1px solid var(--cool-line);
   border-radius: 5px;
   color: var(--cool);
   font-size: 11px;

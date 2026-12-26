@@ -106,13 +106,13 @@
 }
 
 :root[data-theme="light"] .sol-curve-badge.is-warn {
-  border-color: #8a5210;
-  color: #7c480c;
-  background: rgba(179, 115, 39, 0.08);
+  border-color: var(--amber-line);
+  color: var(--amber);
+  background: var(--amber-soft);
 }
 
 :root[data-theme="light"] .sol-curve-horizon {
-  stroke: #8a5210;
+  stroke: var(--amber);
 }
 
 .sol-curve-callout {

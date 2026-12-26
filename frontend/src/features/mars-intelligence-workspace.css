@@ -74,7 +74,7 @@
 }
 
 .intel-provider-badge.enabled {
-  border-color: rgba(115, 198, 163, 0.45);
+  border-color: var(--green-line);
   color: var(--green);
 }
 
@@ -110,9 +110,9 @@
   gap: 14px;
   flex-wrap: wrap;
   padding: 12px 15px;
-  border: 1px solid rgba(242, 117, 84, 0.45);
+  border: 1px solid var(--accent-line);
   border-radius: 8px;
-  background: rgba(242, 117, 84, 0.08);
+  background: var(--accent-soft);
 }
 
 .intel-offline-banner p {
@@ -153,7 +153,7 @@
 .intel-ctx-pill {
   padding: 2px 7px;
   border-radius: 4px;
-  border: 1px solid rgba(242, 117, 84, 0.4);
+  border: 1px solid var(--accent-line);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 10px;
@@ -406,8 +406,8 @@
 }
 
 .intel-msg-error {
-  border-color: rgba(242, 117, 84, 0.5);
-  background: rgba(242, 117, 84, 0.08);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
 }
 
 .intel-msg-error header {
@@ -585,7 +585,7 @@
 }
 
 .intel-subpanel.caution {
-  border-color: rgba(226, 164, 91, 0.35);
+  border-color: var(--amber-line);
 }
 
 .intel-subpanel h3 {
@@ -707,9 +707,9 @@
 
 .intel-next-steps button {
   padding: 5px 9px;
-  border: 1px solid rgba(116, 169, 200, 0.35);
+  border: 1px solid var(--cool-line);
   border-radius: 6px;
-  background: rgba(116, 169, 200, 0.08);
+  background: var(--cool-soft);
   color: var(--cool);
   font-size: 11.5px;
   text-align: left;
@@ -726,9 +726,9 @@
 
 .intel-streaming-box {
   padding: 13px 15px;
-  border: 1px solid rgba(116, 169, 200, 0.4);
+  border: 1px solid var(--cool-line);
   border-radius: 8px;
-  background: rgba(116, 169, 200, 0.06);
+  background: var(--cool-soft);
   display: grid;
   gap: 10px;
 }
@@ -950,26 +950,26 @@
 
 .ev-tag.ev-available {
   color: var(--green);
-  border-color: rgba(115, 198, 163, 0.42);
-  background: rgba(115, 198, 163, 0.12);
+  border-color: var(--green-line);
+  background: var(--green-soft);
 }
 
 .ev-tag.ev-partial {
   color: var(--amber);
-  border-color: rgba(226, 164, 91, 0.45);
-  background: rgba(226, 164, 91, 0.12);
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
 }
 
 .ev-tag.ev-error,
 .ev-tag.ev-stale {
   color: var(--accent);
-  border-color: rgba(242, 117, 84, 0.48);
-  background: rgba(242, 117, 84, 0.12);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
 }
 
 .ev-tag.ev-unavailable {
   color: var(--muted);
-  background: rgba(155, 163, 180, 0.1);
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
 }
 
 .mission-ctx-grid {
@@ -1060,8 +1060,8 @@
   margin: 0;
   padding: 7px 9px;
   border-radius: 6px;
-  border: 1px solid rgba(242, 117, 84, 0.48);
-  background: rgba(242, 117, 84, 0.09);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
   font-size: 11px;
   line-height: 1.45;
   color: var(--text);
@@ -1071,8 +1071,8 @@
   margin: 0;
   padding: 7px 9px;
   border-radius: 6px;
-  border: 1px solid rgba(226, 164, 91, 0.4);
-  background: rgba(226, 164, 91, 0.08);
+  border: 1px solid var(--amber-line);
+  background: var(--amber-soft);
   font-size: 11px;
   line-height: 1.45;
   color: var(--text);
