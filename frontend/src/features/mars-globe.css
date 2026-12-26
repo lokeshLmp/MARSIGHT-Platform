@@ -16,6 +16,14 @@
   width: 100%;
 }
 
+@media (min-width: 1120px) {
+  .mars-globe.mode-map.is-active {
+    position: sticky;
+    top: 84px;
+    align-self: start;
+  }
+}
+
 .mars-globe.is-hidden {
   position: fixed;
   left: -10000px;
@@ -87,11 +95,33 @@
   position: absolute;
   inset: 0;
   opacity: 0;
-  transition: opacity 0.45s ease;
+  transform: scale(1.028);
+  transition: opacity 0.58s cubic-bezier(0.22, 1, 0.36, 1), transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
 }
 
 .cesium-host.is-ready {
   opacity: 1;
+  transform: scale(1);
+}
+
+/* Subtle surface-grounding shadow ONLY in Light Mode so Mars feels physically seated on ivory */
+:root[data-theme="light"] .mars-globe.mode-overview .globe-stage::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  width: 58%;
+  height: 18px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(58, 38, 22, 0.14) 0%, rgba(58, 38, 22, 0.04) 55%, transparent 78%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cesium-host {
+  z-index: 1;
 }
 
 .cesium-host .cesium-viewer,
@@ -336,6 +366,12 @@
   text-underline-offset: 2px;
 }
 
+.globe-visual-note {
+  color: var(--faint);
+  font-style: italic;
+  cursor: help;
+}
+
 .globe-stage.fallback .cesium-host {
   opacity: 0;
 }
@@ -400,6 +436,12 @@
 @media (prefers-reduced-motion: reduce) {
   .globe-spinner {
     animation: none;
+  }
+
+  .cesium-host,
+  .cesium-host.is-ready {
+    transform: none;
+    transition: none;
   }
 }
 

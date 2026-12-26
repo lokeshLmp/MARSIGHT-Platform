@@ -7,6 +7,8 @@ import {
   Color,
   DirectionalLight,
   DistanceDisplayCondition,
+  DynamicAtmosphereLightingType,
+  EasingFunction,
   Ellipsoid,
   Entity,
   GeographicTilingScheme,
@@ -20,6 +22,7 @@ import {
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
   SingleTileImageryProvider,
+  SkyAtmosphere,
   UrlTemplateImageryProvider,
   Viewer,
 } from 'cesium'
@@ -56,6 +59,19 @@ import {
   type RouteDtmTransitionMarker,
   type RouteGapMarker,
 } from './routeCoverageGeometry'
+import {
+  ARTISTIC_LIGHTING_DISCLOSURE,
+  CAMERA_CHOREOGRAPHY,
+  MARS_ATMOSPHERE_DISCLOSURE,
+  createFlightController,
+  getImageryVisualTuning,
+  getMarsAtmosphereProfile,
+  getMarsLightingProfile,
+  lerpNumber,
+  resolveFlightDuration,
+  type GlobeViewMode,
+  type VisualTheme,
+} from './marsVisualConfig'
 import type { RouteEvaluationResult } from './terrainApi'
 import './mars-globe.css'
 
@@ -205,6 +221,7 @@ export type MarsLandmark = {
 export type MarsGlobeProps = {
   mode: 'overview' | 'map'
   active: boolean
+  theme?: VisualTheme
   basemapLayer?: MarsBasemapLayerId
   onBasemapLayerChange?: (layer: MarsBasemapLayerId) => void
   explorationMode?: ExplorationMode
@@ -296,9 +313,70 @@ function buildProvider(def: MarsLayerDefinition): UrlTemplateImageryProvider {
   })
 }
 
+function applyMarsAtmosphere(viewer: Viewer, theme: VisualTheme, mode: GlobeViewMode): void {
+  if (viewer.isDestroyed()) return
+  const profile = getMarsAtmosphereProfile(theme, mode)
+  const scene = viewer.scene
+  const sky = scene.skyAtmosphere
+  if (sky) {
+    sky.show = profile.show
+    sky.atmosphereLightIntensity = profile.lightIntensity
+    Cartesian3.fromElements(
+      profile.rayleighCoefficient[0],
+      profile.rayleighCoefficient[1],
+      profile.rayleighCoefficient[2],
+      sky.atmosphereRayleighCoefficient,
+    )
+    Cartesian3.fromElements(
+      profile.mieCoefficient[0],
+      profile.mieCoefficient[1],
+      profile.mieCoefficient[2],
+      sky.atmosphereMieCoefficient,
+    )
+    sky.atmosphereRayleighScaleHeight = profile.rayleighScaleHeight
+    sky.atmosphereMieScaleHeight = profile.mieScaleHeight
+    sky.atmosphereMieAnisotropy = profile.mieAnisotropy
+    sky.hueShift = profile.hueShift
+    sky.saturationShift = profile.saturationShift
+    sky.brightnessShift = profile.brightnessShift
+  }
+
+  const globe = scene.globe
+  if (globe) {
+    globe.showGroundAtmosphere = profile.showGroundAtmosphere
+    globe.dynamicAtmosphereLighting = true
+    globe.dynamicAtmosphereLightingFromSun = false
+    globe.atmosphereLightIntensity = profile.groundLightIntensity
+    Cartesian3.fromElements(
+      profile.rayleighCoefficient[0],
+      profile.rayleighCoefficient[1],
+      profile.rayleighCoefficient[2],
+      globe.atmosphereRayleighCoefficient,
+    )
+    Cartesian3.fromElements(
+      profile.mieCoefficient[0],
+      profile.mieCoefficient[1],
+      profile.mieCoefficient[2],
+      globe.atmosphereMieCoefficient,
+    )
+    globe.atmosphereRayleighScaleHeight = profile.rayleighScaleHeight
+    globe.atmosphereMieScaleHeight = profile.mieScaleHeight
+    globe.atmosphereMieAnisotropy = profile.mieAnisotropy
+    globe.atmosphereHueShift = profile.hueShift
+    globe.atmosphereSaturationShift = profile.saturationShift
+    globe.atmosphereBrightnessShift = profile.brightnessShift
+  }
+
+  if (scene.atmosphere) {
+    scene.atmosphere.dynamicLighting = DynamicAtmosphereLightingType.SCENE_LIGHT
+    scene.atmosphere.lightIntensity = profile.groundLightIntensity
+  }
+}
+
 export function MarsGlobe({
   mode,
   active,
+  theme = 'dark',
   basemapLayer = 'viking_vis',
   onBasemapLayerChange,
   explorationMode = 'auto',
@@ -335,6 +413,12 @@ export function MarsGlobe({
   const layerMapRef = useRef<Map<AnyMarsLayerId, ImageryLayer>>(new Map())
   const layerErrorTrackerRef = useRef(createLayerErrorTracker(4))
   const cogOverlayLayerRef = useRef<{ key: string; layer: ImageryLayer } | null>(null)
+  const layerFadeRafsRef = useRef<Map<AnyMarsLayerId, number>>(new Map())
+  const flightControllerRef = useRef(createFlightController())
+  const hasPerformedRevealRef = useRef(false)
+  const userInteractedBeforeRevealRef = useRef(false)
+  const themeRef = useRef<VisualTheme>(theme)
+  themeRef.current = theme
   const overlayEntitiesRef = useRef<Entity[]>([])
   const routeEntitiesRef = useRef<Entity[]>([])
   const hoveredFootprintIdRef = useRef<string | null>(null)
@@ -432,32 +516,64 @@ export function MarsGlobe({
     })
   }, [explorationLevel, cameraAltitudeKm, layerStack, layerWarning])
 
-  // Update zoom limits and framing when switching between Overview and Mars Map
+  // Update Mars atmosphere scattering smoothly when Dark/Light theme or view mode changes
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed()) return
+    applyMarsAtmosphere(viewer, theme, mode)
+  }, [theme, mode])
+
+  // Update zoom limits and smooth camera choreography when switching between Overview and Mars Map
   useEffect(() => {
     const viewer = viewerRef.current
     if (!active) return
     if (viewer && !viewer.isDestroyed()) {
       const controller = viewer.scene.screenSpaceCameraController
       controller.minimumZoomDistance =
-        mode === 'map' ? 1_500 : MARS_ELLIPSOID.maximumRadius * 0.22
+        mode === 'map'
+          ? CAMERA_CHOREOGRAPHY.mapMinZoomMeters
+          : MARS_ELLIPSOID.maximumRadius * CAMERA_CHOREOGRAPHY.overviewMinZoomFactor
 
       if (mode === 'overview' && wasInMapRef.current) {
         wasInMapRef.current = false
         levelRef.current = 'L1'
         setExplorationLevel('L1')
-        viewer.camera.setView({
-          destination: Cartesian3.fromDegrees(
-            DEFAULT_CAMERA_LON_DEG,
-            DEFAULT_CAMERA_LAT_DEG,
-            DEFAULT_CAMERA_HEIGHT_M,
-            MARS_ELLIPSOID,
-          ),
-          orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
-        })
+        const duration = resolveFlightDuration('mode_transition', reducedMotion())
+        viewer.camera.cancelFlight()
+        const flightToken = flightControllerRef.current.begin()
+        if (duration === 0) {
+          viewer.camera.setView({
+            destination: Cartesian3.fromDegrees(
+              DEFAULT_CAMERA_LON_DEG,
+              DEFAULT_CAMERA_LAT_DEG,
+              DEFAULT_CAMERA_HEIGHT_M,
+              MARS_ELLIPSOID,
+            ),
+            orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+          })
+        } else {
+          viewer.camera.flyTo({
+            destination: Cartesian3.fromDegrees(
+              DEFAULT_CAMERA_LON_DEG,
+              DEFAULT_CAMERA_LAT_DEG,
+              DEFAULT_CAMERA_HEIGHT_M,
+              MARS_ELLIPSOID,
+            ),
+            orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+            duration,
+            easingFunction: EasingFunction.CUBIC_IN_OUT,
+            complete: () => {
+              if (!flightControllerRef.current.isCurrent(flightToken)) return
+            },
+          })
+        }
       } else if (mode === 'map') {
         const shouldFlyToTarget = !wasInMapRef.current && focusTargetRef.current
         wasInMapRef.current = true
         if (shouldFlyToTarget && focusTargetRef.current) {
+          const duration = resolveFlightDuration('region_focus', reducedMotion())
+          viewer.camera.cancelFlight()
+          const flightToken = flightControllerRef.current.begin()
           viewer.camera.flyTo({
             destination: Cartesian3.fromDegrees(
               focusTargetRef.current.lonDeg,
@@ -466,7 +582,11 @@ export function MarsGlobe({
               MARS_ELLIPSOID,
             ),
             orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
-            duration: reducedMotion() ? 0 : 1.0,
+            duration,
+            easingFunction: EasingFunction.CUBIC_OUT,
+            complete: () => {
+              if (!flightControllerRef.current.isCurrent(flightToken)) return
+            },
           })
         }
       }
@@ -524,14 +644,20 @@ export function MarsGlobe({
     }
 
     try {
+      const isCoarsePointer =
+        typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
       const marsGlobe = new Globe(MARS_ELLIPSOID)
-      marsGlobe.baseColor = Color.fromCssColorString('#23130f')
+      marsGlobe.baseColor = Color.fromCssColorString('#1e110d')
       marsGlobe.enableLighting = true
-      marsGlobe.dynamicAtmosphereLighting = false
-      marsGlobe.showGroundAtmosphere = false
+      marsGlobe.dynamicAtmosphereLighting = true
+      marsGlobe.dynamicAtmosphereLightingFromSun = false
+      marsGlobe.showGroundAtmosphere = true
       marsGlobe.preloadAncestors = true
       marsGlobe.preloadSiblings = true
-      marsGlobe.maximumScreenSpaceError = 1.5
+      marsGlobe.maximumScreenSpaceError = isCoarsePointer ? 2.0 : 1.5
+
+      const marsAtmosphere = new SkyAtmosphere(MARS_ELLIPSOID)
+      marsAtmosphere.perFragmentAtmosphere = !isCoarsePointer
 
       viewer = new Viewer(container, {
         animation: false,
@@ -543,13 +669,13 @@ export function MarsGlobe({
         globe: marsGlobe,
         homeButton: false,
         infoBox: false,
-        msaaSamples: 4,
+        msaaSamples: isCoarsePointer ? 2 : 4,
         navigationHelpButton: false,
         requestRenderMode: false,
         scene3DOnly: true,
         sceneModePicker: false,
         selectionIndicator: false,
-        skyAtmosphere: false,
+        skyAtmosphere: marsAtmosphere,
         skyBox: false,
         timeline: false,
         useBrowserRecommendedResolution: false,
@@ -558,20 +684,31 @@ export function MarsGlobe({
 
       const activeViewer = viewer
       viewerRef.current = activeViewer
-      activeViewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 2)
+      activeViewer.resolutionScale = Math.min(window.devicePixelRatio || 1, isCoarsePointer ? 1.5 : 2)
       activeViewer.scene.backgroundColor = Color.TRANSPARENT
       activeViewer.camera.constrainedAxis = Cartesian3.UNIT_Z
+      applyMarsAtmosphere(activeViewer, themeRef.current, modeRef.current)
+
+      const initialLighting = getMarsLightingProfile(modeRef.current)
+      let currentAzimuthOffset = initialLighting.azimuthOffsetRad
+      let currentZOffset = initialLighting.zOffset
+      let currentIntensity = initialLighting.intensity
+      let currentLightR = initialLighting.colorRgb[0]
+      let currentLightG = initialLighting.colorRgb[1]
+      let currentLightB = initialLighting.colorRgb[2]
 
       const directionalLight = new DirectionalLight({
-        direction: Cartesian3.normalize(new Cartesian3(-0.6, -0.7, 0.38), new Cartesian3()),
-        color: new Color(1.0, 0.96, 0.92, 1.0),
-        intensity: 2.35,
+        direction: Cartesian3.normalize(new Cartesian3(-0.6, -0.7, 0.34), new Cartesian3()),
+        color: new Color(currentLightR, currentLightG, currentLightB, 1.0),
+        intensity: currentIntensity,
       })
       activeViewer.scene.light = directionalLight
 
       const controller = activeViewer.scene.screenSpaceCameraController
       controller.minimumZoomDistance =
-        modeRef.current === 'map' ? 1_500 : MARS_ELLIPSOID.maximumRadius * 0.22
+        modeRef.current === 'map'
+          ? CAMERA_CHOREOGRAPHY.mapMinZoomMeters
+          : MARS_ELLIPSOID.maximumRadius * CAMERA_CHOREOGRAPHY.overviewMinZoomFactor
       controller.maximumZoomDistance = MARS_ELLIPSOID.maximumRadius * 5.2
       controller.enableTilt = true
       controller.enableLook = false
@@ -586,18 +723,27 @@ export function MarsGlobe({
       })
       layerErrorUnsubscribers.push(unsubBaseErr)
 
+      const baseTuning = getImageryVisualTuning('viking_vis', modeRef.current)
       const baseLayer = activeViewer.imageryLayers.addImageryProvider(baseProvider)
-      baseLayer.brightness = 1.24
-      baseLayer.contrast = 1.06
-      baseLayer.gamma = 1.08
+      baseLayer.brightness = baseTuning.brightness
+      baseLayer.contrast = baseTuning.contrast
+      baseLayer.gamma = baseTuning.gamma
+      baseLayer.saturation = baseTuning.saturation
       layerMapRef.current.clear()
       layerMapRef.current.set('viking_vis', baseLayer)
 
+      const shouldAnimateReveal =
+        !hasPerformedRevealRef.current && modeRef.current === 'overview' && !reducedMotion()
+
       activeViewer.camera.setView({
         destination: Cartesian3.fromDegrees(
-          DEFAULT_CAMERA_LON_DEG,
+          shouldAnimateReveal
+            ? DEFAULT_CAMERA_LON_DEG + CAMERA_CHOREOGRAPHY.initialRevealLonOffsetDeg
+            : DEFAULT_CAMERA_LON_DEG,
           DEFAULT_CAMERA_LAT_DEG,
-          DEFAULT_CAMERA_HEIGHT_M,
+          shouldAnimateReveal
+            ? DEFAULT_CAMERA_HEIGHT_M * CAMERA_CHOREOGRAPHY.initialRevealDistanceFactor
+            : DEFAULT_CAMERA_HEIGHT_M,
           MARS_ELLIPSOID,
         ),
         orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
@@ -625,11 +771,40 @@ export function MarsGlobe({
           if (fallbackTimer) window.clearTimeout(fallbackTimer)
           setErrorReason(null)
           setStatus('ready')
+          if (
+            !hasPerformedRevealRef.current &&
+            !userInteractedBeforeRevealRef.current &&
+            modeRef.current === 'overview'
+          ) {
+            hasPerformedRevealRef.current = true
+            const revealDuration = resolveFlightDuration('initial_reveal', reducedMotion())
+            if (revealDuration > 0 && !activeViewer.isDestroyed()) {
+              const token = flightControllerRef.current.begin()
+              activeViewer.camera.flyTo({
+                destination: Cartesian3.fromDegrees(
+                  DEFAULT_CAMERA_LON_DEG,
+                  DEFAULT_CAMERA_LAT_DEG,
+                  DEFAULT_CAMERA_HEIGHT_M,
+                  MARS_ELLIPSOID,
+                ),
+                orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+                duration: revealDuration,
+                easingFunction: EasingFunction.CUBIC_OUT,
+                complete: () => {
+                  if (!flightControllerRef.current.isCurrent(token)) return
+                },
+              })
+            }
+          }
         }
       })
 
       const pauseTemporarily = () => {
         interacting = true
+        userInteractedBeforeRevealRef.current = true
+        hasPerformedRevealRef.current = true
+        flightControllerRef.current.cancel()
+        if (!activeViewer.isDestroyed()) activeViewer.camera.cancelFlight()
         if (resumeTimer) window.clearTimeout(resumeTimer)
       }
 
@@ -641,12 +816,27 @@ export function MarsGlobe({
       }
 
       const canvas = activeViewer.canvas
+      const onContextLost = (event: Event) => {
+        event.preventDefault()
+        if (!disposed) {
+          setErrorReason('WebGL graphics context was interrupted. Click retry to restore the 3D Mars globe.')
+          setStatus('fallback')
+        }
+      }
+      const onContextRestored = () => {
+        if (!disposed) {
+          setErrorReason(null)
+          setStatus('ready')
+        }
+      }
       const onPointerDown = () => pauseTemporarily()
       const onPointerUp = () => scheduleResume()
       const onWheel = () => {
         pauseTemporarily()
         scheduleResume()
       }
+      canvas.addEventListener('webglcontextlost', onContextLost, false)
+      canvas.addEventListener('webglcontextrestored', onContextRestored, false)
       canvas.addEventListener('pointerdown', onPointerDown)
       canvas.addEventListener('wheel', onWheel, { passive: true })
       window.addEventListener('pointerup', onPointerUp)
@@ -790,17 +980,30 @@ export function MarsGlobe({
           activeViewer.camera.rotateRight(seconds * AUTO_ROTATE_RAD_PER_SEC)
         }
 
+        // Smoothly interpolate artistic presentation lighting between Overview (3/4 terminator) and Map (balanced survey)
+        const targetLighting = getMarsLightingProfile(modeRef.current)
+        const blendFactor = reducedMotion() ? 1 : Math.min(1, seconds * 4.5)
+        currentAzimuthOffset = lerpNumber(currentAzimuthOffset, targetLighting.azimuthOffsetRad, blendFactor)
+        currentZOffset = lerpNumber(currentZOffset, targetLighting.zOffset, blendFactor)
+        currentIntensity = lerpNumber(currentIntensity, targetLighting.intensity, blendFactor)
+        currentLightR = lerpNumber(currentLightR, targetLighting.colorRgb[0], blendFactor)
+        currentLightG = lerpNumber(currentLightG, targetLighting.colorRgb[1], blendFactor)
+        currentLightB = lerpNumber(currentLightB, targetLighting.colorRgb[2], blendFactor)
+
         const camPos = activeViewer.camera.positionWC
         Cartesian3.normalize(camPos, lightPositionScratch)
-        const angle = -0.52
-        const cosA = Math.cos(angle)
-        const sinA = Math.sin(angle)
+        const cosA = Math.cos(currentAzimuthOffset)
+        const sinA = Math.sin(currentAzimuthOffset)
         const sx = lightPositionScratch.x * cosA - lightPositionScratch.y * sinA
         const sy = lightPositionScratch.x * sinA + lightPositionScratch.y * cosA
-        const sz = lightPositionScratch.z + 0.34
+        const sz = lightPositionScratch.z + currentZOffset
         Cartesian3.fromElements(-sx, -sy, -sz, lightDirection)
         Cartesian3.normalize(lightDirection, lightDirection)
         directionalLight.direction = lightDirection
+        directionalLight.intensity = currentIntensity
+        directionalLight.color.red = currentLightR
+        directionalLight.color.green = currentLightG
+        directionalLight.color.blue = currentLightB
 
         if (now - lastAltUpdate > 250) {
           lastAltUpdate = now
@@ -826,10 +1029,15 @@ export function MarsGlobe({
         removeMoveEnd()
         removePreRender()
         for (const unsub of layerErrorUnsubscribers) unsub()
+        canvas.removeEventListener('webglcontextlost', onContextLost)
+        canvas.removeEventListener('webglcontextrestored', onContextRestored)
         canvas.removeEventListener('pointerdown', onPointerDown)
         canvas.removeEventListener('wheel', onWheel)
         window.removeEventListener('pointerup', onPointerUp)
         window.removeEventListener('pointercancel', onPointerUp)
+        for (const raf of layerFadeRafsRef.current.values()) window.cancelAnimationFrame(raf)
+        layerFadeRafsRef.current.clear()
+        flightControllerRef.current.cancel()
         if (resumeTimer) window.clearTimeout(resumeTimer)
         if (fallbackTimer) window.clearTimeout(fallbackTimer)
         if (viewportDebounceTimer) window.clearTimeout(viewportDebounceTimer)
@@ -872,16 +1080,58 @@ export function MarsGlobe({
           })
           errorTracker.attach(id, unsub)
         }
+        const tuning = getImageryVisualTuning(id, mode)
         layer = viewer.imageryLayers.addImageryProvider(provider)
-        layer.brightness = id === 'mola_shade' || id === 'mola_hrsc_blend' ? 1.12 : 1.18
-        layer.contrast = id === 'mola_shade' || id === 'mola_hrsc_blend' ? 1.04 : 1.06
-        layer.gamma = 1.05
+        layer.brightness = tuning.brightness
+        layer.contrast = tuning.contrast
+        layer.gamma = tuning.gamma
+        layer.saturation = tuning.saturation
         map.set(id, layer)
       }
 
       if (layer) {
-        layer.show = shouldShow && !errorTracker.isSuppressed(id)
-        layer.alpha = id === GEOLOGY_OVERLAY_LAYER.id ? Math.max(0.1, Math.min(1, geologyAlpha)) : (def.defaultAlpha ?? 1.0)
+        const tuning = getImageryVisualTuning(id, mode)
+        layer.brightness = tuning.brightness
+        layer.contrast = tuning.contrast
+        layer.gamma = tuning.gamma
+        layer.saturation = tuning.saturation
+
+        const wasVisible = layer.show
+        const willBeVisible = shouldShow && !errorTracker.isSuppressed(id)
+        const targetAlpha =
+          id === GEOLOGY_OVERLAY_LAYER.id ? Math.max(0.1, Math.min(1, geologyAlpha)) : (def.defaultAlpha ?? 1.0)
+
+        const pendingRaf = layerFadeRafsRef.current.get(id)
+        if (pendingRaf) {
+          window.cancelAnimationFrame(pendingRaf)
+          layerFadeRafsRef.current.delete(id)
+        }
+
+        layer.show = willBeVisible
+        if (willBeVisible && !wasVisible && tuning.fadeInOnShow && !reducedMotion()) {
+          const startTime = performance.now()
+          const durationMs = CAMERA_CHOREOGRAPHY.layerFadeDurationMs
+          const fadeLayer = layer
+          fadeLayer.alpha = 0
+          const stepFade = (now: number) => {
+            if (viewer.isDestroyed() || !fadeLayer.show) {
+              layerFadeRafsRef.current.delete(id)
+              return
+            }
+            const progress = Math.min(1, (now - startTime) / durationMs)
+            // Ease-out cubic ramp for crisp, non-muddy basemap transitions
+            const eased = 1 - Math.pow(1 - progress, 3)
+            fadeLayer.alpha = targetAlpha * eased
+            if (progress < 1) {
+              layerFadeRafsRef.current.set(id, window.requestAnimationFrame(stepFade))
+            } else {
+              layerFadeRafsRef.current.delete(id)
+            }
+          }
+          layerFadeRafsRef.current.set(id, window.requestAnimationFrame(stepFade))
+        } else {
+          layer.alpha = targetAlpha
+        }
       }
     }
 
@@ -912,7 +1162,7 @@ export function MarsGlobe({
     if (!layerStack.orderedLayerIds.some((id) => errorTracker.isSuppressed(id))) {
       setLayerWarning(null)
     }
-  }, [layerStack, geologyAlpha])
+  }, [layerStack, geologyAlpha, mode])
 
   // Manage optional bounded COG preview overlay (SingleTileImageryProvider)
   useEffect(() => {
@@ -1108,8 +1358,8 @@ export function MarsGlobe({
           showBackground: true,
           backgroundColor: Color.fromCssColorString(isSelected ? '#122126' : '#0b0d13').withAlpha(isSelected ? 0.94 : 0.8),
           pixelOffset: new Cartesian2(0, isSelected ? -26 : 19),
-          // Declutter close-zoom labels vs WP1/WP2/WP3 and DTM transition markers
-          distanceDisplayCondition: new DistanceDisplayCondition(0, isSelected ? 1_600_000 : 420_000),
+          // Declutter close-zoom labels: keep selected label prominent; show unselected labels only at local zoom
+          distanceDisplayCondition: new DistanceDisplayCondition(0, isSelected ? 1_600_000 : 85_000),
         },
       })
       overlayEntitiesRef.current.push(targetEntity)
@@ -1345,10 +1595,14 @@ export function MarsGlobe({
     }
   }, [mode, routeOverlay, routeWaypoints, effectiveShowCoverage])
 
-  // Fly camera to focusTarget when triggered
+  // Fly camera to focusTarget when triggered with stale-flight cancellation
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || viewer.isDestroyed() || !focusTarget) return
+    hasPerformedRevealRef.current = true
+    viewer.camera.cancelFlight()
+    const flightToken = flightControllerRef.current.begin()
+    const duration = resolveFlightDuration('region_focus', reducedMotion())
     viewer.camera.flyTo({
       destination: Cartesian3.fromDegrees(
         focusTarget.lonDeg,
@@ -1357,7 +1611,11 @@ export function MarsGlobe({
         MARS_ELLIPSOID,
       ),
       orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
-      duration: reducedMotion() ? 0 : 1.35,
+      duration,
+      easingFunction: EasingFunction.CUBIC_IN_OUT,
+      complete: () => {
+        if (!flightControllerRef.current.isCurrent(flightToken)) return
+      },
     })
   }, [focusTarget])
 
@@ -1770,6 +2028,9 @@ export function MarsGlobe({
             Source ↗
           </a>
           {' · '}Ellipsoid 3,396.19 × 3,376.20 km
+          <span className="globe-visual-note" title={`${ARTISTIC_LIGHTING_DISCLOSURE}. ${MARS_ATMOSPHERE_DISCLOSURE}.`}>
+            {' · '}Illustrative atmosphere &amp; lighting
+          </span>
         </p>
         <div className="globe-instructions" aria-hidden="true">
           DRAG TO ROTATE <span>·</span> SCROLL TO ZOOM <span>·</span> CLICK TO SAMPLE
