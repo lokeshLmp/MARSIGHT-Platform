@@ -56,7 +56,7 @@
   color: var(--muted);
   font-size: 10px;
   letter-spacing: 0.1em;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .globe-status i {
@@ -681,6 +681,19 @@
   background: #187a5b;
 }
 
+:root[data-theme="light"] .route-cov-status.status-unevaluated i {
+  background: #a8542a;
+}
+
+:root[data-theme="light"] .route-cov-status.status-stale i,
+:root[data-theme="light"] .route-cov-status.status-error i {
+  background: #a86a0c;
+}
+
+:root[data-theme="light"] .route-cov-inspector {
+  border-top-color: rgba(14, 111, 132, 0.35);
+}
+
 :root[data-theme="light"] .route-cov-toggle.active {
   color: #187a5b;
   background: rgba(24, 122, 91, 0.1);
@@ -808,7 +821,7 @@
   margin-top: 14px;
   border: 1px solid var(--line-strong, var(--line));
   border-radius: 8px;
-  background: var(--surface, var(--bg-elevated));
+  background: var(--panel);
   padding: 14px;
   display: grid;
   gap: 12px;
@@ -1176,8 +1189,8 @@
 :root[data-theme="light"] .sti-badge.is-observed,
 :root[data-theme="light"] .sti-status.status-success,
 :root[data-theme="light"] .sti-ref-item.state-matched .sti-ref-state {
-  color: #187a5b;
-  border-color: rgba(24, 122, 91, 0.45);
+  color: var(--green);
+  border-color: rgba(29, 100, 71, 0.45);
 }
 
 :root[data-theme="light"] .sti-badge.is-candidate,
@@ -1192,9 +1205,9 @@
 
 :root[data-theme="light"] .sti-badge.is-in-route,
 :root[data-theme="light"] .target-pill.in-route {
-  color: #0e6f84;
-  border-color: rgba(14, 111, 132, 0.45);
-  background: rgba(14, 111, 132, 0.08);
+  color: #0a5c6e;
+  border-color: rgba(10, 92, 110, 0.45);
+  background: rgba(10, 92, 110, 0.08);
 }
 
 :root[data-theme="light"] .sti-status.status-error,

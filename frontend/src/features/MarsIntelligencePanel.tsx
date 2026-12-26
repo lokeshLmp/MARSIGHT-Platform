@@ -1133,7 +1133,12 @@ export function MarsIntelligencePanel({
                           Terrain
                         </button>
                       )}
-                      <button type="button" onClick={() => onInspectInCatalogue(bboxString)} title="Open in Data Catalogue">
+                      <button
+                        type="button"
+                        onClick={() => onInspectInCatalogue(bboxString)}
+                        title="Open in Data Catalogue"
+                        aria-label="Open in Data Catalogue"
+                      >
                         ↗
                       </button>
                     </div>

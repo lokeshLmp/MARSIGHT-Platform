@@ -1,4 +1,5 @@
 import type { MarsRegionConfig, RegionDtmRef } from '../shared/marsRegions'
+import type { DatasetsResponse } from './resourceCatalogueApi'
 import type {
   GeologyIdentifyResult,
   LegEvaluation,
@@ -117,6 +118,76 @@ export function isAbortError(error: unknown): boolean {
   if (error instanceof DOMException && error.name === 'AbortError') return true
   if (error instanceof Error && (error.name === 'AbortError' || /aborted/i.test(error.message))) return true
   return false
+}
+
+export function formatStacDataConfidenceLabel(
+  coverage: Pick<DatasetsResponse, 'items' | 'collections'> | null | undefined,
+): string {
+  if (!coverage) return 'Unchecked'
+  const hiriseCount = coverage.items.filter((i) => i.collection === 'mro_hirise_socet_dtms').length
+  const ctxCount = coverage.items.filter((i) => i.collection === 'mro_ctx_controlled_usgs_dtms').length
+  const collections = Array.isArray(coverage.collections) ? coverage.collections : []
+  const unavailableCount = collections.filter((c) => c.status === 'unavailable').length
+  const okCount = collections.filter((c) => c.status === 'ok').length
+  const hasTruncated = collections.some(
+    (c) => c.status === 'ok' && c.matched != null && c.matched > c.returned,
+  )
+  const hasUnavailable = unavailableCount > 0
+
+  if (hiriseCount > 0) {
+    if (hasUnavailable) return 'HiRISE metadata discovered (partial — source unavailable)'
+    if (hasTruncated) return 'HiRISE metadata discovered (truncated search)'
+    return 'High-res HiRISE metadata discovered'
+  }
+  if (ctxCount > 0) {
+    if (hasUnavailable) return 'Regional CTX metadata discovered (partial — source unavailable)'
+    if (hasTruncated) return 'Regional CTX metadata discovered (truncated search)'
+    return 'Regional CTX metadata discovered only'
+  }
+  if (collections.length === 0) {
+    return 'STAC discovery incomplete (no collection status reported)'
+  }
+  if (okCount === 0 && hasUnavailable) {
+    return 'STAC collections unavailable (discovery not completed)'
+  }
+  if (hasUnavailable && hasTruncated) {
+    return 'Incomplete STAC discovery (unavailable & truncated)'
+  }
+  if (hasUnavailable) {
+    return 'Incomplete STAC discovery (some collections unavailable)'
+  }
+  if (hasTruncated) {
+    return 'Incomplete STAC discovery (search truncated)'
+  }
+  return 'No HiRISE/CTX DTMs matched in queried bbox'
+}
+
+export interface PixelProfileCoords {
+  startCol: number
+  startRow: number
+  endCol: number
+  endRow: number
+}
+
+/**
+ * Returns pixel profile coordinates for `/api/assistant/terrain-summary` ONLY
+ * when a profile was actually computed in pixel mode with valid non-negative
+ * integer coordinates. Geographic profiles are intentionally omitted rather than
+ * substituting misleading default pixel coordinates.
+ */
+export function buildTerrainExplanationProfileInput(params: {
+  hasProfile: boolean
+  profileSource: 'geo' | 'pixel' | null
+  pixelCoords: PixelProfileCoords | null
+}): PixelProfileCoords | undefined {
+  if (!params.hasProfile || params.profileSource !== 'pixel' || !params.pixelCoords) {
+    return undefined
+  }
+  const { startCol, startRow, endCol, endRow } = params.pixelCoords
+  if (![startCol, startRow, endCol, endRow].every((v) => Number.isInteger(v) && v >= 0)) {
+    return undefined
+  }
+  return { startCol, startRow, endCol, endRow }
 }
 
 export interface RequestSequence {

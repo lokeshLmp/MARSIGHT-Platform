@@ -488,13 +488,15 @@
 }
 
 .assistant-pill {
+  max-width: 100%;
   padding: 5px 9px;
   border: 1px solid var(--amber-line);
   border-radius: 5px;
   color: var(--amber);
   font-size: 10px;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .assistant-intro {

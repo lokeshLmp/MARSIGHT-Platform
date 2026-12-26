@@ -32,6 +32,7 @@ import {
   formatLegDtmLabel,
   formatMeasuredEffortDisplay,
   formatStacCandidateStatLine,
+  formatStacDataConfidenceLabel,
   getBriefingDtmLine,
   getDistinctEvaluationDtms,
   getScopedTerrainWindow,
@@ -120,10 +121,10 @@ function RouteElevationChart({ evaluation }: { evaluation: RouteEvaluationResult
   return (
     <div className="route-profile-box">
       <svg viewBox="0 0 600 162" className="route-profile-svg" role="img" aria-label="Evaluated route elevation transect">
-        <line x1="48" y1="24" x2="580" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
-        <line x1="48" y1="80" x2="580" y2="80" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
-        <line x1="48" y1="136" x2="580" y2="136" stroke="rgba(255,255,255,0.14)" />
-        <line x1="48" y1="24" x2="48" y2="136" stroke="rgba(255,255,255,0.14)" />
+        <line x1="48" y1="24" x2="580" y2="24" stroke="var(--line)" strokeDasharray="3 3" />
+        <line x1="48" y1="80" x2="580" y2="80" stroke="var(--line)" strokeDasharray="3 3" />
+        <line x1="48" y1="136" x2="580" y2="136" stroke="var(--line-strong)" />
+        <line x1="48" y1="24" x2="48" y2="136" stroke="var(--line-strong)" />
         <text x="4" y="28" fill="var(--faint)" fontSize="10">{maxE.toFixed(0)}m</text>
         <text x="4" y="84" fill="var(--faint)" fontSize="10">{((minE + maxE) / 2).toFixed(0)}m</text>
         <text x="4" y="138" fill="var(--faint)" fontSize="10">{minE.toFixed(0)}m</text>
@@ -642,13 +643,7 @@ export function MissionPlanner({
 
   const hiriseCount = coverage?.items.filter((i) => i.collection === 'mro_hirise_socet_dtms').length ?? 0
   const ctxCount = coverage?.items.filter((i) => i.collection === 'mro_ctx_controlled_usgs_dtms').length ?? 0
-  const dataConfidenceLabel = !coverage
-    ? 'Unchecked'
-    : hiriseCount > 0
-      ? 'High-res HiRISE metadata discovered'
-      : ctxCount > 0
-        ? 'Regional CTX metadata discovered only'
-        : 'No HiRISE/CTX DTMs discovered in STAC'
+  const dataConfidenceLabel = useMemo(() => formatStacDataConfidenceLabel(coverage), [coverage])
 
   const distinctRouteDtms = useMemo(() => getDistinctEvaluationDtms(routeEvaluation), [routeEvaluation])
 
@@ -1215,8 +1210,29 @@ export function MissionPlanner({
             <div className="coverage-summary">
               <p>
                 <strong>{coverage.items.length}</strong> catalogued DTM product{coverage.items.length === 1 ? '' : 's'}{' '}
-                intersect this route corridor ({hiriseCount} HiRISE, {ctxCount} CTX).
+                intersect the axis-aligned route bounding box ({hiriseCount} HiRISE, {ctxCount} CTX; bbox check ≠ exact
+                corridor verification).
               </p>
+              {coverage.collections.some((c) => c.status === 'unavailable') && (
+                <small>
+                  Partial result: unavailable collection(s) —{' '}
+                  {coverage.collections
+                    .filter((c) => c.status === 'unavailable')
+                    .map((c) => c.collection)
+                    .join(', ')}
+                  .
+                </small>
+              )}
+              {coverage.collections.some((c) => c.status === 'ok' && c.matched != null && c.matched > c.returned) && (
+                <small>
+                  Truncated STAC search:{' '}
+                  {coverage.collections
+                    .filter((c) => c.status === 'ok' && c.matched != null && c.matched > c.returned)
+                    .map((c) => `${c.collection} (${c.returned}/${c.matched})`)
+                    .join(', ')}
+                  .
+                </small>
+              )}
               <small>{coverage.coverage_note}</small>
             </div>
           )}

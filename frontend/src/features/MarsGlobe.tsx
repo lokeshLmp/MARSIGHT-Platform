@@ -415,6 +415,9 @@ export function MarsGlobe({
   const layerMapRef = useRef<Map<AnyMarsLayerId, ImageryLayer>>(new Map())
   const layerErrorTrackerRef = useRef(createLayerErrorTracker(4))
   const cogOverlayLayerRef = useRef<{ key: string; layer: ImageryLayer } | null>(null)
+  const cogOverlayAlphaRef = useRef(cogOverlayAlpha)
+  cogOverlayAlphaRef.current = cogOverlayAlpha
+  const lastFocusSeqRef = useRef<number | null>(null)
   const layerFadeRafsRef = useRef<Map<AnyMarsLayerId, number>>(new Map())
   const flightControllerRef = useRef(createFlightController())
   const hasPerformedRevealRef = useRef(false)
@@ -578,6 +581,7 @@ export function MarsGlobe({
         const shouldFlyToTarget = !wasInMapRef.current && focusTargetRef.current
         wasInMapRef.current = true
         if (shouldFlyToTarget && focusTargetRef.current) {
+          lastFocusSeqRef.current = focusTargetRef.current.seq
           const duration = resolveFlightDuration('region_focus', reducedMotion())
           viewer.camera.cancelFlight()
           const flightToken = flightControllerRef.current.begin()
@@ -1188,9 +1192,10 @@ export function MarsGlobe({
     if (!layerStack.orderedLayerIds.some((id) => errorTracker.isSuppressed(id))) {
       setLayerWarning(null)
     }
-  }, [layerStack, geologyAlpha, mode])
+  }, [layerStack, geologyAlpha, mode, retryToken])
 
   // Manage optional bounded COG preview overlay (SingleTileImageryProvider)
+  // Alpha updates run in a dedicated effect below so slider ticks never refetch.
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || viewer.isDestroyed()) return
@@ -1242,7 +1247,7 @@ export function MarsGlobe({
             return
           }
           const layer = viewer.imageryLayers.addImageryProvider(provider)
-          layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlpha))
+          layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlphaRef.current))
           cogOverlayLayerRef.current = { key: desiredKey, layer }
           viewer.imageryLayers.raiseToTop(layer)
         } catch {
@@ -1261,11 +1266,17 @@ export function MarsGlobe({
       }
     } else {
       cogOverlayLayerRef.current.layer.show = true
-      cogOverlayLayerRef.current.layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlpha))
+      cogOverlayLayerRef.current.layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlphaRef.current))
       viewer.imageryLayers.raiseToTop(cogOverlayLayerRef.current.layer)
     }
     return undefined
-  }, [activeCogOverlay, mode, cogOverlayAlpha])
+  }, [activeCogOverlay, mode, retryToken])
+
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed() || !cogOverlayLayerRef.current) return
+    cogOverlayLayerRef.current.layer.alpha = Math.max(0.1, Math.min(1, cogOverlayAlpha))
+  }, [cogOverlayAlpha])
 
   // Render STAC dataset footprints, curated landmarks, waypoints, and selected coordinate in Mars Map mode
   useEffect(() => {
@@ -1423,7 +1434,7 @@ export function MarsGlobe({
       })
       overlayEntitiesRef.current.push(areaEntity)
     }
-  }, [mode, footprints, landmarks, scienceTargets, selectedScienceTargetId, selectedCoordinate, explorationLevel])
+  }, [mode, footprints, landmarks, scienceTargets, selectedScienceTargetId, selectedCoordinate, explorationLevel, retryToken])
 
   // Pure, deterministic P3-P0.2 route coverage overlay model
   const routeOverlay = useMemo(
@@ -1619,12 +1630,14 @@ export function MarsGlobe({
         routeEntitiesRef.current = []
       }
     }
-  }, [mode, routeOverlay, routeWaypoints, effectiveShowCoverage])
+  }, [mode, routeOverlay, routeWaypoints, effectiveShowCoverage, retryToken])
 
   // Fly camera to focusTarget when triggered with stale-flight cancellation
   useEffect(() => {
     const viewer = viewerRef.current
-    if (!viewer || viewer.isDestroyed() || !focusTarget) return
+    if (!viewer || viewer.isDestroyed() || !focusTarget || !active || mode !== 'map') return
+    if (lastFocusSeqRef.current === focusTarget.seq) return
+    lastFocusSeqRef.current = focusTarget.seq
     hasPerformedRevealRef.current = true
     viewer.camera.cancelFlight()
     const flightToken = flightControllerRef.current.begin()
@@ -1643,7 +1656,7 @@ export function MarsGlobe({
         if (!flightControllerRef.current.isCurrent(flightToken)) return
       },
     })
-  }, [focusTarget])
+  }, [focusTarget, active, mode])
 
   const retryImagery = useCallback(() => {
     setErrorReason(null)
