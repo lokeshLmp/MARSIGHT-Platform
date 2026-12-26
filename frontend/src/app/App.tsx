@@ -1,11 +1,14 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useApiConnectivity } from '../shared/apiConnectivity'
 import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/featureStatus'
-import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
+import { MARS_REGIONS, getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
 import { SpaceStarfieldBackdrop } from '../shared/ui/SpaceStarfieldBackdrop'
 import { MarsightEyeEmblem } from '../shared/ui/MarsightMark'
+import { useScrollChoreography } from '../shared/ui/useScrollChoreography'
+import { OVERVIEW_CHAPTERS } from '../features/overviewScrollConfig'
+import '../features/overview-cinematic.css'
 import { MARS_BASEMAP_LAYERS, type GlobeFocusTarget, type GlobeFootprint, type MarsBasemapLayerId, type MarsLayerDefinition } from '../features/marsBasemaps'
 import type { ExplorationLevelId, ExplorationMode, RegionalStyleId } from '../features/marsExplorationLevels'
 import type { ActiveCogOverlaySpec, ViewportExploreEvent } from '../features/MarsGlobe'
@@ -141,6 +144,9 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(getSavedTheme)
   const [view, setView] = useState<AppView>('overview')
   const overviewContentRef = useRef<HTMLDivElement | null>(null)
+  const globeShellRef = useRef<HTMLDivElement | null>(null)
+  const artworkWrapRef = useRef<HTMLDivElement | null>(null)
+  const chapterRailRef = useRef<HTMLElement | null>(null)
   const connectivity = useApiConnectivity()
 
   const [activeRegionId, setActiveRegionId] = useState<MarsRegionId>('jezero')
@@ -223,37 +229,26 @@ export function App() {
     }
   }, [view])
 
-  // Subtle one-shot scroll reveal for lower Overview sections (skipped under reduced motion)
-  useEffect(() => {
-    if (view !== 'overview') return
-    const root = overviewContentRef.current
-    if (!root) return
-    const targets = Array.from(root.querySelectorAll<HTMLElement>('[data-reveal]'))
-    if (targets.length === 0) return
+  // Shared scroll choreography: one-shot IntersectionObserver reveals, chapter rail,
+  // and gated desktop transform-only parallax (zero React re-renders on scroll).
+  useScrollChoreography({
+    active: view === 'overview',
+    rootRef: overviewContentRef,
+    globeShellRef,
+    artworkWrapRef,
+    chapterRailRef,
+  })
 
+  const scrollToOverviewAct = useCallback((id: string) => {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (reduced || typeof IntersectionObserver === 'undefined') {
-      for (const el of targets) el.classList.add('is-revealed')
+    if (id === 'act-arrival') {
+      window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
       return
     }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-revealed')
-            observer.unobserve(entry.target)
-          }
-        }
-      },
-      { threshold: 0.08, rootMargin: '0px 0px -32px 0px' },
-    )
-    for (const el of targets) {
-      el.classList.add('reveal-ready')
-      observer.observe(el)
-    }
-    return () => observer.disconnect()
-  }, [view])
+    const target = document.getElementById(id)
+    if (!target) return
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+  }, [])
 
   const featureStatuses = useMemo(() => buildFeatureStatuses(connectivity), [connectivity])
 
@@ -834,6 +829,9 @@ export function App() {
 
         {/* Persistent Mars Globe Stage: never unmounted across views */}
         <div
+          ref={globeShellRef}
+          id={view === 'overview' ? 'act-arrival' : undefined}
+          data-chapter={view === 'overview' ? 'act-arrival' : undefined}
           className={`globe-stage-shell ${
             view === 'overview' ? 'in-overview' : view === 'map' ? 'in-map' : 'in-hidden'
           }`}
@@ -987,6 +985,19 @@ export function App() {
               />
             )}
           </div>
+          {view === 'overview' && (
+            <button
+              type="button"
+              className="hero-scroll-cue"
+              aria-label="Scroll to explore planetary workflow"
+              onClick={() => scrollToOverviewAct('act-discovery')}
+            >
+              <span className="hero-scroll-cue-track" aria-hidden="true">
+                <i />
+              </span>
+              <span>Scroll to explore</span>
+            </button>
+          )}
         </div>
 
         {(view === 'map' || view === 'planner') && targetInspectorOpen && selectedScienceTarget && (
@@ -1026,164 +1037,392 @@ export function App() {
 
         <ErrorBoundary>
           {view === 'overview' && (
-            <div className="content-wrap" ref={overviewContentRef}>
-              <section className="mission-banner" data-reveal>
-                <div className="banner-symbol">
-                  <MarsightEyeEmblem size={28} />
-                </div>
-                <div className="banner-copy">
-                  <div>
-                    <span className="live-tag">
-                      <i /> PLANETARY EXPLORATION WORKFLOW
-                    </span>
-                    <span className="banner-divider">/</span>
-                    <span className="banner-meta">NASA MARS TREK · USGS STAC · HIRISE &amp; CTX COG</span>
-                  </div>
-                  <h2>Connected surface intelligence from orbit to traverse.</h2>
-                  <p>
-                    {apiOnline
-                      ? `Connected to ${health?.service} v${health?.version}. Query USGS STAC footprints on the 3D Mars globe, inspect real HiRISE/CTX COG terrain windows and elevation profiles, and compile Mars 2000 ellipsoid mission briefings.`
-                      : 'The 3D Mars globe streams NASA Mars Trek tiles directly. Reconnect the backend API in the top bar for live USGS STAC discovery and remote COG terrain processing.'}
-                  </p>
-                </div>
-                <div className="banner-progress">
-                  <span>ACTIVE MODULES</span>
-                  <strong>
-                    {String(readySubsystemCount).padStart(2, '0')} <small>/ 04</small>
-                  </strong>
-                  <div>
-                    <i style={{ width: `${(readySubsystemCount / 4) * 100}%` }} />
-                  </div>
-                </div>
-              </section>
-
-              {/* Integrated 4-step exploration pipeline */}
-              <section className="workflow-pipeline" aria-label="Planetary exploration workflow" data-reveal>
-                <button type="button" className="pipeline-step" onClick={() => setView('map')}>
-                  <span>01 · LOCATE</span>
-                  <strong>Select region &amp; basemap</strong>
-                  <small>Switch Viking VIS / MOLA Relief and discover STAC footprints</small>
-                </button>
-                <button type="button" className="pipeline-step" onClick={() => setView('resources')}>
-                  <span>02 · VERIFY</span>
-                  <strong>Inspect dataset provenance</strong>
-                  <small>Check GeoTIFF headers, CRS, resolution &amp; coverage gaps</small>
-                </button>
-                <button type="button" className="pipeline-step" onClick={() => setView('terrain')}>
-                  <span>03 · ANALYZE</span>
-                  <strong>Sample terrain &amp; geology</strong>
-                  <small>Compute Horn 3×3 slope, hillshade, morphology &amp; transects</small>
-                </button>
-                <button type="button" className="pipeline-step" onClick={() => setView('planner')}>
-                  <span>04 · PLAN</span>
-                  <strong>Route &amp; mission briefing</strong>
-                  <small>Vincenty Mars 2000 traverse, constraints &amp; EVA briefing</small>
-                </button>
-              </section>
-
-              <div className="section-heading">
-                <div>
-                  <span className="eyebrow">PLATFORM CAPABILITIES</span>
-                  <h2>Mission intelligence</h2>
-                </div>
-                <span className="section-note">
-                  Live status <i>·</i> Source aware
-                </span>
+            <div className="content-wrap overview-content-wrap" ref={overviewContentRef}>
+              <div className="overview-progress-line" aria-hidden="true">
+                <i />
               </div>
 
-              <section className="feature-grid" aria-label="Platform capabilities" data-reveal>
-                {featureStatuses.map((feature, index) => {
-                  const icons = ['globe', 'route', 'orbit'] as const
-                  const accent = ['coral', 'blue', 'violet'][index % 3]
-                  return (
-                    <article className="feature-card" key={feature.id}>
-                      <div className="feature-top">
-                        <span className={`feature-icon ${accent}`}>
-                          <Icon name={icons[index % 3]} />
-                        </span>
-                        <span className={`feature-status ${feature.state.toLowerCase()}`}>
-                          {stateLabel[feature.state]}
-                        </span>
-                      </div>
-                      <h3>{feature.label}</h3>
-                      <p>{feature.description}</p>
-                      <div className="feature-bottom">
-                        <span className={`data-state ${feature.dataState === 'connected' ? 'connected' : ''}`}>
-                          <i />{' '}
-                          {feature.dataState === 'connected'
-                            ? 'Source connected'
-                            : feature.dataState === 'not_connected'
-                              ? 'Disabled / unconfigured'
-                              : feature.dataState === 'sample'
-                                ? 'Client geodesy'
-                                : 'API offline'}
-                        </span>
-                        <button
-                          type="button"
-                          className="feature-arrow"
-                          aria-label={`Open ${feature.label}`}
-                          onClick={() => openFeature(feature.id)}
-                        >
-                          ↗
-                        </button>
-                      </div>
-                    </article>
-                  )
-                })}
+              <nav
+                ref={chapterRailRef}
+                className="overview-chapter-rail"
+                aria-label="Overview narrative chapters"
+              >
+                {OVERVIEW_CHAPTERS.map((chapter, idx) => (
+                  <button
+                    key={chapter.id}
+                    type="button"
+                    data-chapter-link={chapter.id}
+                    className={`chapter-rail-btn ${idx === 0 ? 'is-active' : ''}`}
+                    aria-current={idx === 0 ? 'location' : undefined}
+                    aria-label={`${chapter.index} ${chapter.label}`}
+                    onClick={() => scrollToOverviewAct(chapter.id)}
+                  >
+                    <span className="chapter-rail-dot" aria-hidden="true" />
+                    <span className="chapter-rail-label" aria-hidden="true">
+                      {chapter.index} · {chapter.label}
+                    </span>
+                  </button>
+                ))}
+              </nav>
+
+              {/* Act 02 · Planetary Discovery */}
+              <section
+                id="act-discovery"
+                data-chapter="act-discovery"
+                className="overview-act"
+                aria-labelledby="act-discovery-title"
+              >
+                <div className="overview-act-header" data-reveal>
+                  <div>
+                    <span className="eyebrow">
+                      <span className="overview-act-index">02</span>
+                      PLANETARY DISCOVERY
+                    </span>
+                    <h2 id="act-discovery-title">From orbital view to surface traverse.</h2>
+                  </div>
+                  <p>
+                    Four linked engineering stages connect NASA Mars Trek imagery, USGS STAC discovery, remote COG
+                    terrain reads, and Mars 2000 geodesic planning.
+                  </p>
+                </div>
+
+                <div className="mission-banner" data-reveal data-reveal-delay="1">
+                  <div className="banner-symbol">
+                    <MarsightEyeEmblem size={28} />
+                  </div>
+                  <div className="banner-copy">
+                    <div>
+                      <span className="live-tag">
+                        <i /> PLANETARY EXPLORATION WORKFLOW
+                      </span>
+                      <span className="banner-divider">/</span>
+                      <span className="banner-meta">NASA MARS TREK · USGS STAC · HIRISE &amp; CTX COG</span>
+                    </div>
+                    <h3>Connected surface intelligence from orbit to traverse.</h3>
+                    <p>
+                      {apiOnline
+                        ? `Connected to ${health?.service} v${health?.version}. Query USGS STAC footprints on the 3D Mars globe, inspect real HiRISE/CTX COG terrain windows and elevation profiles, and compile Mars 2000 ellipsoid mission briefings.`
+                        : 'The 3D Mars globe streams NASA Mars Trek tiles directly. Reconnect the backend API in the top bar for live USGS STAC discovery and remote COG terrain processing.'}
+                    </p>
+                  </div>
+                  <div className="banner-progress">
+                    <span>ACTIVE MODULES</span>
+                    <strong>
+                      {String(readySubsystemCount).padStart(2, '0')} <small>/ 04</small>
+                    </strong>
+                    <div>
+                      <i style={{ width: `${(readySubsystemCount / 4) * 100}%` }} />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Integrated 4-step exploration pipeline */}
+                <div className="workflow-pipeline" role="group" aria-label="Planetary exploration workflow">
+                  <button
+                    type="button"
+                    className="pipeline-step"
+                    data-reveal
+                    data-reveal-delay="0"
+                    onClick={() => setView('map')}
+                  >
+                    <span className="pipeline-step-head">
+                      <span>01 · LOCATE</span>
+                      <em className="pipeline-step-arrow" aria-hidden="true">↗</em>
+                    </span>
+                    <strong>Select region &amp; basemap</strong>
+                    <small>Switch Viking VIS / MOLA Relief and discover STAC footprints</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="pipeline-step"
+                    data-reveal
+                    data-reveal-delay="1"
+                    onClick={() => setView('resources')}
+                  >
+                    <span className="pipeline-step-head">
+                      <span>02 · VERIFY</span>
+                      <em className="pipeline-step-arrow" aria-hidden="true">↗</em>
+                    </span>
+                    <strong>Inspect dataset provenance</strong>
+                    <small>Check GeoTIFF headers, CRS, resolution &amp; coverage gaps</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="pipeline-step"
+                    data-reveal
+                    data-reveal-delay="2"
+                    onClick={() => setView('terrain')}
+                  >
+                    <span className="pipeline-step-head">
+                      <span>03 · ANALYZE</span>
+                      <em className="pipeline-step-arrow" aria-hidden="true">↗</em>
+                    </span>
+                    <strong>Sample terrain &amp; geology</strong>
+                    <small>Compute Horn 3×3 slope, hillshade, morphology &amp; transects</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="pipeline-step"
+                    data-reveal
+                    data-reveal-delay="3"
+                    onClick={() => setView('planner')}
+                  >
+                    <span className="pipeline-step-head">
+                      <span>04 · PLAN</span>
+                      <em className="pipeline-step-arrow" aria-hidden="true">↗</em>
+                    </span>
+                    <strong>Route &amp; mission briefing</strong>
+                    <small>Vincenty Mars 2000 traverse, constraints &amp; EVA briefing</small>
+                  </button>
+                </div>
               </section>
 
-              <section className="brand-editorial-band" aria-label="About MARSIGHT" data-reveal>
-                <div className="brand-editorial-art-wrap">
-                  <img
-                    src="/Brand/marsight-editorial-artwork.jpg"
-                    alt="MARSIGHT burgundy and copper editorial brand artwork featuring topographic Mars-eye contours"
-                    width={1600}
-                    height={1580}
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </div>
-                <div className="brand-editorial-copy">
-                  <span className="eyebrow warm">
-                    <span className="eyebrow-line" />
-                    ABOUT MARSIGHT · IDENTITY &amp; STANDARD
+              {/* Act 03 · Exploration Intelligence */}
+              <section
+                id="act-capabilities"
+                data-chapter="act-capabilities"
+                className="overview-act"
+                aria-labelledby="act-capabilities-title"
+              >
+                <div className="overview-act-header" data-reveal>
+                  <div>
+                    <span className="eyebrow">
+                      <span className="overview-act-index">03</span>
+                      EXPLORATION INTELLIGENCE
+                    </span>
+                    <h2 id="act-capabilities-title">Platform capabilities</h2>
+                  </div>
+                  <span className="section-note">
+                    Live status <i>·</i> Source aware
                   </span>
-                  <h2>Planetary intelligence, grounded in measured Mars data.</h2>
+                </div>
+
+                <div className="feature-grid" aria-label="Platform capabilities">
+                  {featureStatuses.map((feature, index) => {
+                    const icons = ['globe', 'route', 'orbit'] as const
+                    const accent = ['coral', 'blue', 'violet'][index % 3]
+                    return (
+                      <article
+                        className="feature-card"
+                        key={feature.id}
+                        data-reveal
+                        data-reveal-delay={String(index % 4)}
+                      >
+                        <div className="feature-top">
+                          <span className={`feature-icon ${accent}`}>
+                            <Icon name={icons[index % 3]} />
+                          </span>
+                          <div>
+                            <span className={`feature-status ${feature.state.toLowerCase()}`}>
+                              {stateLabel[feature.state]}
+                            </span>
+                            <span className="feature-index">{String(index + 1).padStart(2, '0')}</span>
+                          </div>
+                        </div>
+                        <h3>{feature.label}</h3>
+                        <p>{feature.description}</p>
+                        <div className="feature-bottom">
+                          <span className={`data-state ${feature.dataState === 'connected' ? 'connected' : ''}`}>
+                            <i />{' '}
+                            {feature.dataState === 'connected'
+                              ? 'Source connected'
+                              : feature.dataState === 'not_connected'
+                                ? 'Disabled / unconfigured'
+                                : feature.dataState === 'sample'
+                                  ? 'Client geodesy'
+                                  : 'API offline'}
+                          </span>
+                          <button
+                            type="button"
+                            className="feature-arrow"
+                            aria-label={`Open ${feature.label}`}
+                            onClick={() => openFeature(feature.id)}
+                          >
+                            ↗
+                          </button>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              </section>
+
+              {/* Act 04 · Regional Field Dossiers (Real MARS_REGIONS Registry) */}
+              <section
+                id="act-regions"
+                data-chapter="act-regions"
+                className="overview-act"
+                aria-labelledby="act-regions-title"
+              >
+                <div className="overview-act-header" data-reveal>
+                  <div>
+                    <span className="eyebrow">
+                      <span className="overview-act-index">04</span>
+                      CONFIGURED LANDING REGIONS
+                    </span>
+                    <h2 id="act-regions-title">Field dossiers ready to inspect.</h2>
+                  </div>
                   <p>
-                    MARSIGHT unifies orbital imagery, live USGS Cloud-Optimized GeoTIFF elevation processing, Mars 2000
-                    ellipsoid geodesy, and explicit uncertainty disclosures inside one disciplined surface-exploration
-                    planning workspace.
+                    Open any configured region directly on the 3D Mars globe with its documented bounds, DTM reference,
+                    and explicit data-coverage limitations.
                   </p>
-                  <div className="brand-editorial-meta">
-                    <span>
-                      <strong>Primary Region</strong> Jezero Crater (HiRISE &amp; CTX)
+                </div>
+
+                <div className="region-dossier-grid">
+                  {(['jezero', 'gale', 'south-polar'] as MarsRegionId[]).map((regionId, idx) => {
+                    const region = MARS_REGIONS[regionId]
+                    const isPrimary = region.role === 'PRIMARY DEMONSTRATION MISSION'
+                    const observedCount = region.scienceTargets.filter(
+                      (t) => t.observationStatus === 'observed_in_dtm_or_mosaic',
+                    ).length
+                    const candidateCount = region.scienceTargets.length - observedCount
+                    return (
+                      <article
+                        key={region.id}
+                        className={`region-dossier-card ${isPrimary ? 'is-primary' : ''}`}
+                        data-reveal
+                        data-reveal-delay={String(idx)}
+                      >
+                        <div className="region-dossier-top">
+                          <span className="region-role-tag">
+                            {isPrimary ? 'Primary mission region' : 'Secondary region'}
+                          </span>
+                          <span className="feature-index">{String(idx + 1).padStart(2, '0')}</span>
+                        </div>
+                        <h3>{region.shortName}</h3>
+                        <p className="region-dossier-subtitle">{region.subtitle}</p>
+                        <dl className="region-dossier-meta">
+                          <div>
+                            <dt>Configured Bounds</dt>
+                            <dd>{region.extentLabel}</dd>
+                          </div>
+                          <div>
+                            <dt>Primary DTM Reference</dt>
+                            <dd>
+                              {region.primaryDtm.resolutionLabel} native · {observedCount} observed, {candidateCount}{' '}
+                              candidate targets
+                            </dd>
+                          </div>
+                        </dl>
+                        {region.missingDataSummary[0] && (
+                          <p className="region-dossier-gap">{region.missingDataSummary[0]}</p>
+                        )}
+                        <button
+                          type="button"
+                          className="region-dossier-cta"
+                          aria-label={`Inspect on Mars map: ${region.shortName}`}
+                          onClick={() => {
+                            handleSelectRegion(region.id)
+                            setView('map')
+                          }}
+                        >
+                          <span>Inspect on Mars map</span>
+                          <em aria-hidden="true">↗</em>
+                        </button>
+                      </article>
+                    )
+                  })}
+                </div>
+              </section>
+
+              {/* Act 05 · Identity & Scientific Standard */}
+              <section
+                id="act-standard"
+                data-chapter="act-standard"
+                className="overview-act"
+                aria-label="About MARSIGHT"
+              >
+                <div className="brand-editorial-band" data-reveal>
+                  <div className="brand-editorial-art-parallax" ref={artworkWrapRef}>
+                    <div className="brand-editorial-art-wrap" data-reveal="mask">
+                      <img
+                        src="/Brand/marsight-editorial-artwork.jpg"
+                        alt="MARSIGHT burgundy and copper editorial brand artwork featuring topographic Mars-eye contours"
+                        width={1600}
+                        height={1580}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    </div>
+                  </div>
+                  <div className="brand-editorial-copy">
+                    <span className="eyebrow warm">
+                      <span className="eyebrow-line" />
+                      <span className="overview-act-index">05</span>
+                      IDENTITY &amp; SCIENTIFIC STANDARD
                     </span>
-                    <span>
-                      <strong>Surface Math</strong> Horn 3×3 · Vincenty Ellipsoid
-                    </span>
-                    <span>
-                      <strong>Honesty Standard</strong> Sampled ≠ continuous safety
-                    </span>
+                    <h2>Planetary intelligence, grounded in measured Mars data.</h2>
+                    <p>
+                      MARSIGHT unifies orbital imagery, live USGS Cloud-Optimized GeoTIFF elevation processing, Mars 2000
+                      ellipsoid geodesy, and explicit uncertainty disclosures inside one disciplined surface-exploration
+                      planning workspace.
+                    </p>
+                    <div className="brand-editorial-meta">
+                      <span>
+                        <strong>Primary Region</strong> Jezero Crater (HiRISE &amp; CTX)
+                      </span>
+                      <span>
+                        <strong>Surface Math</strong> Horn 3×3 · Vincenty Ellipsoid
+                      </span>
+                      <span>
+                        <strong>Honesty Standard</strong> Sampled ≠ continuous safety
+                      </span>
+                    </div>
                   </div>
                 </div>
               </section>
 
-              <section className="provenance" data-reveal>
-                <span className="provenance-icon">ⓘ</span>
+              {/* Act 06 · Exploration Readiness & Disclosure */}
+              <section
+                id="act-readiness"
+                data-chapter="act-readiness"
+                className="overview-act"
+                aria-labelledby="act-readiness-title"
+              >
+                <div className="readiness-cta-band" data-reveal>
+                  <div className="readiness-cta-copy">
+                    <span className="eyebrow warm">
+                      <span className="eyebrow-line" />
+                      <span className="overview-act-index">06</span>
+                      EXPLORATION READINESS
+                    </span>
+                    <h2 id="act-readiness-title">Enter the Mars planning workspace.</h2>
+                    <p>
+                      Move directly into the interactive orbital map, evaluate traverse routes against real DTM
+                      footprints, or inspect raw STAC provenance metadata.
+                    </p>
+                  </div>
+                  <div className="readiness-cta-actions">
+                    <button type="button" className="primary-action" onClick={() => setView('map')}>
+                      Begin Mars Exploration
+                    </button>
+                    <button type="button" className="secondary-action" onClick={() => setView('planner')}>
+                      Open Mission Planner
+                    </button>
+                    <button type="button" className="secondary-action" onClick={() => setView('resources')}>
+                      Browse Data Catalogue
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <aside className="provenance" aria-label="Scientific provenance and limitations" data-reveal>
+                <span className="provenance-icon" aria-hidden="true">ⓘ</span>
                 <p>
                   <strong>Independent planetary science software.</strong> MARSIGHT is not affiliated with NASA or
                   USGS. Ellipsoid geodesy, STAC metadata, and remote COG terrain reads are strictly separated from
-                  illustrative EVA planning baselines. No output certifies landing or astronaut safety.
+                  illustrative EVA planning baselines, artistic lighting, and atmospheric rendering. No output certifies
+                  landing or astronaut safety.
                 </p>
                 <span className="provenance-mark" aria-hidden="true">
                   <MarsightEyeEmblem size={28} />
                 </span>
-              </section>
+              </aside>
 
               <footer>
                 <span>© 2026 MARSIGHT · AN INTEGRATED MARS EXPLORATION PLANNING SYSTEM</span>
                 <span>
-                  EVIDENCE FIRST <i>✳</i>
+                  EVIDENCE FIRST <i aria-hidden="true">✳</i>
                 </span>
               </footer>
             </div>

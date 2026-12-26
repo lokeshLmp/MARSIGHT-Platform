@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CallbackProperty,
+  CameraEventType,
   Cartesian2,
   Cartesian3,
   Cartographic,
@@ -72,6 +73,7 @@ import {
   type GlobeViewMode,
   type VisualTheme,
 } from './marsVisualConfig'
+import { resolveGlobeInteractionPolicy } from './overviewScrollConfig'
 import type { RouteEvaluationResult } from './terrainApi'
 import './mars-globe.css'
 
@@ -529,6 +531,11 @@ export function MarsGlobe({
     if (!active) return
     if (viewer && !viewer.isDestroyed()) {
       const controller = viewer.scene.screenSpaceCameraController
+      const policy = resolveGlobeInteractionPolicy(mode)
+      controller.enableZoom = policy.enableCesiumZoom
+      controller.zoomEventTypes = policy.enableCesiumZoom
+        ? [CameraEventType.RIGHT_DRAG, CameraEventType.WHEEL, CameraEventType.PINCH]
+        : []
       controller.minimumZoomDistance =
         mode === 'map'
           ? CAMERA_CHOREOGRAPHY.mapMinZoomMeters
@@ -601,16 +608,29 @@ export function MarsGlobe({
     return undefined
   }, [mode, active, syncCameraFrustum])
 
-  // Prevent page scrolling when scrolling directly over the globe stage
+  // Explicit mode-aware wheel handling:
+  // - Overview: capture & stopPropagation() WITHOUT preventDefault() so Cesium's
+  //   ScreenSpaceEventHandler never blocks native document scrolling.
+  // - Map: intercept wheel on the stage when active/healthy so zooming Mars does
+  //   not scroll the page; allow scrolling past the fallback error overlay.
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    const preventWheelScroll = (event: WheelEvent) => {
+    const policy = resolveGlobeInteractionPolicy(mode)
+    if (!policy.interceptWheel) {
+      const passWheelToPage = (event: WheelEvent) => {
+        event.stopPropagation()
+      }
+      stage.addEventListener('wheel', passWheelToPage, { capture: true, passive: true })
+      return () => stage.removeEventListener('wheel', passWheelToPage, { capture: true })
+    }
+    if (status === 'fallback') return undefined
+    const trapWheelForMapZoom = (event: WheelEvent) => {
       event.preventDefault()
     }
-    stage.addEventListener('wheel', preventWheelScroll, { passive: false })
-    return () => stage.removeEventListener('wheel', preventWheelScroll)
-  }, [])
+    stage.addEventListener('wheel', trapWheelForMapZoom, { passive: false })
+    return () => stage.removeEventListener('wheel', trapWheelForMapZoom)
+  }, [mode, status])
 
   // Initialize single persistent CesiumJS Viewer with Mars ellipsoid and global Viking base layer
   useEffect(() => {
@@ -705,6 +725,11 @@ export function MarsGlobe({
       activeViewer.scene.light = directionalLight
 
       const controller = activeViewer.scene.screenSpaceCameraController
+      const initialPolicy = resolveGlobeInteractionPolicy(modeRef.current)
+      controller.enableZoom = initialPolicy.enableCesiumZoom
+      controller.zoomEventTypes = initialPolicy.enableCesiumZoom
+        ? [CameraEventType.RIGHT_DRAG, CameraEventType.WHEEL, CameraEventType.PINCH]
+        : []
       controller.minimumZoomDistance =
         modeRef.current === 'map'
           ? CAMERA_CHOREOGRAPHY.mapMinZoomMeters
@@ -832,6 +857,7 @@ export function MarsGlobe({
       const onPointerDown = () => pauseTemporarily()
       const onPointerUp = () => scheduleResume()
       const onWheel = () => {
+        if (!resolveGlobeInteractionPolicy(modeRef.current).interceptWheel) return
         pauseTemporarily()
         scheduleResume()
       }
@@ -972,7 +998,7 @@ export function MarsGlobe({
         const seconds = Math.min((now - frameTime) / 1000, 0.05)
         frameTime = now
 
-        if (!activeRef.current) return
+        if (!activeRef.current || document.visibilityState === 'hidden') return
 
         // Auto-rotate smoothly only in Overview (L1) or when user hasn't zoomed into Map details
         const allowAutoSpin = modeRef.current === 'overview' || levelRef.current === 'L1'
@@ -2033,7 +2059,14 @@ export function MarsGlobe({
           </span>
         </p>
         <div className="globe-instructions" aria-hidden="true">
-          DRAG TO ROTATE <span>·</span> SCROLL TO ZOOM <span>·</span> CLICK TO SAMPLE
+          {resolveGlobeInteractionPolicy(mode)
+            .interactionHint.split(' · ')
+            .map((part, idx) => (
+              <span key={part}>
+                {idx > 0 && <em className="globe-instr-sep">·</em>}
+                {part}
+              </span>
+            ))}
         </div>
       </div>
     </section>
