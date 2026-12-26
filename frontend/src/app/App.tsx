@@ -4,6 +4,7 @@ import { buildFeatureStatuses, type FeatureState } from '../shared/contracts/fea
 import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { SpaceCursorField } from '../shared/ui/SpaceCursorField'
+import { SpaceStarfieldBackdrop } from '../shared/ui/SpaceStarfieldBackdrop'
 import { MarsightEyeEmblem } from '../shared/ui/MarsightMark'
 import { MARS_BASEMAP_LAYERS, type GlobeFocusTarget, type GlobeFootprint, type MarsBasemapLayerId, type MarsLayerDefinition } from '../features/marsBasemaps'
 import type { ExplorationLevelId, ExplorationMode, RegionalStyleId } from '../features/marsExplorationLevels'
@@ -139,6 +140,7 @@ function Icon({ name }: { name: 'globe' | 'route' | 'orbit' }) {
 export function App() {
   const [theme, setTheme] = useState<Theme>(getSavedTheme)
   const [view, setView] = useState<AppView>('overview')
+  const overviewContentRef = useRef<HTMLDivElement | null>(null)
   const connectivity = useApiConnectivity()
 
   const [activeRegionId, setActiveRegionId] = useState<MarsRegionId>('jezero')
@@ -213,6 +215,45 @@ export function App() {
       /* Theme still applies for the active session. */
     }
   }, [theme])
+
+  // Reset scroll to top cleanly when switching top-level views
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    }
+  }, [view])
+
+  // Subtle one-shot scroll reveal for lower Overview sections (skipped under reduced motion)
+  useEffect(() => {
+    if (view !== 'overview') return
+    const root = overviewContentRef.current
+    if (!root) return
+    const targets = Array.from(root.querySelectorAll<HTMLElement>('[data-reveal]'))
+    if (targets.length === 0) return
+
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (reduced || typeof IntersectionObserver === 'undefined') {
+      for (const el of targets) el.classList.add('is-revealed')
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-revealed')
+            observer.unobserve(entry.target)
+          }
+        }
+      },
+      { threshold: 0.08, rootMargin: '0px 0px -32px 0px' },
+    )
+    for (const el of targets) {
+      el.classList.add('reveal-ready')
+      observer.observe(el)
+    }
+    return () => observer.disconnect()
+  }, [view])
 
   const featureStatuses = useMemo(() => buildFeatureStatuses(connectivity), [connectivity])
 
@@ -691,6 +732,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <SpaceStarfieldBackdrop theme={theme} active={globeActive} />
       <SpaceCursorField />
 
       <aside className="sidebar">
@@ -851,6 +893,7 @@ export function App() {
               <MarsGlobe
                 mode={view === 'map' ? 'map' : 'overview'}
                 active={globeActive}
+                theme={theme}
                 basemapLayer={basemapLayer}
                 onBasemapLayerChange={setBasemapLayer}
                 explorationMode={explorationMode}
@@ -983,8 +1026,8 @@ export function App() {
 
         <ErrorBoundary>
           {view === 'overview' && (
-            <div className="content-wrap">
-              <section className="mission-banner">
+            <div className="content-wrap" ref={overviewContentRef}>
+              <section className="mission-banner" data-reveal>
                 <div className="banner-symbol">
                   <MarsightEyeEmblem size={28} />
                 </div>
@@ -1015,7 +1058,7 @@ export function App() {
               </section>
 
               {/* Integrated 4-step exploration pipeline */}
-              <section className="workflow-pipeline" aria-label="Planetary exploration workflow">
+              <section className="workflow-pipeline" aria-label="Planetary exploration workflow" data-reveal>
                 <button type="button" className="pipeline-step" onClick={() => setView('map')}>
                   <span>01 · LOCATE</span>
                   <strong>Select region &amp; basemap</strong>
@@ -1048,7 +1091,7 @@ export function App() {
                 </span>
               </div>
 
-              <section className="feature-grid" aria-label="Platform capabilities">
+              <section className="feature-grid" aria-label="Platform capabilities" data-reveal>
                 {featureStatuses.map((feature, index) => {
                   const icons = ['globe', 'route', 'orbit'] as const
                   const accent = ['coral', 'blue', 'violet'][index % 3]
@@ -1089,7 +1132,7 @@ export function App() {
                 })}
               </section>
 
-              <section className="brand-editorial-band" aria-label="About MARSIGHT">
+              <section className="brand-editorial-band" aria-label="About MARSIGHT" data-reveal>
                 <div className="brand-editorial-art-wrap">
                   <img
                     src="/Brand/marsight-editorial-artwork.jpg"
@@ -1125,7 +1168,7 @@ export function App() {
                 </div>
               </section>
 
-              <section className="provenance">
+              <section className="provenance" data-reveal>
                 <span className="provenance-icon">ⓘ</span>
                 <p>
                   <strong>Independent planetary science software.</strong> MARSIGHT is not affiliated with NASA or
