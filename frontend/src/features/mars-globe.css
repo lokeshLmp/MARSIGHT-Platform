@@ -78,17 +78,31 @@
   position: relative;
   width: 100%;
   overflow: hidden;
-  touch-action: none;
-  overscroll-behavior: contain;
   background: transparent;
 }
 
 .mars-globe.mode-overview .globe-stage {
   height: clamp(420px, 58.6vh, 530px);
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior: auto;
 }
 
 .mars-globe.mode-map .globe-stage {
   height: clamp(470px, 60vh, 640px);
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+/* Override CesiumJS widgets.css `.cesium-widget { touch-action: none }` in Overview
+ * so ancestor intersection does not block vertical touch scrolling on mobile. */
+.mars-globe.mode-overview .cesium-widget,
+.mars-globe.mode-overview .cesium-host canvas {
+  touch-action: pan-y pinch-zoom;
+}
+
+.mars-globe.mode-map .cesium-widget,
+.mars-globe.mode-map .cesium-host canvas {
+  touch-action: none;
 }
 
 .cesium-host {
@@ -103,6 +117,21 @@
 .cesium-host.is-ready {
   opacity: 1;
   transform: scale(1);
+}
+
+/* Subtle atmospheric grounding glow ONLY in Overview */
+:root[data-theme="dark"] .mars-globe.mode-overview .globe-stage::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 82%;
+  height: 82%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(235, 114, 80, 0.085) 0%, rgba(118, 173, 201, 0.045) 48%, transparent 72%);
+  pointer-events: none;
+  z-index: 0;
 }
 
 /* Subtle surface-grounding shadow ONLY in Light Mode so Mars feels physically seated on ivory */
@@ -349,8 +378,13 @@
 }
 
 .globe-instructions span {
-  padding: 0 4px;
+  color: var(--faint);
+}
+
+.globe-instructions .globe-instr-sep {
+  padding: 0 5px;
   color: var(--accent);
+  font-style: normal;
 }
 
 .globe-credit {

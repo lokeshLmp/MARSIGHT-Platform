@@ -6,6 +6,8 @@ type SpaceStarfieldBackdropProps = {
   active: boolean
 }
 
+const STARFIELD_OVERSCAN_PX = 24
+
 const TINT_RGB: Record<'ivory' | 'cool' | 'amber', string> = {
   ivory: '240, 242, 248',
   cool: '178, 212, 238',
@@ -30,9 +32,11 @@ export function SpaceStarfieldBackdrop({ theme, active }: SpaceStarfieldBackdrop
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
+    let resizeRaf = 0
     const draw = () => {
+      resizeRaf = 0
       const width = window.innerWidth
-      const height = window.innerHeight
+      const height = window.innerHeight + STARFIELD_OVERSCAN_PX * 2
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       canvas.width = Math.floor(width * dpr)
       canvas.height = Math.floor(height * dpr)
@@ -67,9 +71,17 @@ export function SpaceStarfieldBackdrop({ theme, active }: SpaceStarfieldBackdrop
       }
     }
 
+    const onResize = () => {
+      if (resizeRaf) return
+      resizeRaf = window.requestAnimationFrame(draw)
+    }
+
     draw()
-    window.addEventListener('resize', draw)
-    return () => window.removeEventListener('resize', draw)
+    window.addEventListener('resize', onResize, { passive: true })
+    return () => {
+      window.removeEventListener('resize', onResize)
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf)
+    }
   }, [visible])
 
   return (
