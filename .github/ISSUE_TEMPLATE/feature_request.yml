@@ -1,0 +1,52 @@
+name: Feature Request
+description: Propose a grounded improvement, dataset integration, or workflow enhancement for MARSIGHT.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What user need, scientific gap, or workflow limitation does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed improvement
+      description: Describe the solution you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: value
+    attributes:
+      label: Scientific or user value
+      description: How does this improve scientific clarity, usability, accessibility, or engineering quality?
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: How should the feature behave, including missing-data or error states?
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope_impact
+    attributes:
+      label: Scope and potential impact
+      description: Note affected layers (frontend, backend, tests, docs, provenance) and any known trade-offs or limitations.
+    validations:
+      required: false
+
+  - type: textarea
+    id: existing_functionality
+    attributes:
+      label: Relevant existing functionality
+      description: Reference existing views, modules, or endpoints this builds on or interacts with.
+    validations:
+      required: false

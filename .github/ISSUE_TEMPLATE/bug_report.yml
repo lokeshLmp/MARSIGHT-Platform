@@ -1,0 +1,107 @@
+name: Bug Report
+description: Report a reproducible UI, API, visualization, or calculation defect in MARSIGHT.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Briefly describe the problem.
+      placeholder: What went wrong?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: Reproduction steps
+      description: Provide clear steps to reproduce the issue.
+      placeholder: |
+        1. Open ...
+        2. Select region / route / dataset ...
+        3. Click ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What actually happened?
+    validations:
+      required: true
+
+  - type: input
+    id: browser_os
+    attributes:
+      label: Browser and operating system
+      placeholder: e.g., Chrome 131 / Windows 11
+    validations:
+      required: false
+
+  - type: input
+    id: viewport
+    attributes:
+      label: Viewport size
+      placeholder: e.g., 1440x900 or 390x844
+    validations:
+      required: false
+
+  - type: dropdown
+    id: theme
+    attributes:
+      label: Theme
+      options:
+        - Dark Mode
+        - Light Mode
+        - Both / Not applicable
+    validations:
+      required: false
+
+  - type: dropdown
+    id: region
+    attributes:
+      label: Selected Mars region
+      options:
+        - Jezero Crater
+        - Gale Crater
+        - South Polar
+        - Overview / Not region-specific
+    validations:
+      required: false
+
+  - type: input
+    id: route_or_dataset
+    attributes:
+      label: Relevant route or dataset
+      description: Optional route preset name, STAC collection, or item ID.
+      placeholder: e.g., Jezero Route B / DTEEC_002387_1985_003798_1985_A01
+    validations:
+      required: false
+
+  - type: textarea
+    id: api_response
+    attributes:
+      label: Relevant API response
+      description: Paste any relevant HTTP status or JSON snippet (remove any secrets or personal details).
+      render: json
+    validations:
+      required: false
+
+  - type: textarea
+    id: console_error
+    attributes:
+      label: Console error (if available)
+      description: Paste relevant browser console output or stack traces (remove any personal paths or credentials).
+      render: text
+    validations:
+      required: false
