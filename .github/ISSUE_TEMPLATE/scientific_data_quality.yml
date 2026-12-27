@@ -1,0 +1,105 @@
+name: Scientific Data Quality Issue
+description: Report incorrect provenance, product classification, coverage accounting, NoData handling, or unit/date metadata.
+title: "[Data Quality]: "
+labels: ["scientific-integrity"]
+body:
+  - type: input
+    id: data_source
+    attributes:
+      label: Data source
+      description: Provider or API involved.
+      placeholder: e.g., USGS Astrogeology STAC, Mars Trek WMTS, SIM 3292, Mars24
+    validations:
+      required: true
+
+  - type: input
+    id: collection_id
+    attributes:
+      label: STAC collection ID
+      placeholder: e.g., mro_hirise_socet_dtms or mro_ctx_controlled_usgs_dtms
+    validations:
+      required: false
+
+  - type: input
+    id: item_id
+    attributes:
+      label: STAC item ID
+      placeholder: e.g., DTEEC_002387_1985_003798_1985_A01
+    validations:
+      required: false
+
+  - type: input
+    id: product_type
+    attributes:
+      label: Product type
+      placeholder: e.g., HiRISE DTM, CTX DTM, HiRISE optical observation
+    validations:
+      required: false
+
+  - type: dropdown
+    id: classification
+    attributes:
+      label: Observed DTM / optical / unknown classification
+      options:
+        - DTM (elevation)
+        - Optical observation (no elevation)
+        - Unknown / unclassified
+        - Missing or conflicting metadata
+    validations:
+      required: true
+
+  - type: input
+    id: region
+    attributes:
+      label: Geographic region
+      placeholder: e.g., Jezero Crater, Gale Crater, South Polar, or lat/lon bounds
+    validations:
+      required: false
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed result
+      description: What did MARSIGHT display or return?
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What does the authoritative source indicate?
+    validations:
+      required: true
+
+  - type: textarea
+    id: coverage_info
+    attributes:
+      label: Coverage information
+      description: Distinguish STAC footprint intersection from sampled valid raster coverage if applicable.
+    validations:
+      required: false
+
+  - type: textarea
+    id: nodata_details
+    attributes:
+      label: NoData details
+      description: Note NoData pixel counts, gaps, or out-of-coverage segments observed.
+    validations:
+      required: false
+
+  - type: input
+    id: acquisition_date
+    attributes:
+      label: Acquisition date
+      description: Include only if stated by the source product; otherwise leave blank or note "Not declared".
+    validations:
+      required: false
+
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Provenance evidence
+      description: Link to the STAC item, PDS/HiRISE record, or relevant API response (no personal data or secrets).
+    validations:
+      required: true
