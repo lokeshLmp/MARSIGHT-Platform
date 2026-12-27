@@ -20,7 +20,7 @@ import { ResourceCatalogue } from '../features/ResourceCatalogue'
 import { discoverDatasets, type DatasetItem, type DatasetsResponse } from '../features/resourceCatalogueApi'
 import { computeWaypointKey } from '../features/missionBriefing'
 import { createRequestSequence, isAbortError } from '../features/missionState'
-import { buildTargetStacBbox, createEmptySlot } from '../features/scienceTargetIntelligence'
+import { buildTargetStacBbox, createEmptySlot, toGlobeFootprintClassification } from '../features/scienceTargetIntelligence'
 import { ScienceTargetInspector, type ScienceTargetCorrelationState } from '../features/ScienceTargetInspector'
 import {
   buildCogPreviewUrl,
@@ -606,6 +606,12 @@ export function App() {
             label: item.item_id,
             collection: item.collection,
             bbox: [item.bbox[0], item.bbox[1], item.bbox[2], item.bbox[3]],
+            footprint: item.footprint,
+            instrument: item.instrument,
+            mission: item.mission,
+            resolutionM: item.resolution_m,
+            ...toGlobeFootprintClassification(item),
+            stacItemUrl: item.stac_item_url,
           }))
         setGlobeFootprints(fps)
       }
@@ -634,7 +640,7 @@ export function App() {
         collection: item.collection,
         bbox: [minLon, minLat, maxLon, maxLat],
         footprint: item.footprint,
-        isDtm: item.has_dtm_asset !== false && item.product_kind !== 'optical_observation',
+        ...toGlobeFootprintClassification(item),
         stacItemUrl: item.stac_item_url,
         selected: true,
       },
@@ -708,21 +714,22 @@ export function App() {
     { id: 'resources', label: 'Data catalogue', icon: '▤' },
   ]
 
+  const stacReady = Boolean(health?.datasets?.stac_configured)
   const readySubsystemCount =
     1 + // Mars globe
-    (health?.datasets?.stac_configured ? 1 : 0) +
+    (stacReady ? 1 : 0) +
     (apiOnline ? 1 : 0) + // Live COG / registry endpoint online
     (health?.ai?.enabled ? 1 : 0)
 
   const pillText =
     connectivity.phase === 'online'
-      ? `API online (${connectivity.latencyMs ?? 0} ms) · STAC ready`
+      ? `API online (${connectivity.latencyMs ?? 0} ms) · ${stacReady ? 'STAC ready' : 'STAC unconfigured'}`
       : connectivity.phase === 'starting'
         ? 'Waking API service…'
         : connectivity.phase === 'checking'
           ? 'Checking API…'
           : connectivity.phase === 'degraded'
-            ? 'API degraded · Partial readiness'
+            ? `API degraded · ${stacReady ? 'STAC configured' : 'STAC unconfigured'}`
             : 'API offline · Basemap only'
 
   return (
@@ -778,9 +785,11 @@ export function App() {
           <span className="eyebrow">SYSTEM READINESS</span>
           <strong>
             {apiOnline
-              ? health?.raster?.status === 'ready'
+              ? health?.raster?.status === 'ready' && stacReady
                 ? 'Host raster & STAC pipeline online'
-                : 'API, STAC & Remote COG online'
+                : stacReady
+                  ? 'API, STAC & Remote COG online'
+                  : 'API online · STAC unconfigured'
               : connectivity.phase === 'starting' || connectivity.phase === 'checking'
                 ? 'Connecting to backend API…'
                 : 'Basemap active · API offline'}
@@ -861,7 +870,17 @@ export function App() {
                 <div className="hero-telemetry-strip">
                   <div>
                     <span>BACKEND &amp; STAC</span>
-                    <strong>{apiOnline ? 'Connected · USGS Ready' : connectivity.phase === 'starting' ? 'Waking API…' : 'Offline'}</strong>
+                    <strong>
+                      {connectivity.phase === 'online' && stacReady
+                        ? 'Connected · USGS Ready'
+                        : apiOnline
+                          ? stacReady
+                            ? 'Degraded · STAC configured'
+                            : 'Connected · STAC unconfigured'
+                          : connectivity.phase === 'starting'
+                            ? 'Waking API…'
+                            : 'Offline'}
+                    </strong>
                   </div>
                   <div>
                     <span>GLOBAL LAYERS</span>

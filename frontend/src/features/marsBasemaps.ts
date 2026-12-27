@@ -72,6 +72,7 @@ export type GlobeFootprint = {
   mission?: string | null
   resolutionM?: number | null
   isDtm?: boolean
+  productKind?: 'dtm' | 'optical_observation' | 'unknown'
   stacItemUrl?: string
   selected?: boolean
 }

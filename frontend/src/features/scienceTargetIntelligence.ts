@@ -131,6 +131,18 @@ export function classifyStacProductKind(item: Pick<StacItemLike, 'product_kind' 
   return 'unknown'
 }
 
+/**
+ * Fail-closed mapping for GlobeFootprint: sets isDtm = true ONLY when the
+ * canonical classifier confirms 'dtm', while preserving productKind so
+ * 'unknown' metadata is neither styled as DTM nor mislabeled as optical.
+ */
+export function toGlobeFootprintClassification(
+  item: Pick<StacItemLike, 'product_kind' | 'has_dtm_asset'>,
+): { productKind: StacProductKind; isDtm: boolean } {
+  const productKind = classifyStacProductKind(item)
+  return { productKind, isDtm: productKind === 'dtm' }
+}
+
 export type AsyncSlotStatus = 'idle' | 'loading' | 'success' | 'partial' | 'unavailable' | 'error' | 'stale'
 
 export interface CorrelatedSlot<T> {

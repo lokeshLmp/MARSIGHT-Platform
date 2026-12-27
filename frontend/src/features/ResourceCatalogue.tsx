@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { discoverDatasets, getDtmMetadata, type DatasetItem, type DatasetsResponse, type DtmMetadata } from './resourceCatalogueApi'
 import { hiriseDtmReference } from './hiriseDtmReference'
 import { ALL_MARS_IMAGERY_LAYERS, type DatasetAvailabilityStatus } from './marsBasemaps'
+import { classifyStacProductKind } from './scienceTargetIntelligence'
 
 const layerStatusLabel: Record<DatasetAvailabilityStatus, string> = {
   verified_available: 'Verified & available globally',
@@ -102,7 +103,7 @@ export function ResourceCatalogue({
   onBack: () => void
   initialBbox?: string | null
   onShowOnGlobe?: (item: DatasetItem) => void
-  onAnalyzeCogInTerrain?: (item: { itemId: string; collection: string }) => void
+  onAnalyzeCogInTerrain?: (item: { itemId: string; collection: string; bbox?: number[] | null }) => void
 }) {
   const [bbox, setBbox] = useState(initialBbox || '76,17,79,20')
   const [collection, setCollection] = useState('all')
@@ -139,6 +140,7 @@ export function ResourceCatalogue({
   }
 
   async function showHeader(item: DatasetItem) {
+    if (classifyStacProductKind(item) !== 'dtm') return
     setSelected(item)
     setMetadata(null)
     setBusy(true)
@@ -153,7 +155,7 @@ export function ResourceCatalogue({
   }
 
   return <div className="catalogue-page">
-    <div className="catalogue-titlebar"><button className="back-link" onClick={onBack}>← <span>Mission overview</span></button><span className="catalogue-pill">SOURCE REGISTER · 06 ENTRIES</span></div>
+    <div className="catalogue-titlebar"><button type="button" className="back-link" onClick={onBack}>← <span>Mission overview</span></button><span className="catalogue-pill">SOURCE REGISTER · 06 ENTRIES</span></div>
     <div className="catalogue-heading"><span className="eyebrow warm"><span className="eyebrow-line"/>DATA PROVENANCE</span><h1>Start with the source<span className="title-period">.</span></h1><p>Official planetary resources, their scope, and what MARSIGHT can currently access.</p></div>
     <section className="catalogue-notice" aria-label="NASA affiliation and data-use notice"><span>ⓘ</span><p><strong>MARSIGHT is an independent project and is not affiliated with or endorsed by NASA.</strong> NASA does not endorse any non-U.S. Government entity and is not responsible for information contained on non-U.S. Government websites. For non-U.S. Government websites, participants must comply with any data use parameters of that specific website.</p></section>
     <section className="dataset-discovery" aria-labelledby="dataset-discovery-title">
@@ -178,10 +180,17 @@ export function ResourceCatalogue({
         )}
         {discovery.collections.some((entry) => entry.status === 'unavailable') && <p className="dataset-state error" role="status">Some collections are temporarily unavailable; the results below may be partial.</p>}
         {discovery.items.length > 0 && <div className="dataset-results">{discovery.items.map((item) => {
-          const isDtm = item.has_dtm_asset !== false && item.product_kind !== 'optical_observation'
+          const productKind = classifyStacProductKind(item)
+          const isDtm = productKind === 'dtm'
+          const productTypeLabel =
+            productKind === 'dtm'
+              ? 'DTM (elevation)'
+              : productKind === 'optical_observation'
+                ? 'Optical image only (no DTM)'
+                : 'Unknown product type (elevation unconfirmed)'
           return <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
-          <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection} · {isDtm ? 'DTM (elevation)' : 'Optical image only (no DTM)'}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
-          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{isDtm && onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a>{isDtm && <button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button>}</div>
+          <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection} · {productTypeLabel}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
+          <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{isDtm && onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection, bbox: item.bbox })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a>{isDtm && <button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button>}</div>
         </article>})}</div>}
         {selected && metadata && <section className="header-metadata" aria-label={`Raster header metadata for ${metadata.item_id}`}>
           <div className="header-metadata-title"><div><span className="eyebrow">HEADER ONLY · NO PIXEL VALUES</span><h3>{metadata.title || metadata.item_id}</h3></div><span>{metadata.provenance.experimental ? 'Experimental research metadata' : 'Metadata'}</span></div>

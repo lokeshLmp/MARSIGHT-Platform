@@ -20,6 +20,7 @@ import {
   type TerrainWindowAnalysis,
 } from './terrainApi'
 import { requestTerrainExplanation, type TerrainAssistantResponse } from './terrainAssistantApi'
+import { buildTerrainExplanationProfileInput, type PixelProfileCoords } from './missionState'
 import './terrain-explorer.css'
 
 type WindowLayerKey =
@@ -225,7 +226,12 @@ function TerrainWindowCanvas({
         </span>
         <span>
           Raster: <strong>{windowData.raster.width} × {windowData.raster.height}</strong> · Spacing:{' '}
-          <strong>{(windowData.spacing_m_used ?? windowData.raster.resolution[0] ?? 2).toFixed(2)} m</strong>
+          <strong>
+            {typeof (windowData.spacing_m_used ?? windowData.raster.resolution[0]) === 'number' &&
+            Number.isFinite(windowData.spacing_m_used ?? windowData.raster.resolution[0])
+              ? `${(windowData.spacing_m_used ?? windowData.raster.resolution[0]).toFixed(2)} m`
+              : 'Unavailable'}
+          </strong>
           {windowData.processing_ms != null ? ` · Processed in ${windowData.processing_ms.toFixed(0)} ms` : ''}
         </span>
         {hoveredCell ? (
@@ -285,10 +291,10 @@ function ElevationProfileChart({ profile }: { profile: ElevationProfile }) {
   return (
     <div className="profile-chart-box">
       <svg viewBox="0 0 600 176" className="profile-svg" role="img" aria-label="Elevation profile transect chart">
-        <line x1="44" y1="24" x2="580" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
-        <line x1="44" y1="86" x2="580" y2="86" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
-        <line x1="44" y1="148" x2="580" y2="148" stroke="rgba(255,255,255,0.14)" />
-        <line x1="44" y1="24" x2="44" y2="148" stroke="rgba(255,255,255,0.14)" />
+        <line x1="44" y1="24" x2="580" y2="24" stroke="var(--line)" strokeDasharray="3 3" />
+        <line x1="44" y1="86" x2="580" y2="86" stroke="var(--line)" strokeDasharray="3 3" />
+        <line x1="44" y1="148" x2="580" y2="148" stroke="var(--line-strong)" />
+        <line x1="44" y1="24" x2="44" y2="148" stroke="var(--line-strong)" />
         <text x="6" y="28" fill="var(--faint)" fontSize="10">{maxE.toFixed(1)}m</text>
         <text x="6" y="90" fill="var(--faint)" fontSize="10">{((minE + maxE) / 2).toFixed(1)}m</text>
         <text x="6" y="150" fill="var(--faint)" fontSize="10">{minE.toFixed(1)}m</text>
@@ -406,6 +412,8 @@ export function TerrainExplorer({
   const [windowError, setWindowError] = useState<string | null>(null)
 
   const [profile, setProfile] = useState<ElevationProfile | null>(null)
+  const [profileSource, setProfileSource] = useState<'geo' | 'pixel' | null>(null)
+  const [lastPixelProfileCoords, setLastPixelProfileCoords] = useState<PixelProfileCoords | null>(null)
   const [profileError, setProfileError] = useState<string | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
   const [profilePixels, setProfilePixels] = useState({
@@ -537,6 +545,8 @@ export function TerrainExplorer({
     setProfileLoading(true)
     setProfileError(null)
     setProfile(null)
+    setProfileSource(null)
+    setLastPixelProfileCoords(null)
     try {
       let result: ElevationProfile
       if (profileMode === 'geo') {
@@ -558,8 +568,16 @@ export function TerrainExplorer({
           endLonDeg: eLon,
           endLatDeg: eLat,
         })
+        setProfile(result)
+        setProfileSource('geo')
+        setLastPixelProfileCoords(null)
       } else {
-        const coordinates = Object.values(profilePixels).map((value) => Number(value))
+        const coordinates = [
+          Number(profilePixels.startCol),
+          Number(profilePixels.startRow),
+          Number(profilePixels.endCol),
+          Number(profilePixels.endRow),
+        ]
         if (coordinates.some((value) => !Number.isInteger(value) || value < 0)) {
           throw new Error('Enter non-negative integer pixel coordinates.')
         }
@@ -573,8 +591,15 @@ export function TerrainExplorer({
               endCol: coordinates[2],
               endRow: coordinates[3],
             })
+        setProfile(result)
+        setProfileSource('pixel')
+        setLastPixelProfileCoords({
+          startCol: coordinates[0],
+          startRow: coordinates[1],
+          endCol: coordinates[2],
+          endRow: coordinates[3],
+        })
       }
-      setProfile(result)
       onProfileComputed?.(result)
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : 'The profile request failed.')
@@ -592,23 +617,25 @@ export function TerrainExplorer({
     setAssistantError(null)
     setAssistantResult(null)
     try {
-      const coordinates = profile ? Object.values(profilePixels).map(Number) : null
+      const profilePayload = buildTerrainExplanationProfileInput({
+        hasProfile: Boolean(profile),
+        profileSource,
+        pixelCoords: lastPixelProfileCoords,
+      })
       const winCol = Number(windowInput.colOff)
       const winRow = Number(windowInput.rowOff)
       const winW = Math.min(64, Math.max(3, Number(windowInput.width) || 32))
       const winH = Math.min(64, Math.max(3, Number(windowInput.height) || 32))
       setAssistantResult(
         await requestTerrainExplanation({
-          item_id: REGISTERED_PRODUCT_ID,
+          item_id: activeTarget.itemId,
           window: {
             colOff: Number.isInteger(winCol) && winCol >= 0 ? winCol : 0,
             rowOff: Number.isInteger(winRow) && winRow >= 0 ? winRow : 0,
             width: winW,
             height: winH,
           },
-          profile: coordinates
-            ? { startCol: coordinates[0], startRow: coordinates[1], endCol: coordinates[2], endRow: coordinates[3] }
-            : undefined,
+          profile: profilePayload,
           focusQuestion: focusQuestion.trim() || undefined,
         }),
       )
@@ -1023,7 +1050,13 @@ export function TerrainExplorer({
             )}
             <small>
               Status: <strong>{windowData.processing_status ?? 'live_cog'}</strong> · Spacing:{' '}
-              <strong>{(windowData.spacing_m_used ?? windowData.raster.resolution[0] ?? 2).toFixed(3)} m</strong> · Vertical:{' '}
+              <strong>
+                {typeof (windowData.spacing_m_used ?? windowData.raster.resolution[0]) === 'number' &&
+                Number.isFinite(windowData.spacing_m_used ?? windowData.raster.resolution[0])
+                  ? `${(windowData.spacing_m_used ?? windowData.raster.resolution[0]).toFixed(3)} m`
+                  : 'Unavailable'}
+              </strong>{' '}
+              · Vertical:{' '}
               <strong>{windowData.vertical_reference ?? 'Mars 2000 / MOLA datum convention'}</strong>
               {windowData.acquisition_datetime_status === 'unverified_collection_placeholder'
                 ? ' · Acquisition date: Unverified (STAC collection placeholder)'
