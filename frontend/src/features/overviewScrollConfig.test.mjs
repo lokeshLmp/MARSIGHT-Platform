@@ -146,4 +146,19 @@ test('MarsGlobe separates Overview wheel pass-through from Map wheel zoom and St
   // Overscanned draw height keeps scroll parallax seamless; single RAF only for resize coalescing
   assert.match(starfieldSrc, /STARFIELD_OVERSCAN_PX\s*=\s*24/)
   assert.doesNotMatch(starfieldSrc, /tick\s*=|setInterval/)
+
+  // V1.3: Monotonic reveal order (no index % 4 out-of-order pop-in) + predecessor sweep
+  const appSrc = readFileSync(new URL('../app/App.tsx', import.meta.url), 'utf8')
+  const choreoSrc = readFileSync(new URL('../shared/ui/useScrollChoreography.ts', import.meta.url), 'utf8')
+  const indexCss = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+  assert.doesNotMatch(appSrc, /data-reveal-delay=\{String\(index\s*%\s*4\)\}/)
+  assert.match(appSrc, /data-reveal-delay=\{String\(index\)\}/)
+  assert.match(choreoSrc, /for \(let i = 0; i <= maxIndex; i \+= 1\)/)
+  assert.equal(OVERVIEW_SCROLL_LIMITS.revealThreshold, 0.01)
+
+  // V1.4: Atomic theme swap prevents unreadable mid-transition contrast flashes
+  assert.match(appSrc, /root\.classList\.add\('theme-switching'\)/)
+  assert.match(appSrc, /root\.classList\.remove\('theme-switching'\)/)
+  assert.match(indexCss, /html\.theme-switching[\s\S]*?transition-property:\s*none\s*!important/)
+  assert.doesNotMatch(indexCss, /overflow-x:\s*clip;\s*transition:\s*background-color/)
 })

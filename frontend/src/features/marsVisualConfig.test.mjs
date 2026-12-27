@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   ARTISTIC_LIGHTING_DISCLOSURE,
   CAMERA_CHOREOGRAPHY,
   MARS_ATMOSPHERE_DISCLOSURE,
+  MARS_GLOBE_BASE_COLOR,
   createFlightController,
   generateStarfieldPoints,
   getImageryVisualTuning,
@@ -11,26 +13,29 @@ import {
   getMarsLightingProfile,
   lerpNumber,
   resolveFlightDuration,
+  shouldRunCesiumRenderLoop,
   shouldShowStarfield,
 } from './marsVisualConfig.ts'
 
-test('Mars atmosphere profiles stay bounded and restrained across Dark and Light themes', () => {
+test('Mars atmosphere profiles disable SkyAtmosphere rim bug and stay restrained across Dark and Light themes', () => {
   const modes = ['overview', 'map']
   const themes = ['dark', 'light']
   for (const theme of themes) {
     for (const mode of modes) {
       const p = getMarsAtmosphereProfile(theme, mode)
-      assert.equal(p.show, theme === 'dark', `${theme}/${mode} outer SkyAtmosphere should only show in dark mode`)
+      assert.equal(p.show, false, `${theme}/${mode} outer SkyAtmosphere must stay off to prevent CesiumJS 1.130 black limb ring`)
       assert.equal(p.showGroundAtmosphere, true)
-      assert.ok(p.lightIntensity > 0 && p.lightIntensity < 25, `${theme}/${mode} lightIntensity out of restrained range`)
+      assert.equal(p.brightnessShift, 0, `${theme}/${mode} brightnessShift must stay neutral (0) to avoid dark grazing limb`)
+      assert.ok(p.lightIntensity > 0 && p.lightIntensity < 20, `${theme}/${mode} lightIntensity out of restrained range`)
+      assert.ok(p.groundLightIntensity > 0 && p.groundLightIntensity <= 6, `${theme}/${mode} groundLightIntensity out of restrained range`)
       assert.ok(p.rayleighScaleHeight >= 5_000 && p.rayleighScaleHeight <= 15_000)
       assert.ok(p.mieScaleHeight >= 1_500 && p.mieScaleHeight <= 8_000)
       assert.ok(p.mieAnisotropy > -1 && p.mieAnisotropy < 1)
-      assert.ok(p.brightnessShift < 0, 'Atmosphere brightness must remain subdued below default Earth haze')
       for (const c of p.rayleighCoefficient) assert.ok(c > 0 && c < 1e-4)
       for (const c of p.mieCoefficient) assert.ok(c > 0 && c < 1e-4)
     }
   }
+  assert.equal(MARS_GLOBE_BASE_COLOR, '#8f624f')
   // Light mode must be calmer than Dark mode against mineral ivory
   assert.ok(
     getMarsAtmosphereProfile('light', 'overview').lightIntensity <
@@ -40,6 +45,39 @@ test('Mars atmosphere profiles stay bounded and restrained across Dark and Light
   const darkOv = getMarsAtmosphereProfile('dark', 'overview')
   assert.ok(darkOv.rayleighCoefficient[0] > darkOv.rayleighCoefficient[2])
   assert.match(MARS_ATMOSPHERE_DISCLOSURE.toLowerCase(), /not live weather/)
+})
+
+test('shouldRunCesiumRenderLoop pauses inactive, hidden, unmounted, and off-screen globes', () => {
+  assert.equal(
+    shouldRunCesiumRenderLoop({ mounted: true, active: true, documentVisible: true, inViewport: true }),
+    true,
+  )
+  assert.equal(
+    shouldRunCesiumRenderLoop({ mounted: false, active: true, documentVisible: true, inViewport: true }),
+    false,
+  )
+  assert.equal(
+    shouldRunCesiumRenderLoop({ mounted: true, active: false, documentVisible: true, inViewport: true }),
+    false,
+  )
+  assert.equal(
+    shouldRunCesiumRenderLoop({ mounted: true, active: true, documentVisible: false, inViewport: true }),
+    false,
+  )
+  assert.equal(
+    shouldRunCesiumRenderLoop({ mounted: true, active: true, documentVisible: true, inViewport: false }),
+    false,
+  )
+
+  const globeSrc = readFileSync(new URL('./MarsGlobe.tsx', import.meta.url), 'utf8')
+  assert.match(globeSrc, /MARS_GLOBE_BASE_COLOR/)
+  assert.match(globeSrc, /premultipliedAlpha:\s*false/)
+  assert.match(globeSrc, /Color\.fromBytes\(244,\s*240,\s*232,\s*0\)/)
+  assert.match(globeSrc, /shouldRunCesiumRenderLoop\(/)
+  assert.match(globeSrc, /activeViewer\.useDefaultRenderLoop\s*=\s*shouldRun/)
+  assert.match(globeSrc, /visibilityObserver\?\.disconnect\(\)/)
+  assert.match(globeSrc, /removeEventListener\('visibilitychange',\s*onVisibilityChange\)/)
+  assert.match(globeSrc, /activeViewer\.scene\.requestRender\(\)/)
 })
 
 test('artistic lighting separates overview drama from map readability and carries honesty disclosure', () => {

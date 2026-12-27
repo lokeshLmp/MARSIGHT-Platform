@@ -119,32 +119,34 @@
   transform: scale(1);
 }
 
-/* Subtle atmospheric grounding glow ONLY in Overview */
+/* Subtle atmospheric grounding glow + whisper-thin decorative orbital ring ONLY in Overview */
 :root[data-theme="dark"] .mars-globe.mode-overview .globe-stage::after {
   content: '';
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 82%;
-  height: 82%;
+  width: 84%;
+  height: 84%;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(235, 114, 80, 0.085) 0%, rgba(118, 173, 201, 0.045) 48%, transparent 72%);
+  border: 1px solid rgba(235, 114, 80, 0.14);
+  box-shadow: 0 0 0 18px rgba(118, 173, 201, 0.032);
+  background: radial-gradient(circle, rgba(235, 114, 80, 0.095) 0%, rgba(118, 173, 201, 0.048) 46%, transparent 72%);
   pointer-events: none;
   z-index: 0;
 }
 
-/* Subtle surface-grounding shadow ONLY in Light Mode so Mars feels physically seated on ivory */
+/* Soft mineral grounding shadow ONLY in Light Mode so Mars feels physically seated on sandstone */
 :root[data-theme="light"] .mars-globe.mode-overview .globe-stage::after {
   content: '';
   position: absolute;
   left: 50%;
   bottom: 4%;
-  width: 58%;
-  height: 18px;
+  width: 62%;
+  height: 22px;
   transform: translateX(-50%);
   border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(58, 38, 22, 0.14) 0%, rgba(58, 38, 22, 0.04) 55%, transparent 78%);
+  background: radial-gradient(ellipse at center, rgba(48, 32, 16, 0.12) 0%, rgba(48, 32, 16, 0.045) 52%, transparent 78%);
   pointer-events: none;
   z-index: 0;
 }
@@ -448,7 +450,8 @@
   .globe-heading {
     flex-direction: column;
     align-items: flex-start;
-    gap: 4px;
+    gap: 3px;
+    margin-bottom: 6px;
   }
 
   .globe-hud-top-left,
@@ -456,7 +459,11 @@
     flex-wrap: wrap;
   }
 
-  .mars-globe.mode-overview .globe-stage,
+  .mars-globe.mode-overview .globe-stage {
+    height: clamp(220px, 62vw, 276px);
+    min-height: 220px;
+  }
+
   .mars-globe.mode-map .globe-stage {
     height: clamp(240px, 70vw, 310px);
     min-height: 240px;
@@ -895,9 +902,9 @@
 }
 
 .sti-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  display: block;
+  column-count: 2;
+  column-gap: 10px;
 }
 
 .sti-section {
@@ -906,13 +913,16 @@
   border-radius: 6px;
   background: var(--bg-elevated);
   padding: 10px 11px;
+  margin-bottom: 10px;
   display: grid;
   gap: 7px;
   align-content: start;
+  break-inside: avoid;
 }
 
 .sti-section-wide {
-  grid-column: 1 / -1;
+  column-span: all;
+  margin-top: 10px;
 }
 
 .sti-section-head {
@@ -1219,7 +1229,7 @@
 
 @media (max-width: 900px) {
   .sti-grid {
-    grid-template-columns: minmax(0, 1fr);
+    column-count: 1;
   }
 }
 

@@ -64,12 +64,14 @@ import {
   ARTISTIC_LIGHTING_DISCLOSURE,
   CAMERA_CHOREOGRAPHY,
   MARS_ATMOSPHERE_DISCLOSURE,
+  MARS_GLOBE_BASE_COLOR,
   createFlightController,
   getImageryVisualTuning,
   getMarsAtmosphereProfile,
   getMarsLightingProfile,
   lerpNumber,
   resolveFlightDuration,
+  shouldRunCesiumRenderLoop,
   type GlobeViewMode,
   type VisualTheme,
 } from './marsVisualConfig'
@@ -373,6 +375,15 @@ function applyMarsAtmosphere(viewer: Viewer, theme: VisualTheme, mode: GlobeView
     scene.atmosphere.dynamicLighting = DynamicAtmosphereLightingType.SCENE_LIGHT
     scene.atmosphere.lightIntensity = profile.groundLightIntensity
   }
+
+  // Clear Light Mode's offscreen WebGL framebuffer to warm mineral ivory RGB
+  // rather than pure black (0,0,0,0) so MSAA silhouette edge samples blend
+  // toward ivory instead of producing a ~1 px dark fringe, while alpha = 0
+  // keeps the canvas seamlessly transparent over the page backdrop & grid.
+  scene.backgroundColor =
+    theme === 'light'
+      ? Color.fromBytes(244, 240, 232, 0)
+      : Color.TRANSPARENT
 }
 
 export function MarsGlobe({
@@ -612,6 +623,13 @@ export function MarsGlobe({
     return undefined
   }, [mode, active, syncCameraFrustum])
 
+  // Sync Cesium default render loop promptly when active view toggles
+  useEffect(() => {
+    const viewer = viewerRef.current as (Viewer & { __marsightSyncLoop?: () => void }) | null
+    if (!viewer || viewer.isDestroyed()) return
+    viewer.__marsightSyncLoop?.()
+  }, [active])
+
   // Explicit mode-aware wheel handling:
   // - Overview: capture & stopPropagation() WITHOUT preventDefault() so Cesium's
   //   ScreenSpaceEventHandler never blocks native document scrolling.
@@ -671,7 +689,7 @@ export function MarsGlobe({
       const isCoarsePointer =
         typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
       const marsGlobe = new Globe(MARS_ELLIPSOID)
-      marsGlobe.baseColor = Color.fromCssColorString('#1e110d')
+      marsGlobe.baseColor = Color.fromCssColorString(MARS_GLOBE_BASE_COLOR)
       marsGlobe.enableLighting = true
       marsGlobe.dynamicAtmosphereLighting = true
       marsGlobe.dynamicAtmosphereLightingFromSun = false
@@ -703,13 +721,12 @@ export function MarsGlobe({
         skyBox: false,
         timeline: false,
         useBrowserRecommendedResolution: false,
-        contextOptions: { webgl: { alpha: true, antialias: true } },
+        contextOptions: { webgl: { alpha: true, antialias: true, premultipliedAlpha: false } },
       })
 
       const activeViewer = viewer
       viewerRef.current = activeViewer
       activeViewer.resolutionScale = Math.min(window.devicePixelRatio || 1, isCoarsePointer ? 1.5 : 2)
-      activeViewer.scene.backgroundColor = Color.TRANSPARENT
       activeViewer.camera.constrainedAxis = Cartesian3.UNIT_Z
       applyMarsAtmosphere(activeViewer, themeRef.current, modeRef.current)
 
@@ -852,10 +869,51 @@ export function MarsGlobe({
           setStatus('fallback')
         }
       }
+      let inViewport = true
+      const syncRenderLoop = () => {
+        if (disposed || activeViewer.isDestroyed()) return
+        const shouldRun = shouldRunCesiumRenderLoop({
+          mounted: !disposed,
+          active: activeRef.current,
+          documentVisible: document.visibilityState === 'visible',
+          inViewport,
+        })
+        if (activeViewer.useDefaultRenderLoop !== shouldRun) {
+          activeViewer.useDefaultRenderLoop = shouldRun
+          if (shouldRun) {
+            frameTime = performance.now()
+            activeViewer.resize()
+            activeViewer.scene.requestRender()
+          }
+        }
+      }
+
+      let visibilityObserver: IntersectionObserver | undefined
+      if (typeof IntersectionObserver !== 'undefined') {
+        visibilityObserver = new IntersectionObserver(
+          (entries) => {
+            const entry = entries[0]
+            if (!entry) return
+            inViewport = entry.isIntersecting
+            syncRenderLoop()
+          },
+          { threshold: 0, rootMargin: '180px 0px 180px 0px' },
+        )
+        visibilityObserver.observe(stageRef.current ?? container)
+      }
+
+      const onVisibilityChange = () => syncRenderLoop()
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      syncRenderLoop()
+
+      // Store loop sync on the viewer instance hook via a lightweight ref callback
+      ;(activeViewer as Viewer & { __marsightSyncLoop?: () => void }).__marsightSyncLoop = syncRenderLoop
+
       const onContextRestored = () => {
         if (!disposed) {
           setErrorReason(null)
           setStatus('ready')
+          syncRenderLoop()
         }
       }
       const onPointerDown = () => pauseTemporarily()
@@ -1054,6 +1112,10 @@ export function MarsGlobe({
 
       return () => {
         disposed = true
+        activeViewer.useDefaultRenderLoop = false
+        delete (activeViewer as Viewer & { __marsightSyncLoop?: () => void }).__marsightSyncLoop
+        visibilityObserver?.disconnect()
+        document.removeEventListener('visibilitychange', onVisibilityChange)
         resizeObserver?.disconnect()
         removeTileProgress()
         removeMoveEnd()
@@ -1301,7 +1363,7 @@ export function MarsGlobe({
           color: Color.fromCssColorString('#f5d5a7'),
           outlineColor: Color.fromCssColorString('#0b0d13'),
           outlineWidth: 1.5,
-          distanceDisplayCondition: new DistanceDisplayCondition(80_000, 2_800_000),
+          distanceDisplayCondition: new DistanceDisplayCondition(260_000, 2_800_000),
         },
         label: {
           text: lm.name,
@@ -1309,8 +1371,8 @@ export function MarsGlobe({
           fillColor: Color.fromCssColorString('#f7efe6'),
           showBackground: true,
           backgroundColor: Color.fromCssColorString('#0d1017').withAlpha(0.75),
-          pixelOffset: new Cartesian2(0, -14),
-          distanceDisplayCondition: new DistanceDisplayCondition(80_000, 2_600_000),
+          pixelOffset: new Cartesian2(0, -24),
+          distanceDisplayCondition: new DistanceDisplayCondition(260_000, 2_600_000),
         },
       })
       overlayEntitiesRef.current.push(lmEntity)
@@ -1399,8 +1461,10 @@ export function MarsGlobe({
           showBackground: true,
           backgroundColor: Color.fromCssColorString(isSelected ? '#122126' : '#0b0d13').withAlpha(isSelected ? 0.94 : 0.8),
           pixelOffset: new Cartesian2(0, isSelected ? -26 : 19),
-          // Declutter close-zoom labels: keep selected label prominent; show unselected labels only at local zoom
-          distanceDisplayCondition: new DistanceDisplayCondition(0, isSelected ? 1_600_000 : 85_000),
+          eyeOffset: new Cartesian3(0, 0, isSelected ? -5_000 : 0),
+          disableDepthTestDistance: isSelected ? Number.POSITIVE_INFINITY : undefined,
+          // Declutter close-zoom labels: keep selected label prominent; show unselected labels only at very close zoom
+          distanceDisplayCondition: new DistanceDisplayCondition(0, isSelected ? 1_600_000 : 28_000),
         },
       })
       overlayEntitiesRef.current.push(targetEntity)
@@ -1618,7 +1682,7 @@ export function MarsGlobe({
               fillColor: Color.fromCssColorString('#f2f0ec'),
               showBackground: true,
               backgroundColor: Color.fromCssColorString('#111317').withAlpha(0.8),
-              pixelOffset: new Cartesian2(0, -16),
+              pixelOffset: new Cartesian2(0, 22),
               distanceDisplayCondition: new DistanceDisplayCondition(0, 3_200_000),
             }
           : undefined,

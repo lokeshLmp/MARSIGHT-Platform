@@ -482,7 +482,9 @@ export function ScienceTargetInspector({
             <div>
               <dt>Missing-data state</dt>
               <dd>
-                <code>{ev.missingDataState}</code>
+                {ev.missingDataState
+                  ? ev.missingDataState.replace(/_/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())
+                  : 'None reported'}
               </dd>
             </div>
             <div>

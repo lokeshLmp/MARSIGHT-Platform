@@ -32,6 +32,22 @@ export function formatExtremumCount(count: number): string {
   return count === 1 ? '1 extremum' : `${count} extrema`
 }
 
+export function formatSolCurveModeLabel(mode: 'local_sol' | 'from_timestamp' | string): string {
+  if (mode === 'local_sol') return 'Local sol (LMST 00:00–24:00)'
+  if (mode === 'from_timestamp') return '24 Mars h from timestamp'
+  return mode.replace(/_/g, ' ')
+}
+
+export function formatSolCurveBasisLabel(basis: string): string {
+  if (basis === 'fixed_288_substep_grid_unobstructed_ellipsoid') {
+    return 'Fixed 288-substep grid (unobstructed ellipsoid)'
+  }
+  if (basis === 'fixed_grid_estimate_unobstructed_ellipsoid') {
+    return 'Fixed-grid estimate (unobstructed ellipsoid)'
+  }
+  return basis.replace(/_/g, ' ')
+}
+
 export function formatRefinementStatusDisplay(illum: MarsSolCurveIllumination): string {
   if (illum.grazing_extremum_count > 0 && illum.grazing_refined_interval_count === 0) {
     return 'Candidate detected — 0 eligible flank intervals refined (0 extra evals)'

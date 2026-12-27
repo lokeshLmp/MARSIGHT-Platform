@@ -153,6 +153,7 @@
   min-width: 0;
   width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .sol-curve-svg {
@@ -160,6 +161,38 @@
   min-width: 0;
   height: auto;
   display: block;
+}
+
+.sol-curve-scroll-hint {
+  display: none;
+  margin: 0;
+  color: var(--faint);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 560px) {
+  .sol-curve-svg-wrap {
+    padding-bottom: 4px;
+    border-radius: 5px;
+    border-right: 2px solid var(--accent-line);
+  }
+
+  .sol-curve-svg {
+    min-width: 460px;
+  }
+
+  .sol-curve-axis-label {
+    font-size: 13px;
+  }
+
+  .sol-curve-axis-title {
+    font-size: 11.5px;
+  }
+
+  .sol-curve-scroll-hint {
+    display: block;
+  }
 }
 
 .sol-curve-gridline {

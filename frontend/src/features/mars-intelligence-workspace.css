@@ -991,9 +991,8 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-elevated);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   overflow-wrap: anywhere;
 }
@@ -1174,6 +1173,7 @@
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--faint);
+  white-space: nowrap;
 }
 
 .mission-matrix-table td small {

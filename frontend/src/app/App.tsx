@@ -31,6 +31,7 @@ import {
   type GeologyIdentifyResult,
   type MarsEphemerisResult,
   type MarsSolCurveResult,
+  type RouteComparisonResult,
   type RouteEvaluationResult,
   type SolCurveMode,
   type TerrainWindowAnalysis,
@@ -193,10 +194,21 @@ export function App() {
   const [latestTerrainWindow, setLatestTerrainWindow] = useState<TerrainWindowAnalysis | null>(null)
   const [latestProfile, setLatestProfile] = useState<ElevationProfile | null>(null)
 
-  // Shared P3-P0 mission evidence slots (preserve P2 results across views with strict scoping)
+  // Shared P3-P0 mission evidence slots (single source of truth across views with strict scoping)
+  const [plannerDtmKey, setPlannerDtmKey] = useState<string>('primary')
   const [routeEvaluation, setRouteEvaluation] = useState<RouteEvaluationResult | null>(null)
   const [routeEvaluationError, setRouteEvaluationError] = useState<string | null>(null)
-  const [routeEvalMeta, setRouteEvalMeta] = useState<{ regionId: MarsRegionId; waypointKey: string } | null>(null)
+  const [routeEvalMeta, setRouteEvalMeta] = useState<{
+    regionId: MarsRegionId
+    waypointKey: string
+    dtmKey: string
+  } | null>(null)
+  const [plannerComparison, setPlannerComparison] = useState<RouteComparisonResult | null>(null)
+  const [plannerComparisonError, setPlannerComparisonError] = useState<string | null>(null)
+  const [plannerComparisonMeta, setPlannerComparisonMeta] = useState<{
+    regionId: MarsRegionId
+    dtmKey: string
+  } | null>(null)
   const [geologyResult, setGeologyResult] = useState<GeologyIdentifyResult | null>(null)
   const [geologyError, setGeologyError] = useState<string | null>(null)
   const [geologyMeta, setGeologyMeta] = useState<{ regionId: MarsRegionId; latDeg: number; lonDeg: number } | null>(null)
@@ -209,16 +221,30 @@ export function App() {
 
   useEffect(() => {
     const root = document.documentElement
+    const themeChanged = root.dataset.theme !== theme
+    if (themeChanged) {
+      root.classList.add('theme-switching')
+    }
     root.dataset.theme = theme
     root.style.colorScheme = theme
     const themeColorMeta = document.querySelector('meta[name="theme-color"]')
     if (themeColorMeta) {
-      themeColorMeta.setAttribute('content', theme === 'light' ? '#f1ede5' : '#070a10')
+      themeColorMeta.setAttribute('content', theme === 'light' ? '#e9e2d5' : '#070a10')
     }
     try {
       localStorage.setItem('marsight-theme', theme)
     } catch {
       /* Theme still applies for the active session. */
+    }
+    if (!themeChanged) return undefined
+    // Flush styles atomically before re-enabling normal hover/reveal transitions.
+    void root.offsetWidth
+    const raf = window.requestAnimationFrame(() => {
+      root.classList.remove('theme-switching')
+    })
+    return () => {
+      window.cancelAnimationFrame(raf)
+      root.classList.remove('theme-switching')
     }
   }, [theme])
 
@@ -487,9 +513,13 @@ export function App() {
     setRouteWaypoints([])
     setLatestTerrainWindow(null)
     setLatestProfile(null)
+    setPlannerDtmKey('primary')
     setRouteEvaluation(null)
     setRouteEvaluationError(null)
     setRouteEvalMeta(null)
+    setPlannerComparison(null)
+    setPlannerComparisonError(null)
+    setPlannerComparisonMeta(null)
     setGeologyResult(null)
     setGeologyError(null)
     setGeologyMeta(null)
@@ -541,18 +571,45 @@ export function App() {
   )
 
   const handleRouteEvaluationChange = useCallback(
-    (res: RouteEvaluationResult | null) => {
+    (res: RouteEvaluationResult | null, dtmKeyOverride?: string) => {
       setRouteEvaluation(res)
       if (res) {
         setRouteEvalMeta({
           regionId: activeRegionId,
           waypointKey: computeWaypointKey(routeWaypoints),
+          dtmKey: dtmKeyOverride ?? plannerDtmKey,
         })
       } else {
         setRouteEvalMeta(null)
       }
     },
-    [activeRegionId, routeWaypoints],
+    [activeRegionId, routeWaypoints, plannerDtmKey],
+  )
+
+  const handlePlannerDtmKeyChange = useCallback((nextKey: string) => {
+    setPlannerDtmKey(nextKey)
+    // Changing DTM source invalidates prior evaluation & comparison so selector and results never disagree.
+    setRouteEvaluation(null)
+    setRouteEvaluationError(null)
+    setRouteEvalMeta(null)
+    setPlannerComparison(null)
+    setPlannerComparisonError(null)
+    setPlannerComparisonMeta(null)
+  }, [])
+
+  const handlePlannerComparisonChange = useCallback(
+    (res: RouteComparisonResult | null, dtmKeyOverride?: string) => {
+      setPlannerComparison(res)
+      if (res) {
+        setPlannerComparisonMeta({
+          regionId: activeRegionId,
+          dtmKey: dtmKeyOverride ?? plannerDtmKey,
+        })
+      } else {
+        setPlannerComparisonMeta(null)
+      }
+    },
+    [activeRegionId, plannerDtmKey],
   )
 
   const handleEphemResultChange = useCallback(
@@ -1225,7 +1282,7 @@ export function App() {
                         className="feature-card"
                         key={feature.id}
                         data-reveal
-                        data-reveal-delay={String(index % 4)}
+                        data-reveal-delay={String(index)}
                       >
                         <div className="feature-top">
                           <span className={`feature-icon ${accent}`}>
@@ -1471,8 +1528,16 @@ export function App() {
               latestTerrainWindow={latestTerrainWindow}
               latestProfile={latestProfile}
               externalRouteEvaluation={routeEvaluation}
+              externalRouteEvaluationMeta={routeEvalMeta}
               onRouteEvaluationChange={handleRouteEvaluationChange}
               onRouteEvaluationErrorChange={setRouteEvaluationError}
+              externalSelectedDtmKey={plannerDtmKey}
+              onSelectedDtmKeyChange={handlePlannerDtmKeyChange}
+              externalComparisonResult={plannerComparison}
+              externalComparisonMeta={plannerComparisonMeta}
+              externalComparisonError={plannerComparisonError}
+              onComparisonResultChange={handlePlannerComparisonChange}
+              onComparisonErrorChange={setPlannerComparisonError}
               externalGeologyResult={geologyResult}
               externalGeologyError={geologyError}
               geologyRegionId={geologyMeta?.regionId ?? null}

@@ -6,8 +6,10 @@ import {
   formatExtremumCount,
   formatRefinementStatusDisplay,
   formatRefinementTruncationDisclosure,
+  formatSolCurveBasisLabel,
   formatSolCurveBoundaryDisclosure,
   formatSolCurveBriefingLines,
+  formatSolCurveModeLabel,
   ILLUMINATION_REGIME_LABELS,
   REFINEMENT_STATUS_LABELS,
 } from './solCurveFormatting.ts'
@@ -145,6 +147,37 @@ test('truncation, boundary disclosure, SVG geometry, and briefing lines stay con
   assert.match(joined, /REFINEMENT TRUNCATED/)
   assert.match(joined, /Boundary Note/)
   assert.match(joined, /18\.75 Mars s/)
+})
+
+test('V2 human-readable Mars24 mode & basis formatters replace raw snake_case in UI', () => {
+  assert.equal(formatSolCurveModeLabel('local_sol'), 'Local sol (LMST 00:00–24:00)')
+  assert.equal(formatSolCurveModeLabel('from_timestamp'), '24 Mars h from timestamp')
+  assert.equal(
+    formatSolCurveBasisLabel('fixed_288_substep_grid_unobstructed_ellipsoid'),
+    'Fixed 288-substep grid (unobstructed ellipsoid)',
+  )
+  assert.equal(
+    formatSolCurveBasisLabel('fixed_grid_estimate_unobstructed_ellipsoid'),
+    'Fixed-grid estimate (unobstructed ellipsoid)',
+  )
+
+  const indexCss = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+  const themeInit = readFileSync(new URL('../../public/theme-init.js', import.meta.url), 'utf8')
+  const globeCss = readFileSync(new URL('./mars-globe.css', import.meta.url), 'utf8')
+  const intelCss = readFileSync(new URL('./mars-intelligence-workspace.css', import.meta.url), 'utf8')
+  const catalogueCss = readFileSync(new URL('./resource-catalogue.css', import.meta.url), 'utf8')
+
+  // Light Mode warm sandstone/parchment elevation + header smudge fix
+  assert.match(indexCss, /--bg:\s*#e9e2d5/)
+  assert.match(indexCss, /--topbar-bg:\s*rgba\(233,\s*226,\s*213,\s*0\.94\)/)
+  assert.match(themeInit, /#e9e2d5/)
+  // Inspector Card A/B masonry flow + Intelligence TIMESTAMP nowrap + Catalogue semantic badges
+  assert.match(globeCss, /\.sti-grid\s*\{[\s\S]*?column-count:\s*2/)
+  assert.match(globeCss, /\.sti-section-wide\s*\{[\s\S]*?column-span:\s*all/)
+  assert.match(intelCss, /\.mission-matrix-table th\s*\{[\s\S]*?white-space:\s*nowrap/)
+  assert.match(catalogueCss, /\.dataset-kind-pill\.is-dtm/)
+  assert.match(catalogueCss, /\.dataset-kind-pill\.is-optical/)
+  assert.match(catalogueCss, /\.dataset-kind-pill\.is-unknown/)
 })
 
 test('Defect A, Defect B, and chart placement wiring match finalized P3-P0.4 scope', () => {

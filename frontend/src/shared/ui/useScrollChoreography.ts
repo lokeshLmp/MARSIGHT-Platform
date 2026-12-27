@@ -151,12 +151,25 @@ export function useScrollChoreography({
 
       revealObserver = new IntersectionObserver(
         (entries) => {
-          const revealCutoff = window.innerHeight * 0.96
-          for (const entry of entries) {
-            if (entry.isIntersecting || entry.boundingClientRect.top < revealCutoff) {
-              const target = entry.target as HTMLElement
-              markRevealed(target, false)
-              revealObserver?.unobserve(target)
+          const revealCutoff = window.innerHeight + 48
+          const intersecting = entries
+            .filter((entry) => entry.isIntersecting || entry.boundingClientRect.top < revealCutoff)
+            .map((entry) => entry.target as HTMLElement)
+          if (intersecting.length === 0) return
+
+          // Reveal every intersecting element AND any earlier pending DOM sibling
+          // so cards can never pop in out of order behind an empty slot.
+          let maxIndex = -1
+          for (const target of intersecting) {
+            const idx = revealTargets.indexOf(target)
+            if (idx > maxIndex) maxIndex = idx
+          }
+
+          for (let i = 0; i <= maxIndex; i += 1) {
+            const el = revealTargets[i]
+            if (!el.classList.contains('is-revealed')) {
+              markRevealed(el, false)
+              revealObserver?.unobserve(el)
             }
           }
         },

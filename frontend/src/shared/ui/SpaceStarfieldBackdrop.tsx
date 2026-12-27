@@ -45,27 +45,38 @@ export function SpaceStarfieldBackdrop({ theme, active }: SpaceStarfieldBackdrop
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, width, height)
 
-      // Restrained density, lower on mobile to keep UI crisp and quiet
-      const starCount = width < 640 ? 64 : width < 1120 ? 96 : 132
+      // Subtle galactic dust band (purely ambient framing; never astronomical catalog data)
+      const bandGrad = ctx.createLinearGradient(width * 0.08, height * 0.88, width * 0.92, height * 0.12)
+      bandGrad.addColorStop(0, 'rgba(130, 162, 204, 0)')
+      bandGrad.addColorStop(0.36, 'rgba(148, 178, 214, 0.028)')
+      bandGrad.addColorStop(0.5, 'rgba(218, 168, 136, 0.032)')
+      bandGrad.addColorStop(0.66, 'rgba(138, 170, 210, 0.022)')
+      bandGrad.addColorStop(1, 'rgba(130, 162, 204, 0)')
+      ctx.fillStyle = bandGrad
+      ctx.fillRect(0, 0, width, height)
+
+      // Two restrained magnitude planes — deterministic, zero flicker, lower density on mobile
+      const starCount = width < 640 ? 80 : width < 1120 ? 124 : 168
       const stars = generateStarfieldPoints(20260730, starCount)
 
       for (const star of stars) {
         const x = star.xFrac * width
         const y = star.yFrac * height
         const rgb = TINT_RGB[star.tint]
-        ctx.fillStyle = `rgba(${rgb}, ${star.alpha})`
+        const boostAlpha = Math.min(0.68, star.alpha * 1.18)
+        ctx.fillStyle = `rgba(${rgb}, ${boostAlpha.toFixed(3)})`
         ctx.beginPath()
         ctx.arc(x, y, star.radiusPx, 0, Math.PI * 2)
         ctx.fill()
 
         // Whisper-soft halo only for the brightest few stars
-        if (star.radiusPx > 1.25) {
-          const glow = ctx.createRadialGradient(x, y, 0, x, y, star.radiusPx * 3.6)
-          glow.addColorStop(0, `rgba(${rgb}, ${(star.alpha * 0.32).toFixed(3)})`)
+        if (star.radiusPx > 1.2) {
+          const glow = ctx.createRadialGradient(x, y, 0, x, y, star.radiusPx * 4.0)
+          glow.addColorStop(0, `rgba(${rgb}, ${(boostAlpha * 0.36).toFixed(3)})`)
           glow.addColorStop(1, `rgba(${rgb}, 0)`)
           ctx.fillStyle = glow
           ctx.beginPath()
-          ctx.arc(x, y, star.radiusPx * 3.6, 0, Math.PI * 2)
+          ctx.arc(x, y, star.radiusPx * 4.0, 0, Math.PI * 2)
           ctx.fill()
         }
       }

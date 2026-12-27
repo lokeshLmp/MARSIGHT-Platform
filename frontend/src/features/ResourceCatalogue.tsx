@@ -188,8 +188,14 @@ export function ResourceCatalogue({
               : productKind === 'optical_observation'
                 ? 'Optical image only (no DTM)'
                 : 'Unknown product type (elevation unconfirmed)'
+          const productKindBadgeClass =
+            productKind === 'dtm'
+              ? 'dataset-kind-pill is-dtm'
+              : productKind === 'optical_observation'
+                ? 'dataset-kind-pill is-optical'
+                : 'dataset-kind-pill is-unknown'
           return <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
-          <div><h3>{item.title || item.item_id}</h3><p>{item.item_id} · {item.collection} · {productTypeLabel}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
+          <div><div className="dataset-result-head"><h3>{item.title || item.item_id}</h3><span className={productKindBadgeClass}>{productKind === 'dtm' ? 'DTM' : productKind === 'optical_observation' ? 'Optical' : 'Unknown'}</span></div><p>{item.item_id} · {item.collection} · {productTypeLabel}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
           <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{isDtm && onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection, bbox: item.bbox })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a>{isDtm && <button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button>}</div>
         </article>})}</div>}
         {selected && metadata && <section className="header-metadata" aria-label={`Raster header metadata for ${metadata.item_id}`}>

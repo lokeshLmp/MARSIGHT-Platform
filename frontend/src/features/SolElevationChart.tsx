@@ -5,7 +5,9 @@ import {
   formatExtremumCount,
   formatRefinementStatusDisplay,
   formatRefinementTruncationDisclosure,
+  formatSolCurveBasisLabel,
   formatSolCurveBoundaryDisclosure,
+  formatSolCurveModeLabel,
   ILLUMINATION_REGIME_LABELS,
 } from './solCurveFormatting'
 import './sol-elevation-chart.css'
@@ -207,6 +209,9 @@ export function SolElevationChart({
               })}
             </svg>
           </div>
+          <p className="sol-curve-scroll-hint" role="note">
+            Swipe chart horizontally to inspect all 24 Mars hours (0h–24h LMST) →
+          </p>
 
           <div className="sol-curve-readout">
             {hovered ? (
@@ -218,11 +223,11 @@ export function SolElevationChart({
               </>
             ) : (
               <>
-                Window (<code>{curve.mode}</code>): <code>{curve.start_utc}</code> → <code>{curve.end_utc}</code> ·
-                Local sol {curve.local_sol_start_number} · {curve.sample_count} display pts · Base grid:{' '}
-                {curve.illumination.base_grid_substeps} substeps ({curve.illumination.base_grid_point_count} pts @{' '}
-                {curve.illumination.base_grid_step_mars_minutes} Mars min) · Crossings:{' '}
-                {curve.illumination.base_grid_crossing_count}
+                Window ({formatSolCurveModeLabel(curve.mode)}): <code>{curve.start_utc}</code> →{' '}
+                <code>{curve.end_utc}</code> · Local sol {curve.local_sol_start_number} · {curve.sample_count} display
+                pts · Base grid: {curve.illumination.base_grid_substeps} substeps (
+                {curve.illumination.base_grid_point_count} pts @ {curve.illumination.base_grid_step_mars_minutes} Mars
+                min) · Crossings: {curve.illumination.base_grid_crossing_count}
               </>
             )}
           </div>
@@ -238,8 +243,8 @@ export function SolElevationChart({
               <span>{curve.illumination.grazing_refinement_note}</span>
             )}
             <span>
-              <strong>Bases:</strong> <code>{curve.illumination.classification_basis}</code> ·{' '}
-              <code>{curve.illumination.duration_basis}</code>
+              <strong>Method:</strong> {formatSolCurveBasisLabel(curve.illumination.classification_basis)} ·{' '}
+              {formatSolCurveBasisLabel(curve.illumination.duration_basis)}
             </span>
             <span className="sol-curve-note">
               {curve.illumination.sampling_limitation_note} Earth–Mars distance and one-way light time are unavailable

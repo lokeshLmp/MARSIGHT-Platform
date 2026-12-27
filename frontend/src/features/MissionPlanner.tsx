@@ -19,6 +19,7 @@ import {
 import { summarizeMarsRoute, type MarsCoordinate } from '../shared/planetaryMath'
 import {
   buildUnifiedMissionContext,
+  computeWaypointKey,
   formatMissionBriefingJson,
   formatMissionBriefingMarkdown,
 } from './missionBriefing'
@@ -37,6 +38,11 @@ import {
   getDistinctEvaluationDtms,
   getScopedTerrainWindow,
   isAbortError,
+  isComparisonScopedToContext,
+  isEvaluationScopedToContext,
+  resolvePlannerDtmKey,
+  type RouteComparisonScopeMeta,
+  type RouteEvalScopeMeta,
 } from './missionState'
 import { discoverDatasets, type DatasetsResponse } from './resourceCatalogueApi'
 import {
@@ -157,8 +163,16 @@ export function MissionPlanner({
   latestTerrainWindow,
   latestProfile,
   externalRouteEvaluation,
+  externalRouteEvaluationMeta,
   onRouteEvaluationChange,
   onRouteEvaluationErrorChange,
+  externalSelectedDtmKey,
+  onSelectedDtmKeyChange,
+  externalComparisonResult,
+  externalComparisonMeta,
+  externalComparisonError,
+  onComparisonResultChange,
+  onComparisonErrorChange,
   externalGeologyResult,
   externalGeologyError,
   geologyRegionId,
@@ -185,8 +199,16 @@ export function MissionPlanner({
   latestTerrainWindow?: TerrainWindowAnalysis | null
   latestProfile?: ElevationProfile | null
   externalRouteEvaluation?: RouteEvaluationResult | null
-  onRouteEvaluationChange?: (res: RouteEvaluationResult | null) => void
+  externalRouteEvaluationMeta?: RouteEvalScopeMeta | null
+  onRouteEvaluationChange?: (res: RouteEvaluationResult | null, dtmKey?: string) => void
   onRouteEvaluationErrorChange?: (err: string | null) => void
+  externalSelectedDtmKey?: string
+  onSelectedDtmKeyChange?: (dtmKey: string) => void
+  externalComparisonResult?: RouteComparisonResult | null
+  externalComparisonMeta?: RouteComparisonScopeMeta | null
+  externalComparisonError?: string | null
+  onComparisonResultChange?: (res: RouteComparisonResult | null, dtmKey?: string) => void
+  onComparisonErrorChange?: (err: string | null) => void
   externalGeologyResult?: GeologyIdentifyResult | null
   externalGeologyError?: string | null
   geologyRegionId?: MarsRegionId | null
@@ -214,20 +236,45 @@ export function MissionPlanner({
   const [coverageBusy, setCoverageBusy] = useState(false)
   const [coverageError, setCoverageError] = useState<string | null>(null)
 
-  // P0.3 Route Terrain Evaluation State
-  const [selectedDtmKey, setSelectedDtmKey] = useState<string>('primary')
+  // P0.3 Route Terrain Evaluation State (single source of truth when lifted to App)
+  const [localSelectedDtmKey, setLocalSelectedDtmKey] = useState<string>('primary')
+  const rawSelectedDtmKey = externalSelectedDtmKey !== undefined ? externalSelectedDtmKey : localSelectedDtmKey
+  const selectedDtmKey = resolvePlannerDtmKey(rawSelectedDtmKey, activeRegion)
+  const setSelectedDtmKey = useCallback(
+    (nextKey: string) => {
+      if (onSelectedDtmKeyChange) onSelectedDtmKeyChange(nextKey)
+      else setLocalSelectedDtmKey(nextKey)
+    },
+    [onSelectedDtmKeyChange],
+  )
   const [sampleIntervalM, setSampleIntervalM] = useState('120')
   const [slopeConcernDeg, setSlopeConcernDeg] = useState('15')
   const [evalBusy, setEvalBusy] = useState(false)
   const [evalError, setLocalEvalError] = useState<string | null>(null)
   const [localRouteEvaluation, setLocalRouteEvaluation] = useState<RouteEvaluationResult | null>(null)
-  const routeEvaluation = externalRouteEvaluation !== undefined ? externalRouteEvaluation : localRouteEvaluation
+  const [localRouteEvalMeta, setLocalRouteEvalMeta] = useState<RouteEvalScopeMeta | null>(null)
+  const currentWaypointKey = useMemo(() => computeWaypointKey(waypoints), [waypoints])
+  const rawRouteEvaluation = externalRouteEvaluation !== undefined ? externalRouteEvaluation : localRouteEvaluation
+  const activeRouteEvalMeta = externalRouteEvaluationMeta !== undefined ? externalRouteEvaluationMeta : localRouteEvalMeta
+  const routeEvaluation =
+    rawRouteEvaluation &&
+    (!activeRouteEvalMeta ||
+      isEvaluationScopedToContext(activeRouteEvalMeta, activeRegionId, selectedDtmKey, currentWaypointKey))
+      ? rawRouteEvaluation
+      : null
   const setRouteEvaluation = useCallback(
-    (res: RouteEvaluationResult | null) => {
-      if (onRouteEvaluationChange) onRouteEvaluationChange(res)
-      else setLocalRouteEvaluation(res)
+    (res: RouteEvaluationResult | null, dtmKeyOverride?: string) => {
+      const scopedDtmKey = dtmKeyOverride ?? selectedDtmKey
+      if (onRouteEvaluationChange) {
+        onRouteEvaluationChange(res, scopedDtmKey)
+      } else {
+        setLocalRouteEvaluation(res)
+        setLocalRouteEvalMeta(
+          res ? { regionId: activeRegionId, waypointKey: currentWaypointKey, dtmKey: scopedDtmKey } : null,
+        )
+      }
     },
-    [onRouteEvaluationChange],
+    [onRouteEvaluationChange, activeRegionId, currentWaypointKey, selectedDtmKey],
   )
   const setEvalError = useCallback(
     (err: string | null) => {
@@ -237,8 +284,36 @@ export function MissionPlanner({
     [onRouteEvaluationErrorChange],
   )
   const [compareBusy, setCompareBusy] = useState(false)
-  const [compareError, setCompareError] = useState<string | null>(null)
-  const [comparisonResult, setComparisonResult] = useState<RouteComparisonResult | null>(null)
+  const [localCompareError, setLocalCompareError] = useState<string | null>(null)
+  const [localComparisonResult, setLocalComparisonResult] = useState<RouteComparisonResult | null>(null)
+  const [localComparisonMeta, setLocalComparisonMeta] = useState<RouteComparisonScopeMeta | null>(null)
+  const rawComparisonResult = externalComparisonResult !== undefined ? externalComparisonResult : localComparisonResult
+  const activeComparisonMeta = externalComparisonMeta !== undefined ? externalComparisonMeta : localComparisonMeta
+  const compareError = externalComparisonError !== undefined ? externalComparisonError : localCompareError
+  const comparisonResult =
+    rawComparisonResult &&
+    (!activeComparisonMeta || isComparisonScopedToContext(activeComparisonMeta, activeRegionId, selectedDtmKey))
+      ? rawComparisonResult
+      : null
+  const setComparisonResult = useCallback(
+    (res: RouteComparisonResult | null, dtmKeyOverride?: string) => {
+      const scopedDtmKey = dtmKeyOverride ?? selectedDtmKey
+      if (onComparisonResultChange) {
+        onComparisonResultChange(res, scopedDtmKey)
+      } else {
+        setLocalComparisonResult(res)
+        setLocalComparisonMeta(res ? { regionId: activeRegionId, dtmKey: scopedDtmKey } : null)
+      }
+    },
+    [onComparisonResultChange, activeRegionId, selectedDtmKey],
+  )
+  const setCompareError = useCallback(
+    (err: string | null) => {
+      if (onComparisonErrorChange) onComparisonErrorChange(err)
+      else setLocalCompareError(err)
+    },
+    [onComparisonErrorChange],
+  )
 
   const [evaSpeedKmh, setEvaSpeedKmh] = useState('1.8')
   const [evaShiftHours, setEvaShiftHours] = useState('6.0')
@@ -501,6 +576,7 @@ export function MissionPlanner({
     const controller = new AbortController()
     evalAbortRef.current = controller
     const token = evalSeqRef.current.next()
+    const requestDtmKey = selectedDtmKey
     setEvalBusy(true)
     setEvalError(null)
     setRouteEvaluation(null)
@@ -521,9 +597,10 @@ export function MissionPlanner({
         controller.signal,
       )
       if (!evalSeqRef.current.isLatest(token)) return
-      setRouteEvaluation(res)
+      setRouteEvaluation(res, requestDtmKey)
     } catch (error) {
       if (isAbortError(error) || !evalSeqRef.current.isLatest(token)) return
+      setRouteEvaluation(null)
       setEvalError(error instanceof Error ? error.message : 'Terrain-informed route evaluation failed.')
     } finally {
       if (evalSeqRef.current.isLatest(token)) {
@@ -539,8 +616,11 @@ export function MissionPlanner({
     const controller = new AbortController()
     compareAbortRef.current = controller
     const token = compareSeqRef.current.next()
+    const requestDtmKey = selectedDtmKey
     setCompareBusy(true)
     setCompareError(null)
+    // Clear prior comparison immediately so a failed request never displays stale results as current.
+    setComparisonResult(null)
     try {
       const payload = activeRegion.routeAlternatives.slice(0, 4).map((alt) => ({
         route_name: alt.name,
@@ -556,9 +636,10 @@ export function MissionPlanner({
       }))
       const res = await compareRouteAlternatives(payload, controller.signal)
       if (!compareSeqRef.current.isLatest(token)) return
-      setComparisonResult(res)
+      setComparisonResult(res, requestDtmKey)
     } catch (error) {
       if (isAbortError(error) || !compareSeqRef.current.isLatest(token)) return
+      setComparisonResult(null)
       setCompareError(error instanceof Error ? error.message : 'Route comparison request failed.')
     } finally {
       if (compareSeqRef.current.isLatest(token)) {
@@ -1286,8 +1367,8 @@ export function MissionPlanner({
                 </div>
               )}
 
-              <div className="legs-table-wrap">
-                <table className="legs-table">
+              <div className="legs-table-wrap legs-eval-wrap">
+                <table className="legs-table legs-eval-table">
                   <thead>
                     <tr>
                       <th>Leg &amp; DTM Source</th>
@@ -1302,14 +1383,14 @@ export function MissionPlanner({
                   <tbody>
                     {routeEvaluation.legs.map((leg) => (
                       <tr key={leg.leg_index}>
-                        <td>
+                        <td data-label="Leg & DTM Source">
                           <div>
                             {leg.from_label} → {leg.to_label}
                           </div>
                           <span className="leg-dtm-meta">{formatLegDtmLabel(leg)}</span>
                         </td>
-                        <td>{formatDistance(leg.distance_m)}</td>
-                        <td>
+                        <td data-label="Dist">{formatDistance(leg.distance_m)}</td>
+                        <td data-label="Cov / Segments">
                           {(() => {
                             const cov = formatLegCoverageBreakdown(leg)
                             return (
@@ -1321,14 +1402,14 @@ export function MissionPlanner({
                             )
                           })()}
                         </td>
-                        <td>
+                        <td data-label="Gain / Loss">
                           {leg.elevation_gain_m != null
                             ? `+${leg.elevation_gain_m.toFixed(0)} / -${leg.elevation_loss_m?.toFixed(0) ?? 'N/A'} m`
                             : 'N/A'}
                         </td>
-                        <td>{leg.max_slope_deg != null ? `${leg.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
-                        <td>{leg.roughness_rms_m != null ? `${leg.roughness_rms_m.toFixed(1)} m` : 'N/A'}</td>
-                        <td>
+                        <td data-label="Max Slope">{leg.max_slope_deg != null ? `${leg.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
+                        <td data-label="RMS">{leg.roughness_rms_m != null ? `${leg.roughness_rms_m.toFixed(1)} m` : 'N/A'}</td>
+                        <td data-label="Classification">
                           <span className={`eval-mini-pill tone-${classificationTone(leg.classification)}`}>
                             {leg.classification}
                           </span>
@@ -1474,8 +1555,8 @@ export function MissionPlanner({
             </div>
             <span className="live-pill">{comparisonResult.comparisons.length} ROUTES COMPARED</span>
           </div>
-          <div className="legs-table-wrap">
-            <table className="legs-table">
+          <div className="legs-table-wrap comparison-table-wrap">
+            <table className="legs-table comparison-table">
               <thead>
                 <tr>
                   <th>Alternative</th>
@@ -1496,9 +1577,9 @@ export function MissionPlanner({
                   const rowDistinct = getDistinctEvaluationDtms(rowEval)
                   return (
                     <tr key={`${row.route_name}-${row.dtm_item_id ?? 'none'}`}>
-                      <td><strong>{row.route_name}</strong></td>
-                      <td>
-                        <small>{formatComparisonDtmLabel(row, rowEval)}</small>
+                      <td data-label="Alternative"><strong>{row.route_name}</strong></td>
+                      <td data-label="DTM Evaluated">
+                        <small className="comparison-dtm-id">{formatComparisonDtmLabel(row, rowEval)}</small>
                         {rowDistinct.length > 1 && rowEval && (
                           <details className="evidence-details" style={{ marginTop: 4, padding: '4px 7px', fontSize: 10.5 }}>
                             <summary>View {rowDistinct.length} products</summary>
@@ -1516,23 +1597,23 @@ export function MissionPlanner({
                           </details>
                         )}
                       </td>
-                      <td>{formatDistance(row.total_distance_m)}</td>
-                      <td>{(row.coverage_fraction * 100).toFixed(1)}%</td>
-                    <td>{row.elevation_gain_m != null ? `${row.elevation_gain_m.toFixed(0)} m` : 'N/A'}</td>
-                    <td>{row.max_slope_deg != null ? `${row.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
-                    <td>{formatComparisonEffortDisplay(row)}</td>
-                    <td>
+                      <td data-label="Dist">{formatDistance(row.total_distance_m)}</td>
+                      <td data-label="Sampled Valid Pixels">{(row.coverage_fraction * 100).toFixed(1)}%</td>
+                    <td data-label="Elev Gain">{row.elevation_gain_m != null ? `${row.elevation_gain_m.toFixed(0)} m` : 'N/A'}</td>
+                    <td data-label="Peak Slope">{row.max_slope_deg != null ? `${row.max_slope_deg.toFixed(1)}°` : 'N/A'}</td>
+                    <td data-label="Effort Index">{formatComparisonEffortDisplay(row)}</td>
+                    <td data-label="Est. EVA">
                       {row.estimated_hours_with_contingency.toFixed(2)} h
                       {row.effort_status && row.effort_status !== 'measured_terrain_adjusted' ? (
                         <span className="leg-seg-meta">flat baseline</span>
                       ) : null}
                     </td>
-                    <td>
+                    <td data-label="Classification">
                       <span className={`eval-mini-pill tone-${classificationTone(row.overall_classification)}`}>
                         {row.overall_classification}
                       </span>
                     </td>
-                    <td>{row.tradeoff_notes.join(' ')}</td>
+                    <td data-label="Tradeoffs & Missing Evidence">{row.tradeoff_notes.join(' ')}</td>
                     </tr>
                   )
                 })}
@@ -1581,7 +1662,7 @@ export function MissionPlanner({
                     : ' (non-canonical reference)'}{' '}
                   · Source: {item.source}
                   {prov.provenanceClass === 'orbital_geometry_reference_range'
-                    ? ' · Static orbital range only; instantaneous Mars24 Earth–Mars distance & light time remain unavailable_not_computed.'
+                    ? ' · Static orbital range only; instantaneous Mars24 Earth–Mars distance & light time remain unavailable (status: unavailable_not_computed).'
                     : ''}
                 </small>
               </article>

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MARS_REGIONS } from '../shared/marsRegions.ts'
@@ -17,7 +18,10 @@ import {
   getDistinctEvaluationDtms,
   getScopedTerrainWindow,
   isAbortError,
+  isComparisonScopedToContext,
   isDtmForRegion,
+  isEvaluationScopedToContext,
+  resolvePlannerDtmKey,
 } from './missionState.ts'
 
 test('terrain window measurements are strictly scoped to active region and DTM', () => {
@@ -304,4 +308,56 @@ test('P2 polish distinguishes multi-DTM comparison labels and STAC footprint vs 
   assert.equal(leg2Cov.validLine, 'Sampled valid: 27/28 (96.4%)')
   assert.equal(leg2Cov.footprintLine, 'STAC footprint: 100.0%')
   assert.equal(leg2Cov.gapLine, '1 NoData · 0 OOB (2 seg.)')
+})
+
+test('P2 remediation: planner DTM selector, evaluation, and comparison stay strictly coherent across nav/region/failures', () => {
+  // 1. Selector normalization preserves valid keys & rejects cross-region DTM IDs
+  assert.equal(resolvePlannerDtmKey('primary', MARS_REGIONS.jezero), 'primary')
+  assert.equal(resolvePlannerDtmKey(MARS_REGIONS.jezero.primaryDtm.itemId, MARS_REGIONS.jezero), 'primary')
+  assert.equal(resolvePlannerDtmKey('auto', MARS_REGIONS.jezero), 'auto')
+  assert.equal(resolvePlannerDtmKey(null, MARS_REGIONS.jezero), 'primary')
+  const altJezero = MARS_REGIONS.jezero.alternateDtms[0].itemId
+  assert.equal(resolvePlannerDtmKey(altJezero, MARS_REGIONS.jezero), altJezero)
+  assert.equal(resolvePlannerDtmKey(altJezero, MARS_REGIONS.gale), 'primary')
+
+  // 2. Navigation away/back preserves matching multi-DTM evaluation & comparison; changes invalidate
+  const evalMeta = { regionId: 'jezero', waypointKey: 'wp-b-key', dtmKey: 'auto' }
+  const cmpMeta = { regionId: 'jezero', dtmKey: 'auto' }
+  assert.equal(isEvaluationScopedToContext(evalMeta, 'jezero', 'auto', 'wp-b-key'), true)
+  assert.equal(isComparisonScopedToContext(cmpMeta, 'jezero', 'auto'), true)
+  // DTM selector changed -> both hidden
+  assert.equal(isEvaluationScopedToContext(evalMeta, 'jezero', 'primary', 'wp-b-key'), false)
+  assert.equal(isComparisonScopedToContext(cmpMeta, 'jezero', 'primary'), false)
+  // Region changed -> both hidden
+  assert.equal(isEvaluationScopedToContext(evalMeta, 'gale', 'auto', 'wp-b-key'), false)
+  assert.equal(isComparisonScopedToContext(cmpMeta, 'gale', 'auto'), false)
+  // Waypoints changed -> evaluation hidden, comparison remains valid for region+DTM
+  assert.equal(isEvaluationScopedToContext(evalMeta, 'jezero', 'auto', 'wp-a-key'), false)
+  assert.equal(isComparisonScopedToContext(cmpMeta, 'jezero', 'auto'), true)
+  assert.equal(isEvaluationScopedToContext(null, 'jezero', 'auto', 'wp-b-key'), false)
+  assert.equal(isComparisonScopedToContext(null, 'jezero', 'auto'), false)
+
+  // 3. App.tsx single-source-of-truth lifting & failure clearing in MissionPlanner.tsx
+  const appTsx = readFileSync(new URL('../app/App.tsx', import.meta.url), 'utf8')
+  assert.match(appTsx, /const \[plannerDtmKey,\s*setPlannerDtmKey\]/)
+  assert.match(appTsx, /const \[plannerComparison,\s*setPlannerComparison\]/)
+  assert.match(appTsx, /const handlePlannerDtmKeyChange = useCallback/)
+  assert.match(appTsx, /externalSelectedDtmKey=\{plannerDtmKey\}/)
+  assert.match(appTsx, /externalComparisonResult=\{plannerComparison\}/)
+
+  const plannerTsx = readFileSync(new URL('./MissionPlanner.tsx', import.meta.url), 'utf8')
+  // Failed/starting comparison clears stale results so old rows never pose as current
+  const cmpIdx = plannerTsx.indexOf('async function runCompareAlternatives')
+  const cmpSlice = plannerTsx.slice(cmpIdx, cmpIdx + 1600)
+  assert.match(cmpSlice, /setComparisonResult\(null\)/)
+  assert.match(cmpSlice, /setComparisonResult\(res,\s*requestDtmKey\)/)
+
+  // Container-aware responsive tables & explicit mobile Sol chart scroll cue
+  const plannerCss = readFileSync(new URL('./mission-planner.css', import.meta.url), 'utf8')
+  assert.match(plannerCss, /@container legs-box \(max-width:\s*760px\)/)
+  assert.match(plannerCss, /@container compare-box \(max-width:\s*760px\)/)
+  const solCss = readFileSync(new URL('./sol-elevation-chart.css', import.meta.url), 'utf8')
+  assert.match(solCss, /\.sol-curve-scroll-hint/)
+  const solTsx = readFileSync(new URL('./SolElevationChart.tsx', import.meta.url), 'utf8')
+  assert.match(solTsx, /sol-curve-scroll-hint/)
 })

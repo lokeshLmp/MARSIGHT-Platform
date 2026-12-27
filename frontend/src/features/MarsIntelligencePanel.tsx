@@ -731,7 +731,7 @@ export function MarsIntelligencePanel({
             <div className="layer-switch" style={{ marginTop: 7 }} role="group" aria-label="Jump to exploration altitude level">
               {(
                 [
-                  ['L1', 3_200_000],
+                  ['L1', 4_800_000],
                   ['L2', 650_000],
                   ['L3', 90_000],
                   ['L4', 12_000],

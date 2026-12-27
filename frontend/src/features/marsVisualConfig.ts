@@ -52,6 +52,13 @@ export const ARTISTIC_LIGHTING_DISCLOSURE =
 export const MARS_ATMOSPHERE_DISCLOSURE =
   'Illustrative limb scattering approximation (not live weather or dust telemetry)'
 
+/**
+ * Neutral warm Mars mid-tone used for Globe.baseColor instead of dark espresso
+ * (#1e110d) to avoid dark premultiplied-alpha edge fringes at grazing limbs
+ * while preserving natural directional lighting and night-side shading.
+ */
+export const MARS_GLOBE_BASE_COLOR = '#8f624f'
+
 export const CAMERA_CHOREOGRAPHY = {
   initialRevealDistanceFactor: 1.18,
   initialRevealLonOffsetDeg: -14,
@@ -71,44 +78,44 @@ export function getMarsAtmosphereProfile(
   theme: VisualTheme,
   mode: GlobeViewMode,
 ): MarsAtmosphereProfile {
+  const isOverview = mode === 'overview'
+  // NOTE: CesiumJS 1.130 SkyAtmosphereFS forces opaque outer alpha via
+  // mix(color.b, 1.0, color.a) when the globe is opaque. With Mars's weak blue
+  // Rayleigh scattering on a transparent WebGL canvas, that produces a visible
+  // 2–3 px darker-than-space black rim ring around all 360° of the limb in
+  // Dark Mode and a dark fringe in Light Mode. Keep the outer SkyAtmosphere
+  // shell disabled in both themes and rely on clean ground-atmosphere
+  // scattering with neutral brightnessShift (0.0) inside Mars's silhouette.
   if (theme === 'light') {
-    const isOverview = mode === 'overview'
-    // NOTE: CesiumJS 1.130 SkyAtmosphereFS forces opaque outer alpha via
-    // mix(color.b, 1.0, color.a) when the globe is opaque, which produces a
-    // dark 2–3px rim ring on bright Light Mode backgrounds. In Light Mode we
-    // keep the outer SkyAtmosphere shell off and rely on ground-atmosphere
-    // scattering rendered cleanly inside Mars's silhouette.
     return {
       show: false,
-      lightIntensity: isOverview ? 11.0 : 8.5,
+      lightIntensity: isOverview ? 9.5 : 7.0,
       rayleighCoefficient: [2.1e-5, 1.3e-5, 0.85e-5],
       mieCoefficient: [1.8e-5, 1.18e-5, 0.82e-5],
       rayleighScaleHeight: isOverview ? 10_000 : 8_800,
       mieScaleHeight: isOverview ? 3_800 : 3_200,
       mieAnisotropy: 0.72,
       hueShift: 0.0,
-      saturationShift: -0.18,
-      brightnessShift: isOverview ? -0.12 : -0.22,
+      saturationShift: -0.14,
+      brightnessShift: 0.0,
       showGroundAtmosphere: true,
-      groundLightIntensity: isOverview ? 6.0 : 4.0,
+      groundLightIntensity: isOverview ? 4.0 : 2.5,
     }
   }
 
-  const isOverview = mode === 'overview'
   return {
-    show: true,
-    // Dusty butterscotch-copper limb with faint cool twilight hint near terminator
-    lightIntensity: isOverview ? 21.0 : 14.5,
+    show: false,
+    lightIntensity: isOverview ? 14.0 : 10.5,
     rayleighCoefficient: [2.4e-5, 1.35e-5, 0.92e-5],
     mieCoefficient: [2.2e-5, 1.32e-5, 0.88e-5],
     rayleighScaleHeight: isOverview ? 11_800 : 9_600,
     mieScaleHeight: isOverview ? 4_800 : 3_600,
-    mieAnisotropy: 0.8,
+    mieAnisotropy: 0.78,
     hueShift: 0.0,
-    saturationShift: -0.1,
-    brightnessShift: isOverview ? -0.06 : -0.2,
+    saturationShift: -0.08,
+    brightnessShift: 0.0,
     showGroundAtmosphere: true,
-    groundLightIntensity: isOverview ? 9.5 : 5.5,
+    groundLightIntensity: isOverview ? 5.5 : 3.5,
   }
 }
 
@@ -279,4 +286,20 @@ export function generateStarfieldPoints(seed = 20260730, count = 120): StarPoint
 export function lerpNumber(current: number, target: number, factor: number): number {
   const clamped = Math.max(0, Math.min(1, factor))
   return current + (target - current) * clamped
+}
+
+export type CesiumRenderLifecycleState = {
+  mounted: boolean
+  active: boolean
+  documentVisible: boolean
+  inViewport: boolean
+}
+
+/**
+ * Gates Cesium's default WebGL render loop so inactive views, hidden tabs,
+ * and off-screen globe instances stop consuming GPU cycles while active
+ * visible globes resume immediately.
+ */
+export function shouldRunCesiumRenderLoop(state: CesiumRenderLifecycleState): boolean {
+  return state.mounted && state.active && state.documentVisible && state.inViewport
 }
