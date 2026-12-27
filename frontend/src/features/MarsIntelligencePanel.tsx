@@ -12,11 +12,13 @@ import {
 } from '../shared/marsRegions'
 import { EVIDENCE_CATEGORY_LABELS, type EvidenceCategory } from '../shared/scientificEvidence'
 import {
+  classifyStacProductKind,
   computeDistanceToActiveRoute,
   DEFAULT_TARGET_FILTERS,
   filterScienceTargets,
   formatTargetDistance,
   TARGET_CATEGORY_LABELS,
+  toGlobeFootprintClassification,
   type ObservationFilter,
   type TargetWaypointLike,
 } from './scienceTargetIntelligence'
@@ -123,7 +125,7 @@ export const MARS_REGION_PRESETS: MarsRegionPreset[] = [
 ]
 
 function isDtmProduct(item: DatasetItem): boolean {
-  return item.has_dtm_asset !== false && item.product_kind !== 'optical_observation'
+  return classifyStacProductKind(item) === 'dtm'
 }
 
 function itemKey(item: Pick<DatasetItem, 'collection' | 'item_id'>): string {
@@ -371,7 +373,7 @@ export function MarsIntelligencePanel({
             instrument: item.instrument,
             mission: item.mission,
             resolutionM: item.resolution_m,
-            isDtm: isDtmProduct(item),
+            ...toGlobeFootprintClassification(item),
             stacItemUrl: item.stac_item_url,
             selected: key === selectedKey,
           }
@@ -957,11 +959,17 @@ export function MarsIntelligencePanel({
       )}
 
       {/* Selected Footprint Contextual Inspection Card */}
-      {inspectedItem && (
+      {inspectedItem && (() => {
+        const inspectedKind = classifyStacProductKind(inspectedItem)
+        return (
         <div className="intel-coord-box" aria-label={`Inspecting ${inspectedItem.item_id}`}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
             <span className="eyebrow warm">
-              {isDtmProduct(inspectedItem) ? 'QUANTITATIVE DTM FOOTPRINT' : 'OPTICAL OBSERVATION FOOTPRINT'}
+              {inspectedKind === 'dtm'
+                ? 'QUANTITATIVE DTM FOOTPRINT'
+                : inspectedKind === 'optical_observation'
+                  ? 'OPTICAL OBSERVATION FOOTPRINT'
+                  : 'UNCLASSIFIED STAC FOOTPRINT'}
             </span>
             <span style={{ fontSize: 10, color: 'var(--faint)' }}>{discoverySourceLabel}</span>
           </div>
@@ -982,7 +990,7 @@ export function MarsIntelligencePanel({
             </small>
           )}
 
-          {isDtmProduct(inspectedItem) ? (
+          {inspectedKind === 'dtm' ? (
             <div className="intel-actions" style={{ marginTop: 8 }}>
               <button
                 type="button"
@@ -1031,7 +1039,9 @@ export function MarsIntelligencePanel({
           ) : (
             <div style={{ marginTop: 8 }}>
               <small style={{ display: 'block', color: 'var(--amber)', fontSize: 10.5, marginBottom: 6 }}>
-                Optical observation strip only — does not contain elevation data.
+                {inspectedKind === 'optical_observation'
+                  ? 'Optical observation strip only — does not contain elevation data.'
+                  : 'Product classification metadata is missing or conflicting — elevation availability unconfirmed.'}
               </small>
               <div className="intel-actions">
                 {inspectedItem.bbox && inspectedItem.bbox.length === 4 && (
@@ -1081,7 +1091,8 @@ export function MarsIntelligencePanel({
             </div>
           )}
         </div>
-      )}
+        )
+      })()}
 
       {coverageNote && (
         <div className="intel-coord-box">
@@ -1093,7 +1104,8 @@ export function MarsIntelligencePanel({
             <div className="intel-footprint-list">
               {items.map((item) => {
                 const key = itemKey(item)
-                const isDtm = isDtmProduct(item)
+                const productKind = classifyStacProductKind(item)
+                const isDtm = productKind === 'dtm'
                 return (
                   <div
                     className="intel-footprint-item"
@@ -1114,7 +1126,7 @@ export function MarsIntelligencePanel({
                     >
                       <strong>{item.item_id}</strong>
                       <span>
-                        {isDtm ? 'DTM' : 'Optical'} · {item.instrument || item.collection}
+                        {productKind === 'dtm' ? 'DTM' : productKind === 'optical_observation' ? 'Optical' : 'Unknown'} · {item.instrument || item.collection}
                         {item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m` : ''}
                       </span>
                     </div>

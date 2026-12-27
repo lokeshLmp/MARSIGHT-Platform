@@ -1320,15 +1320,19 @@ export function MarsGlobe({
       const rings = extractFootprintRings(fp.footprint, fp.bbox, 2200)
       if (rings.length === 0) continue
       const isSelected = Boolean(fp.selected)
-      const isDtm = fp.isDtm !== false
+      const productKind = fp.productKind ?? (fp.isDtm === true ? 'dtm' : 'unknown')
+      const isDtm = productKind === 'dtm'
+      const isOptical = productKind === 'optical_observation'
       const isHirise = fp.collection.includes('hirise')
       const baseColor = isSelected
         ? Color.fromCssColorString('#ffae70')
-        : !isDtm
-          ? Color.fromCssColorString('#a58fd8')
-          : isHirise
+        : isDtm
+          ? isHirise
             ? Color.fromCssColorString('#f27554')
             : Color.fromCssColorString('#74a9c8')
+          : isOptical
+            ? Color.fromCssColorString('#a58fd8')
+            : Color.fromCssColorString('#8b95a5')
 
       for (const ring of rings) {
         const ringPositions = Cartesian3.fromDegreesArrayHeights(ring.flatDegreesHeights, MARS_ELLIPSOID)
@@ -1338,7 +1342,7 @@ export function MarsGlobe({
           properties: { marsightFootprint: fp },
           polygon: {
             hierarchy: new PolygonHierarchy(ringPositions.slice(0, ringPositions.length - 1)),
-            material: baseColor.withAlpha(isSelected ? 0.34 : isDtm ? 0.16 : 0.08),
+            material: baseColor.withAlpha(isSelected ? 0.34 : isDtm ? 0.16 : isOptical ? 0.08 : 0.06),
             perPositionHeight: true,
           },
           polyline: {

@@ -20,7 +20,7 @@ import { ResourceCatalogue } from '../features/ResourceCatalogue'
 import { discoverDatasets, type DatasetItem, type DatasetsResponse } from '../features/resourceCatalogueApi'
 import { computeWaypointKey } from '../features/missionBriefing'
 import { createRequestSequence, isAbortError } from '../features/missionState'
-import { buildTargetStacBbox, createEmptySlot } from '../features/scienceTargetIntelligence'
+import { buildTargetStacBbox, createEmptySlot, toGlobeFootprintClassification } from '../features/scienceTargetIntelligence'
 import { ScienceTargetInspector, type ScienceTargetCorrelationState } from '../features/ScienceTargetInspector'
 import {
   buildCogPreviewUrl,
@@ -610,7 +610,7 @@ export function App() {
             instrument: item.instrument,
             mission: item.mission,
             resolutionM: item.resolution_m,
-            isDtm: item.has_dtm_asset !== false && item.product_kind !== 'optical_observation',
+            ...toGlobeFootprintClassification(item),
             stacItemUrl: item.stac_item_url,
           }))
         setGlobeFootprints(fps)
@@ -640,7 +640,7 @@ export function App() {
         collection: item.collection,
         bbox: [minLon, minLat, maxLon, maxLat],
         footprint: item.footprint,
-        isDtm: item.has_dtm_asset !== false && item.product_kind !== 'optical_observation',
+        ...toGlobeFootprintClassification(item),
         stacItemUrl: item.stac_item_url,
         selected: true,
       },
