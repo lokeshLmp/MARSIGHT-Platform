@@ -13,6 +13,6 @@
   root.style.colorScheme = theme
   var meta = document.querySelector('meta[name="theme-color"]')
   if (meta) {
-    meta.setAttribute('content', theme === 'light' ? '#f1ede5' : '#070a10')
+    meta.setAttribute('content', theme === 'light' ? '#e9e2d5' : '#070a10')
   }
 })()

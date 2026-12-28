@@ -335,3 +335,49 @@ export function formatEphemerisState(params: {
     detail: `Sol ${params.result.sol_number} (MSD ${params.result.msd.toFixed(3)}) · LTST ${params.result.ltst_hms} · Earth–Mars distance/light time unavailable (not computed).`,
   }
 }
+
+export type RouteEvalScopeMeta = {
+  regionId: string
+  waypointKey: string
+  dtmKey: string
+}
+
+export type RouteComparisonScopeMeta = {
+  regionId: string
+  dtmKey: string
+}
+
+/**
+ * Normalize a persisted DTM selector key against the active region so the
+ * visible dropdown always resolves to 'primary', 'auto', or a valid DTM ID
+ * belonging to the region.
+ */
+export function resolvePlannerDtmKey(
+  selectedDtmKey: string | null | undefined,
+  region: MarsRegionConfig,
+): string {
+  if (!selectedDtmKey || selectedDtmKey === 'primary' || selectedDtmKey === region.primaryDtm.itemId) {
+    return 'primary'
+  }
+  if (selectedDtmKey === 'auto') return 'auto'
+  return isDtmForRegion(selectedDtmKey, region) ? selectedDtmKey : 'primary'
+}
+
+export function isEvaluationScopedToContext(
+  meta: RouteEvalScopeMeta | null | undefined,
+  regionId: string,
+  dtmKey: string,
+  waypointKey: string,
+): boolean {
+  if (!meta) return false
+  return meta.regionId === regionId && meta.dtmKey === dtmKey && meta.waypointKey === waypointKey
+}
+
+export function isComparisonScopedToContext(
+  meta: RouteComparisonScopeMeta | null | undefined,
+  regionId: string,
+  dtmKey: string,
+): boolean {
+  if (!meta) return false
+  return meta.regionId === regionId && meta.dtmKey === dtmKey
+}

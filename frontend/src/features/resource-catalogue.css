@@ -51,6 +51,12 @@
 .dataset-pagination button:disabled { opacity:.45;cursor:not-allowed; }
 .dataset-results { display:grid;gap:8px;margin-top:10px; }.dataset-result { display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px;border:1px solid var(--line);border-radius:6px;min-width:0; }
 .dataset-result > div { min-width:0; }
+.dataset-result-head { display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:3px; }
+.dataset-result-head h3 { margin:0;font-size:13px;overflow-wrap:anywhere; }
+.dataset-kind-pill { display:inline-flex;align-items:center;padding:2px 7px;border-radius:4px;font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;border:1px solid var(--line-strong);background:var(--bg-elevated);color:var(--muted);white-space:nowrap; }
+.dataset-kind-pill.is-dtm { border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent); }
+.dataset-kind-pill.is-optical { border-color:var(--violet-line);background:var(--violet-soft);color:var(--violet); }
+.dataset-kind-pill.is-unknown { border-color:var(--line-strong);background:var(--panel-raised);color:var(--muted); }
 .dataset-result h3 { margin:0 0 3px;font-size:13px;overflow-wrap:anywhere; }.dataset-result p { margin:3px 0;color:var(--muted);font-size:11px;overflow-wrap:anywhere; }.dataset-result small { color:var(--faint);font-size:10px;overflow-wrap:anywhere; }
 .dataset-result-actions { display:flex;flex:none;align-items:center;gap:10px; }.dataset-result-actions a { color:var(--accent);font-size:11px;text-decoration:none; }.dataset-result-actions a:hover { text-decoration:underline; }
 .dataset-result-actions button { min-height:32px;padding:0 9px;font-size:10px; }

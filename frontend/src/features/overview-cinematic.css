@@ -41,9 +41,9 @@
 
 :root[data-theme="light"] .globe-stage-shell.in-overview::before {
   background:
-    radial-gradient(ellipse 54% 66% at 76% 48%, rgba(184, 68, 38, 0.09) 0%, rgba(186, 128, 78, 0.055) 42%, transparent 72%),
-    radial-gradient(ellipse 48% 50% at 62% 82%, rgba(164, 134, 96, 0.09) 0%, transparent 66%),
-    radial-gradient(ellipse 42% 38% at 14% 24%, rgba(255, 250, 240, 0.72) 0%, transparent 66%);
+    radial-gradient(ellipse 56% 68% at 76% 46%, rgba(176, 63, 33, 0.11) 0%, rgba(178, 122, 72, 0.065) 44%, transparent 72%),
+    radial-gradient(ellipse 48% 52% at 62% 82%, rgba(142, 114, 78, 0.11) 0%, transparent 66%),
+    radial-gradient(ellipse 42% 38% at 14% 24%, rgba(250, 245, 236, 0.56) 0%, transparent 66%);
 }
 
 .hero-stage.is-overview {
@@ -218,8 +218,8 @@
   opacity: 1;
   transform: translate3d(0, 0, 0);
   transition:
-    opacity 0.62s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms),
-    transform 0.68s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms);
+    opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms),
+    transform 0.46s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms);
 }
 
 /* Refined clip-path veil reveal specifically for the editorial artwork frame */
@@ -234,9 +234,9 @@
   transform: translate3d(0, 0, 0);
   clip-path: inset(0 0 0 0 round 10px);
   transition:
-    opacity 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.78s cubic-bezier(0.22, 1, 0.36, 1),
-    clip-path 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.52s cubic-bezier(0.22, 1, 0.36, 1),
+    clip-path 0.58s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* ===== Narrative Section Rhythm ===== */
@@ -778,27 +778,66 @@
 
 @media (max-width: 640px) {
   .overview-content-wrap {
-    gap: 36px;
-    padding-top: 20px;
+    gap: 32px;
+    padding-top: 18px;
+  }
+
+  .globe-stage-shell.in-overview {
+    padding-top: 10px;
+    padding-bottom: 12px;
+  }
+
+  .hero-stage.is-overview {
+    min-height: 0;
+    row-gap: 16px;
   }
 
   .hero-stage.is-overview h1 {
-    font-size: clamp(32px, 8.6vw, 44px);
-    margin: 12px 0 14px;
+    font-size: clamp(30px, 8.4vw, 42px);
+    margin: 8px 0 10px;
+  }
+
+  .hero-stage.is-overview .welcome-copy {
+    font-size: 13.5px;
+    line-height: 1.55;
+    margin-bottom: 16px;
   }
 
   .hero-stage.is-overview .hero-actions {
     width: 100%;
+    gap: 8px;
   }
 
   .hero-stage.is-overview .primary-action,
   .hero-stage.is-overview .secondary-action {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-height: 40px;
+    padding: 0 10px;
+    font-size: 12.5px;
     justify-content: center;
+    white-space: nowrap;
+  }
+
+  .hero-stage.is-overview .hero-telemetry-strip {
+    margin-top: 12px;
+    padding-top: 10px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .hero-stage.is-overview .hero-telemetry-strip div span {
+    font-size: 7.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .hero-stage.is-overview .hero-telemetry-strip div strong {
+    margin-top: 2px;
+    font-size: 10.5px;
+    line-height: 1.25;
   }
 
   .hero-scroll-cue {
-    margin-top: 12px;
+    margin-top: 8px;
   }
 
   .overview-content-wrap .feature-grid {

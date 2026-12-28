@@ -48,10 +48,10 @@ export const OVERVIEW_SCROLL_LIMITS = {
   heroAtmosphereMaxPx: 28,
   artworkParallaxMaxPx: 8,
   starfieldShiftMaxPx: 18,
-  revealThreshold: 0.08,
-  revealRootMargin: '0px 0px -36px 0px',
-  defaultStaggerStepMs: 65,
-  defaultStaggerCapMs: 260,
+  revealThreshold: 0.01,
+  revealRootMargin: '0px 0px 48px 0px',
+  defaultStaggerStepMs: 45,
+  defaultStaggerCapMs: 180,
 } as const
 
 export type OverviewChapter = {
