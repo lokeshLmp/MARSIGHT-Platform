@@ -25,27 +25,6 @@
   padding-bottom: clamp(16px, 2.6vh, 34px);
 }
 
-.globe-stage-shell.in-overview::before {
-  content: '';
-  position: absolute;
-  inset: -32px -4vw 0;
-  pointer-events: none;
-  z-index: 0;
-  background:
-    radial-gradient(ellipse 52% 68% at 76% 48%, rgba(235, 114, 80, 0.11) 0%, rgba(168, 86, 56, 0.045) 42%, transparent 72%),
-    radial-gradient(ellipse 46% 52% at 62% 78%, rgba(56, 94, 140, 0.095) 0%, transparent 66%),
-    radial-gradient(ellipse 38% 40% at 14% 26%, rgba(235, 114, 80, 0.04) 0%, transparent 68%);
-  transform: translate3d(0, var(--hero-atmo-y, 0px), 0);
-  will-change: transform;
-}
-
-:root[data-theme="light"] .globe-stage-shell.in-overview::before {
-  background:
-    radial-gradient(ellipse 56% 68% at 76% 46%, rgba(176, 63, 33, 0.11) 0%, rgba(178, 122, 72, 0.065) 44%, transparent 72%),
-    radial-gradient(ellipse 48% 52% at 62% 82%, rgba(142, 114, 78, 0.11) 0%, transparent 66%),
-    radial-gradient(ellipse 42% 38% at 14% 24%, rgba(250, 245, 236, 0.56) 0%, transparent 66%);
-}
-
 .hero-stage.is-overview {
   position: relative;
   z-index: 1;
@@ -742,7 +721,6 @@
     display: none;
   }
 
-  .globe-stage-shell.in-overview::before,
   .hero-stage.is-overview .welcome-message,
   .brand-editorial-art-parallax,
   .starfield-canvas {
@@ -877,7 +855,6 @@
     display: none;
   }
 
-  .globe-stage-shell.in-overview::before,
   .hero-stage.is-overview .welcome-message,
   .brand-editorial-art-parallax,
   .starfield-canvas {
@@ -887,7 +864,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .globe-stage-shell.in-overview::before,
   .hero-stage.is-overview .welcome-message,
   .brand-editorial-art-parallax,
   .starfield-canvas,
