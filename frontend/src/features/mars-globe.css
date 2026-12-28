@@ -119,38 +119,6 @@
   transform: scale(1);
 }
 
-/* Subtle atmospheric grounding glow + whisper-thin decorative orbital ring ONLY in Overview */
-:root[data-theme="dark"] .mars-globe.mode-overview .globe-stage::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 84%;
-  height: 84%;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: 1px solid rgba(235, 114, 80, 0.14);
-  box-shadow: 0 0 0 18px rgba(118, 173, 201, 0.032);
-  background: radial-gradient(circle, rgba(235, 114, 80, 0.095) 0%, rgba(118, 173, 201, 0.048) 46%, transparent 72%);
-  pointer-events: none;
-  z-index: 0;
-}
-
-/* Soft mineral grounding shadow ONLY in Light Mode so Mars feels physically seated on sandstone */
-:root[data-theme="light"] .mars-globe.mode-overview .globe-stage::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: 4%;
-  width: 62%;
-  height: 22px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(48, 32, 16, 0.12) 0%, rgba(48, 32, 16, 0.045) 52%, transparent 78%);
-  pointer-events: none;
-  z-index: 0;
-}
-
 .cesium-host {
   z-index: 1;
 }

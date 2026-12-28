@@ -376,13 +376,13 @@ function applyMarsAtmosphere(viewer: Viewer, theme: VisualTheme, mode: GlobeView
     scene.atmosphere.lightIntensity = profile.groundLightIntensity
   }
 
-  // Clear Light Mode's offscreen WebGL framebuffer to warm mineral ivory RGB
-  // rather than pure black (0,0,0,0) so MSAA silhouette edge samples blend
-  // toward ivory instead of producing a ~1 px dark fringe, while alpha = 0
-  // keeps the canvas seamlessly transparent over the page backdrop & grid.
+  // With WebGL premultipliedAlpha: false (straight alpha), (233, 226, 213, 0)
+  // is 100% transparent per the WebGL spec while matching Light Mode's --bg
+  // (#e9e2d5) so MSAA silhouette samples never form a 1 px dark hairline fringe.
+  // Dark Mode clears to Color.TRANSPARENT (0, 0, 0, 0).
   scene.backgroundColor =
     theme === 'light'
-      ? Color.fromBytes(244, 240, 232, 0)
+      ? Color.fromBytes(233, 226, 213, 0)
       : Color.TRANSPARENT
 }
 
