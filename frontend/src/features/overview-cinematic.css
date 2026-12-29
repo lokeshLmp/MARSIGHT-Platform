@@ -815,7 +815,8 @@
   }
 
   .hero-scroll-cue {
-    margin-top: 8px;
+    margin-top: 0;
+    padding: 2px 2px;
   }
 
   .overview-content-wrap .feature-grid {
@@ -847,6 +848,12 @@
   .overview-act-header {
     padding-bottom: 12px;
     margin-bottom: 16px;
+  }
+}
+
+@media (max-width: 380px) {
+  .hero-scroll-cue {
+    display: none;
   }
 }
 

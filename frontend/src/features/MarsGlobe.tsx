@@ -65,6 +65,7 @@ import {
   CAMERA_CHOREOGRAPHY,
   MARS_ATMOSPHERE_DISCLOSURE,
   MARS_GLOBE_BASE_COLOR,
+  computeSyncedPerspectiveFov,
   createFlightController,
   getImageryVisualTuning,
   getMarsAtmosphereProfile,
@@ -91,7 +92,6 @@ export const MARS_ELLIPSOID = new Ellipsoid(3_396_190, 3_396_190, 3_376_200)
 const DEFAULT_CAMERA_LON_DEG = 18
 const DEFAULT_CAMERA_LAT_DEG = 8
 const DEFAULT_CAMERA_HEIGHT_M = MARS_ELLIPSOID.maximumRadius * 1.32
-const TARGET_SHORTER_AXIS_FOV_RAD = CesiumMath.toRadians(54)
 const AUTO_ROTATE_RAD_PER_SEC = 0.085
 const RESUME_ROTATION_DELAY_MS = 1600
 const IMAGERY_TIMEOUT_MS = 18_000
@@ -456,18 +456,20 @@ export function MarsGlobe({
   const onViewportExploreRef = useRef(onViewportExplore)
   const onLayerStateChangeRef = useRef(onLayerStateChange)
 
+  const lastSyncedSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
+
   const syncCameraFrustum = useCallback((viewer: Viewer) => {
     if (viewer.isDestroyed()) return
     const width = viewer.canvas.clientWidth
     const height = viewer.canvas.clientHeight
     const frustum = viewer.camera.frustum
-    if (!width || !height || !(frustum instanceof PerspectiveFrustum)) return
-    const aspect = width / height
-    const longerFactor = Math.max(aspect, 1 / aspect)
-    frustum.fov = Math.min(
-      CesiumMath.toRadians(92),
-      2 * Math.atan(Math.tan(TARGET_SHORTER_AXIS_FOV_RAD / 2) * longerFactor),
-    )
+    if (!(frustum instanceof PerspectiveFrustum)) return
+    const synced = computeSyncedPerspectiveFov(width, height)
+    if (!synced) return
+    frustum.aspectRatio = synced.aspectRatio
+    frustum.fov = synced.fov
+    lastSyncedSizeRef.current.w = width
+    lastSyncedSizeRef.current.h = height
   }, [])
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback'>('loading')
@@ -559,6 +561,8 @@ export function MarsGlobe({
         wasInMapRef.current = false
         levelRef.current = 'L1'
         setExplorationLevel('L1')
+        viewer.resize()
+        syncCameraFrustum(viewer)
         const duration = resolveFlightDuration('mode_transition', reducedMotion())
         viewer.camera.cancelFlight()
         const flightToken = flightControllerRef.current.begin()
@@ -616,6 +620,7 @@ export function MarsGlobe({
         if (!viewer.isDestroyed()) {
           viewer.resize()
           syncCameraFrustum(viewer)
+          ;(viewer as Viewer & { __marsightSyncLoop?: () => void }).__marsightSyncLoop?.()
         }
       })
       return () => window.cancelAnimationFrame(raf)
@@ -628,7 +633,7 @@ export function MarsGlobe({
     const viewer = viewerRef.current as (Viewer & { __marsightSyncLoop?: () => void }) | null
     if (!viewer || viewer.isDestroyed()) return
     viewer.__marsightSyncLoop?.()
-  }, [active])
+  }, [active, mode])
 
   // Explicit mode-aware wheel handling:
   // - Overview: capture & stopPropagation() WITHOUT preventDefault() so Cesium's
@@ -799,13 +804,21 @@ export function MarsGlobe({
       let resizeObserver: ResizeObserver | undefined
       if (typeof ResizeObserver !== 'undefined') {
         resizeObserver = new ResizeObserver(() => {
-          if (!activeViewer.isDestroyed()) {
+          if (!activeViewer.isDestroyed() && activeRef.current) {
             activeViewer.resize()
             syncCameraFrustum(activeViewer)
           }
         })
         resizeObserver.observe(container)
       }
+      const onWindowResize = () => {
+        if (!disposed && !activeViewer.isDestroyed() && activeRef.current) {
+          activeViewer.resize()
+          syncCameraFrustum(activeViewer)
+        }
+      }
+      window.addEventListener('resize', onWindowResize, { passive: true })
+      window.addEventListener('orientationchange', onWindowResize, { passive: true })
 
       resetTimeout()
 
@@ -870,8 +883,19 @@ export function MarsGlobe({
         }
       }
       let inViewport = true
+      const isStageNearViewport = () => {
+        const el = stageRef.current ?? container
+        if (!el || typeof el.getBoundingClientRect !== 'function') return true
+        const rect = el.getBoundingClientRect()
+        if (rect.width === 0 || rect.height === 0) return false
+        const vh = window.innerHeight || document.documentElement.clientHeight || 0
+        return rect.bottom >= -180 && rect.top <= vh + 180
+      }
       const syncRenderLoop = () => {
         if (disposed || activeViewer.isDestroyed()) return
+        if (activeRef.current && isStageNearViewport()) {
+          inViewport = true
+        }
         const shouldRun = shouldRunCesiumRenderLoop({
           mounted: !disposed,
           active: activeRef.current,
@@ -883,6 +907,7 @@ export function MarsGlobe({
           if (shouldRun) {
             frameTime = performance.now()
             activeViewer.resize()
+            syncCameraFrustum(activeViewer)
             activeViewer.scene.requestRender()
           }
         }
@@ -1062,6 +1087,14 @@ export function MarsGlobe({
 
         if (!activeRef.current || document.visibilityState === 'hidden') return
 
+        // Guard against stale frustum FOV after hidden→visible return or rapid viewport resize
+        const cw = activeViewer.canvas.clientWidth
+        const ch = activeViewer.canvas.clientHeight
+        if (cw > 0 && ch > 0 && (cw !== lastSyncedSizeRef.current.w || ch !== lastSyncedSizeRef.current.h)) {
+          activeViewer.resize()
+          syncCameraFrustum(activeViewer)
+        }
+
         // Auto-rotate smoothly only in Overview (L1) or when user hasn't zoomed into Map details
         const allowAutoSpin = modeRef.current === 'overview' || levelRef.current === 'L1'
         if (allowAutoSpin && !interacting && !reducedMotion()) {
@@ -1116,6 +1149,8 @@ export function MarsGlobe({
         delete (activeViewer as Viewer & { __marsightSyncLoop?: () => void }).__marsightSyncLoop
         visibilityObserver?.disconnect()
         document.removeEventListener('visibilitychange', onVisibilityChange)
+        window.removeEventListener('resize', onWindowResize)
+        window.removeEventListener('orientationchange', onWindowResize)
         resizeObserver?.disconnect()
         removeTileProgress()
         removeMoveEnd()

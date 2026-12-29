@@ -6,6 +6,7 @@ import {
   CAMERA_CHOREOGRAPHY,
   MARS_ATMOSPHERE_DISCLOSURE,
   MARS_GLOBE_BASE_COLOR,
+  computeSyncedPerspectiveFov,
   createFlightController,
   generateStarfieldPoints,
   getImageryVisualTuning,
@@ -149,4 +150,42 @@ test('lerpNumber clamps blend factor safely', () => {
   assert.equal(lerpNumber(0, 10, 0.5), 5)
   assert.equal(lerpNumber(2, 10, -1), 2)
   assert.equal(lerpNumber(2, 10, 2), 10)
+})
+
+test('computeSyncedPerspectiveFov prevents polar clipping across desktop, tablet, and mobile viewports', () => {
+  // Default Overview distance ratio d / R_eq = 2.32 => Mars angular radius = asin(1/2.32)
+  const marsHalfAngleRad = Math.asin(1 / 2.32)
+  const cases = [
+    ['1920x1080', 550, 530],
+    ['1440x900', 480, 520],
+    ['1280x800', 420, 515],
+    ['768x1024', 440, 400],
+    ['820x1180', 440, 400],
+    ['520x900', 440, 276],
+    ['430x932', 391, 267],
+    ['390x844', 351, 242],
+    ['375x812', 336, 232],
+    ['360x800', 321, 223],
+  ]
+  for (const [label, w, h] of cases) {
+    const res = computeSyncedPerspectiveFov(w, h)
+    assert.ok(res, `${label} should return valid frustum parameters`)
+    const fovy = res.aspectRatio >= 1 ? 2 * Math.atan(Math.tan(res.fov / 2) / res.aspectRatio) : res.fov
+    const fovx = res.aspectRatio >= 1 ? res.fov : 2 * Math.atan(Math.tan(res.fov / 2) * res.aspectRatio)
+    const fillY = Math.tan(marsHalfAngleRad) / Math.tan(fovy / 2)
+    const fillX = Math.tan(marsHalfAngleRad) / Math.tan(fovx / 2)
+    assert.ok(fillY < 0.9, `${label} fillY=${(fillY * 100).toFixed(1)}% leaves insufficient polar margin`)
+    assert.ok(fillX < 0.9, `${label} fillX=${(fillX * 100).toFixed(1)}% leaves insufficient limb margin`)
+  }
+  assert.equal(computeSyncedPerspectiveFov(0, 242), null)
+  assert.equal(computeSyncedPerspectiveFov(351, 0), null)
+
+  // Regression guards for lifecycle sync, listener cleanup, and unique banner landmark
+  const globeSrc = readFileSync(new URL('./MarsGlobe.tsx', import.meta.url), 'utf8')
+  assert.match(globeSrc, /frustum\.aspectRatio\s*=\s*synced\.aspectRatio/)
+  assert.match(globeSrc, /removeEventListener\('resize',\s*onWindowResize\)/)
+  assert.match(globeSrc, /removeEventListener\('orientationchange',\s*onWindowResize\)/)
+  assert.match(globeSrc, /isStageNearViewport/)
+  const intelSrc = readFileSync(new URL('./MarsIntelligenceWorkspace.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(intelSrc, /<header\s+className="intel-ws-header"/)
 })

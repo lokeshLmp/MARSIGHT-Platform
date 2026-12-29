@@ -500,7 +500,7 @@ export function MarsIntelligenceWorkspace({
 
   return (
     <div className="intel-workspace" aria-label="MARSIGHT Intelligence workspace">
-      <header className="intel-ws-header">
+      <div className="intel-ws-header">
         <div className="intel-ws-titleblock">
           <div className="intel-ws-brandrow">
             <MarsightMark size={30} className="intel-ws-mark" />
@@ -541,7 +541,7 @@ export function MarsIntelligenceWorkspace({
             Clear thread
           </button>
         </div>
-      </header>
+      </div>
 
       {!apiOnline && (
         <div className="intel-offline-banner" role="alert">

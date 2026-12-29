@@ -6,6 +6,14 @@ MARSIGHT is an independent, MIT-licensed open-source planetary exploration and m
 
 > MARSIGHT is **not** affiliated with or endorsed by NASA, and its outputs are research and exploration visualizations rather than validated mission-safety decisions.
 
+## Documentation Map
+
+- **First-time setup & troubleshooting:** [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md)
+- **Daily workflow, tests, CI & PR checklist:** [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
+- **Current system architecture & API map:** [`docs/architecture.md`](docs/architecture.md)
+- **Community expectations:** [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+- **Responsible security reporting:** [`SECURITY.md`](SECURITY.md)
+
 ---
 
 ## Repository Structure
@@ -55,7 +63,7 @@ cd MARSIGHT-Platform
 
 ### 2. Backend setup (FastAPI)
 
-Create and activate a virtual environment, install dependencies from `backend/requirements.txt`, and start the API from the `backend/` directory:
+Create and activate a virtual environment, then install dependencies and launch the API from the **repository root**:
 
 ```bash
 python -m venv backend/.venv
@@ -99,7 +107,7 @@ Never commit `.env` or `.env.local` files containing secrets.
 
 | Variable | Purpose | Default / Example |
 | :--- | :--- | :--- |
-| `MARSIGHT_ALLOWED_ORIGINS` | Comma-separated allowed CORS origins | `http://localhost:5173,http://127.0.0.1:5173` |
+| `MARSIGHT_ALLOWED_ORIGINS` | Comma-separated allowed CORS origins | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173` |
 | `MARSIGHT_STAC_URL` | USGS planetary STAC API base URL | `https://stac.astrogeology.usgs.gov/api` |
 | `MARSIGHT_DTM_PATH` | Optional absolute path to a local approved HiRISE raster on the API host | *(empty when unavailable)* |
 | `MARSIGHT_CLAUDE_ENABLED` | Optional AI assistant feature flag | `false` |
@@ -160,6 +168,46 @@ Every change touching planetary data, terrain analysis, route evaluation, epheme
 7. **Distinguish model-derived information from measurements.** Clearly label calculated quantities (such as Mars24 ephemeris curves and flat-geodesic baselines) separately from orbital measurements.
 8. **Preserve provenance and timestamps.** Retain source IDs, collection IDs, product URLs, CRS/unit metadata, and retrieval timestamps.
 9. **Disclose uncertainty and coverage limitations.** Keep caveats visible in UI states, briefings, and screenshots.
+
+### Prohibited Scientific Practices
+
+Contributors must never introduce:
+- Fabricated scientific observations or fallback elevation values.
+- Fake live telemetry or unsupported rover positions / mission status.
+- Treating missing data as proof of absence or terrain safety.
+- Fabricated confidence, habitability, or risk scores.
+- Unsupported mineral or geological detections.
+- Presenting historical observations as live data.
+- Hiding dataset limitations, STAC truncation, or incomplete coverage.
+- Mixing incompatible DTM measurements without demonstrated comparability.
+
+### Data Classification Taxonomy
+
+Keep these six categories clearly separated in code, UI labels, and briefings:
+
+| Class | Meaning | Example in MARSIGHT |
+| :--- | :--- | :--- |
+| **Live data** | Queried directly at request time from a live upstream API | Live USGS STAC discovery response, remote COG range read |
+| **Near-real-time / delayed** | Upstream updates published on a delay (none currently ingested as live telemetry) | *(Not currently connected)* |
+| **Historical observations** | Archived orbital imagery or DTMs captured during past missions | Viking VIS, HiRISE/CTX DTMs, THEMIS IR mosaics |
+| **Model-derived results** | Deterministic outputs computed mathematically from parameters/models | NASA GISS Mars24 ephemeris & 1-sol curves, flat-geodesic EVA baseline |
+| **Static reference information** | Supplied baseline constants, documentation, or un-queried reference records | South Polar `DTEPD_076532_0920_076203_0920_A01` supplied summary, SIM 3292 1:20M scale |
+| **Unavailable / unverified** | Not ingested, unconfigured, truncated, or missing on the host | `MARSIGHT_DTM_PATH` unset, Earth–Mars light time, sub-pixel boulder hazard |
+
+---
+
+## Reporting Issues & Documentation Contributions
+
+Use the repository templates in `.github/ISSUE_TEMPLATE/` (bug report, feature request, or scientific data quality issue).
+
+A helpful **bug report** includes:
+- Affected view/endpoint and exact steps to reproduce
+- Browser / OS / viewport (and Dark vs Light theme for UI bugs)
+- Expected vs actual behavior
+- Relevant console, network, or test output (with **no** secrets or credentials)
+- For scientific issues: region, coordinates, DTM/STAC item IDs, and why the label or calculation appears inaccurate
+
+**Documentation contributions** should verify every command against `.github/workflows/ci.yml`, `frontend/package.json`, `backend/requirements.txt`, and `render.yaml`, and must never invent endpoints, contact addresses, or completed features.
 
 ---
 
