@@ -303,3 +303,27 @@ export type CesiumRenderLifecycleState = {
 export function shouldRunCesiumRenderLoop(state: CesiumRenderLifecycleState): boolean {
   return state.mounted && state.active && state.documentVisible && state.inViewport
 }
+
+export const OVERVIEW_SHORTER_AXIS_FOV_RAD = (58 * Math.PI) / 180
+export const MAX_PERSPECTIVE_FOV_RAD = (108 * Math.PI) / 180
+
+/**
+ * Computes Cesium PerspectiveFrustum.fov (which Cesium interprets as horizontal
+ * FOV when width > height, and vertical FOV when height >= width) so the
+ * shorter viewport axis preserves at least `targetShorterAxisFovRad` regardless
+ * of aspect ratio — preventing polar clipping on short/wide mobile canvases.
+ */
+export function computeSyncedPerspectiveFov(
+  width: number,
+  height: number,
+  targetShorterAxisFovRad = OVERVIEW_SHORTER_AXIS_FOV_RAD,
+  maxFovRad = MAX_PERSPECTIVE_FOV_RAD,
+): { aspectRatio: number; fov: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null
+  }
+  const aspectRatio = width / height
+  const longerFactor = Math.max(aspectRatio, 1 / aspectRatio)
+  const fov = Math.min(maxFovRad, 2 * Math.atan(Math.tan(targetShorterAxisFovRad / 2) * longerFactor))
+  return { aspectRatio, fov }
+}
