@@ -13,7 +13,8 @@ import {
 import { EVIDENCE_CATEGORY_LABELS, type EvidenceCategory } from '../shared/scientificEvidence'
 import {
   classifyStacProductKind,
-  computeDistanceToActiveRoute,
+  computeTargetDistanceOutcome,
+  DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
   DEFAULT_TARGET_FILTERS,
   filterScienceTargets,
   formatTargetDistance,
@@ -969,7 +970,9 @@ export function MarsIntelligencePanel({
                 ? 'QUANTITATIVE DTM FOOTPRINT'
                 : inspectedKind === 'optical_observation'
                   ? 'OPTICAL OBSERVATION FOOTPRINT'
-                  : 'UNCLASSIFIED STAC FOOTPRINT'}
+                  : inspectedKind === 'thermal_mosaic'
+                    ? 'THERMAL MOSAIC FOOTPRINT (NO DTM)'
+                    : 'UNCLASSIFIED STAC FOOTPRINT'}
             </span>
             <span style={{ fontSize: 10, color: 'var(--faint)' }}>{discoverySourceLabel}</span>
           </div>
@@ -1126,7 +1129,13 @@ export function MarsIntelligencePanel({
                     >
                       <strong>{item.item_id}</strong>
                       <span>
-                        {productKind === 'dtm' ? 'DTM' : productKind === 'optical_observation' ? 'Optical' : 'Unknown'} · {item.instrument || item.collection}
+                        {productKind === 'dtm'
+                          ? 'DTM'
+                          : productKind === 'optical_observation'
+                            ? 'Optical'
+                            : productKind === 'thermal_mosaic'
+                              ? 'Thermal mosaic'
+                              : 'Unknown'} · {item.instrument || item.collection}
                         {item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m` : ''}
                       </span>
                     </div>
@@ -1248,7 +1257,8 @@ export function MarsIntelligencePanel({
             return filtered.map((target) => {
               const isSelectedTarget = selectedScienceTarget?.id === target.id
               const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
-              const routeRel = computeDistanceToActiveRoute(target, routeWaypoints)
+              const routeOutcome = computeTargetDistanceOutcome(target, routeWaypoints)
+              const routeRel = routeOutcome.status === 'ok' ? routeOutcome.result : null
               return (
                 <div
                   key={target.id}
@@ -1271,7 +1281,9 @@ export function MarsIntelligencePanel({
                   </div>
                   <div className="target-meta-row">
                     <span className="target-pill">{EVIDENCE_CATEGORY_LABELS[target.evidence.evidenceCategory]}</span>
-                    {routeRel?.inActiveRoute ? (
+                    {routeOutcome.status === 'unavailable_unverified_convention' ? (
+                      <span className="target-pill">{DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}</span>
+                    ) : routeRel?.inActiveRoute ? (
                       <span className="target-pill in-route">In active route</span>
                     ) : routeRel ? (
                       <span className="target-pill">

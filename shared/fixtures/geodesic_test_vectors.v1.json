@@ -1,0 +1,314 @@
+{
+  "antipodal_vectors": [
+    {
+      "expected_bearing_status": "undefined_exact_antipodal",
+      "expected_converged": false,
+      "expected_distance_m": 10648512.0751467,
+      "expected_fallback_used": true,
+      "expected_initial_bearing_deg": null,
+      "expected_method": "spherical_mean_radius_fallback",
+      "from_lat_deg": 0,
+      "from_lon_deg": 0,
+      "id": "antipodal_eq_pos180",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": 180
+    },
+    {
+      "expected_bearing_status": "undefined_exact_antipodal",
+      "expected_converged": false,
+      "expected_distance_m": 10648512.0751467,
+      "expected_fallback_used": true,
+      "expected_initial_bearing_deg": null,
+      "expected_method": "spherical_mean_radius_fallback",
+      "from_lat_deg": 0,
+      "from_lon_deg": 0,
+      "id": "antipodal_eq_neg180",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": -180
+    },
+    {
+      "expected_bearing_status": "undefined_exact_antipodal",
+      "expected_converged": false,
+      "expected_distance_m": 10648512.0751467,
+      "expected_fallback_used": true,
+      "expected_initial_bearing_deg": null,
+      "expected_method": "spherical_mean_radius_fallback",
+      "from_lat_deg": 0,
+      "from_lon_deg": 179.9,
+      "id": "antipodal_antimeridian_equiv",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": -0.1
+    },
+    {
+      "expected_bearing_status": "undefined_exact_antipodal",
+      "expected_converged": false,
+      "expected_distance_m": 10648512.0751467,
+      "expected_fallback_used": true,
+      "expected_initial_bearing_deg": null,
+      "expected_method": "spherical_mean_radius_fallback",
+      "from_lat_deg": 18.4446,
+      "from_lon_deg": 77.4509,
+      "id": "antipodal_non_equatorial_jezero",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": -18.4446,
+      "to_lon_deg": -102.5491
+    }
+  ],
+  "coincident_vectors": [
+    {
+      "expected_bearing_status": "undefined_coincident",
+      "expected_converged": true,
+      "expected_distance_m": 0.0000000,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": 0,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": 90,
+      "from_lon_deg": 10,
+      "id": "coincident_north_pole",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 90,
+      "to_lon_deg": 250
+    },
+    {
+      "expected_bearing_status": "undefined_coincident",
+      "expected_converged": true,
+      "expected_distance_m": 0.0000000,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": 0,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": -90,
+      "from_lon_deg": -40,
+      "id": "coincident_south_pole",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": -90,
+      "to_lon_deg": 175
+    },
+    {
+      "expected_bearing_status": "undefined_coincident",
+      "expected_converged": true,
+      "expected_distance_m": 0.0000000,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": 0,
+      "expected_method": "vincenty_mars2000_ellipsoid",
+      "from_lat_deg": 18.4446,
+      "from_lon_deg": 77.4509,
+      "id": "coincident_jezero",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 18.4446,
+      "to_lon_deg": 77.4509
+    }
+  ],
+  "conversion_vectors": [
+    {
+      "planetocentric_lat_deg": 0,
+      "planetodetic_lat_deg": 0.00000000000000,
+      "round_trip_planetocentric_deg": 0.00000000000000
+    },
+    {
+      "planetocentric_lat_deg": 18.4446,
+      "planetodetic_lat_deg": 18.64859497475990,
+      "round_trip_planetocentric_deg": 18.44460000000000
+    },
+    {
+      "planetocentric_lat_deg": -18.4446,
+      "planetodetic_lat_deg": -18.64859497475990,
+      "round_trip_planetocentric_deg": -18.44460000000000
+    },
+    {
+      "planetocentric_lat_deg": 45,
+      "planetodetic_lat_deg": 45.33823195338080,
+      "round_trip_planetocentric_deg": 45.00000000000000
+    },
+    {
+      "planetocentric_lat_deg": -45,
+      "planetodetic_lat_deg": -45.33823195338080,
+      "round_trip_planetocentric_deg": -45.00000000000000
+    },
+    {
+      "planetocentric_lat_deg": -87.9,
+      "planetodetic_lat_deg": -87.92462679503354,
+      "round_trip_planetocentric_deg": -87.90000000000000
+    },
+    {
+      "planetocentric_lat_deg": 89.999999,
+      "planetodetic_lat_deg": 89.99999901173737,
+      "round_trip_planetocentric_deg": 89.99999900000000
+    },
+    {
+      "planetocentric_lat_deg": -89.999999,
+      "planetodetic_lat_deg": -89.99999901173737,
+      "round_trip_planetocentric_deg": -89.99999900000000
+    },
+    {
+      "planetocentric_lat_deg": 90,
+      "planetodetic_lat_deg": 90.00000000000000,
+      "round_trip_planetocentric_deg": 90.00000000000000
+    },
+    {
+      "planetocentric_lat_deg": -90,
+      "planetodetic_lat_deg": -90.00000000000000,
+      "round_trip_planetocentric_deg": -90.00000000000000
+    }
+  ],
+  "equatorial_vectors": [
+    {
+      "expected_bearing_status": "defined_ellipsoidal",
+      "expected_converged": true,
+      "expected_distance_m": 59274.6975233,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": 90.0000000,
+      "expected_method": "vincenty_mars2000_ellipsoid",
+      "from_lat_deg": 0,
+      "from_lon_deg": 0,
+      "id": "equatorial_1deg_east",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": 1
+    },
+    {
+      "expected_bearing_status": "defined_ellipsoidal",
+      "expected_converged": true,
+      "expected_distance_m": 11854.9395047,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": 90.0000000,
+      "expected_method": "vincenty_mars2000_ellipsoid",
+      "from_lat_deg": 0,
+      "from_lon_deg": 179.9,
+      "id": "equatorial_antimeridian_0p2deg",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": -179.9
+    }
+  ],
+  "exact_pole_vectors": [
+    {
+      "expected_bearing_status": "undefined_polar_singularity",
+      "expected_converged": true,
+      "expected_distance_m": 5319034.2532839,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": null,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": 90,
+      "from_lon_deg": 0,
+      "id": "pole_north_to_eq",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": 0
+    },
+    {
+      "expected_bearing_status": "undefined_polar_singularity",
+      "expected_converged": true,
+      "expected_distance_m": 5319034.2532839,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": null,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": -90,
+      "from_lon_deg": 0,
+      "id": "pole_south_to_eq",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 0,
+      "to_lon_deg": 0
+    },
+    {
+      "expected_bearing_status": "undefined_polar_singularity",
+      "expected_converged": true,
+      "expected_distance_m": 10638068.5065677,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": null,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": 90,
+      "from_lon_deg": 0,
+      "id": "pole_north_to_south",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": -90,
+      "to_lon_deg": 0
+    },
+    {
+      "expected_bearing_status": "undefined_polar_singularity",
+      "expected_converged": true,
+      "expected_distance_m": 10638068.5065677,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": null,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": -90,
+      "from_lon_deg": 45,
+      "id": "pole_south_to_north",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 90,
+      "to_lon_deg": -120
+    },
+    {
+      "expected_bearing_status": "undefined_polar_singularity",
+      "expected_converged": true,
+      "expected_distance_m": 4225953.2734528,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": null,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": 90,
+      "from_lon_deg": 0,
+      "id": "pole_north_to_jezero",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": 18.4446,
+      "to_lon_deg": 77.4509
+    },
+    {
+      "expected_bearing_status": "undefined_polar_singularity",
+      "expected_converged": true,
+      "expected_distance_m": 123744.5219505,
+      "expected_fallback_used": false,
+      "expected_initial_bearing_deg": null,
+      "expected_iterations": null,
+      "expected_method": "mars2000_exact_meridional_arc",
+      "from_lat_deg": -90,
+      "from_lon_deg": 0,
+      "id": "pole_south_to_dtepd",
+      "latitude_type": "planetocentric",
+      "to_lat_deg": -87.9,
+      "to_lon_deg": -114.5
+    }
+  ],
+  "metadata": {
+    "a_m": 3396190,
+    "analytic_certificate": {
+      "b_clean_m_per_rad": "2.0413620e-8",
+      "b_exact_m_per_rad": "2.0413619650290116691677503e-8",
+      "b_pub_m_per_rad": "2.041361966e-8",
+      "full_meridian_truncation_bound_m": "6.4131279e-8",
+      "note": "Continuous analytic truncation bound only; separate from uncertified Decimal arithmetic rounding and empirical float64 residuals."
+    },
+    "b_m": 3376200,
+    "conversion_formula": "atan2(a^2*sin(psi), b^2*cos(psi))",
+    "distance_decimal_places": 7,
+    "ellipsoid_id": "MARS_2000_IAU",
+    "max_reduction_revolutions": "1e10",
+    "mean_radius_Rmean_rational": "10168580/3",
+    "mean_semi_axis_A_m": 3386195,
+    "parity_tolerance_m": 0.0001,
+    "reference_formula": "S5_rev8_factored",
+    "reference_tolerance_m": 0.000001,
+    "round_trip_tolerance_deg": 0.0000000000001,
+    "rounding_mode": "ROUND_HALF_EVEN",
+    "series_truncation_bounds_certified_upper": {
+      "cos_pi_over_4_k28": "1.876e-81",
+      "machin_pi_k54_k16": "9.567e-78",
+      "reduced_atan_m6_k20_times64": "6.919e-79",
+      "sin_pi_over_4_k27": "1.338e-79",
+      "stopping_criterion_note": "abs(t_k) < 1e-78 check-before-add is a deterministic engineering stopping criterion, not a certified exact-term stopping theorem."
+    },
+    "surface_elevation_assumption": "h=0_surface_only",
+    "third_flattening_n_rational": "1999/677239",
+    "working_precision_digits": 80
+  },
+  "schema_version": "geodesic_test_vectors.v1"
+}

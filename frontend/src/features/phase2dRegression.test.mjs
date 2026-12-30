@@ -44,8 +44,9 @@ test('App gates STAC readiness labels strictly on stac_configured and preserves 
   assert.ok(publishStart > -1 && publishEnd > publishStart)
   const publishFn = panel.slice(publishStart, publishEnd)
   assert.match(publishFn, /\.\.\.toGlobeFootprintClassification\(item\),/)
+  assert.match(panel, /THERMAL MOSAIC FOOTPRINT \(NO DTM\)/)
   assert.match(panel, /UNCLASSIFIED STAC FOOTPRINT/)
-  assert.match(panel, /productKind === 'dtm' \? 'DTM' : productKind === 'optical_observation' \? 'Optical' : 'Unknown'/)
+  assert.match(panel, /productKind === 'dtm'[\s\S]*?'DTM'[\s\S]*?productKind === 'optical_observation'[\s\S]*?'Optical'[\s\S]*?productKind === 'thermal_mosaic'[\s\S]*?'Thermal mosaic'[\s\S]*?'Unknown'/)
 })
 
 test('classifyStacProductKind and globe footprint mapping fail closed on missing or conflicting metadata', () => {
@@ -112,8 +113,10 @@ test('classifyStacProductKind and globe footprint mapping fail closed on missing
   assert.doesNotMatch(globe, /fp\.isDtm\s*!==\s*false/)
   assert.match(globe, /const productKind = fp\.productKind \?\? \(fp\.isDtm === true \? 'dtm' : 'unknown'\)/)
   assert.match(globe, /const isOptical = productKind === 'optical_observation'/)
+  assert.match(globe, /const isThermal = productKind === 'thermal_mosaic'/)
   assert.match(globe, /#8b95a5/)
-  assert.match(globe, /isDtm \? 0\.16 : isOptical \? 0\.08 : 0\.06/)
+  assert.match(globe, /#d29b4a/)
+  assert.match(globe, /isDtm \? 0\.16 : isThermal \? 0\.1 : isOptical \? 0\.08 : 0\.06/)
 })
 
 test('SVG profile charts use theme tokens instead of hardcoded white gridlines', () => {

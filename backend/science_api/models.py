@@ -7,6 +7,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from .data_metadata import ScientificSourceMetadata
+
 
 class UnitsInfo(BaseModel):
     value: Optional[str] = Field(None, description="Unit string if declared by the data, otherwise null.")
@@ -58,7 +60,7 @@ class HealthResponse(BaseModel):
 class DatasetItem(BaseModel):
     item_id: str
     collection: str
-    product_kind: Literal["dtm", "optical_observation"] = "dtm"
+    product_kind: Literal["dtm", "optical_observation", "thermal_mosaic"] = "dtm"
     has_dtm_asset: bool = True
     title: Optional[str] = None
     footprint: Optional[dict[str, Any]] = Field(None, description="GeoJSON geometry from STAC (lon/lat).")
@@ -75,6 +77,7 @@ class DatasetItem(BaseModel):
     license: Optional[str] = None
     limitations: list[str]
     provenance: Provenance
+    source_metadata: Optional[ScientificSourceMetadata] = None
 
 
 class CollectionStatus(BaseModel):

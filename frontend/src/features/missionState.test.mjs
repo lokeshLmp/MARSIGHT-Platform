@@ -3,12 +3,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MARS_REGIONS } from '../shared/marsRegions.ts'
 import {
+  computeCanonicalWaypointKey,
   createRequestSequence,
+  evaluateRouteEvalEligibility,
+  FALLBACK_LEGS_PREVIEW_NOTICE,
   formatComparisonDtmLabel,
   formatComparisonEffortDisplay,
   formatCoverageSegmentSummary,
   formatEffortStatusLabel,
   formatEphemerisState,
+  formatFallbackLegMethodLabel,
   formatGeologyIdentifyState,
   formatLegCoverageBreakdown,
   formatLegDtmLabel,
@@ -21,6 +25,7 @@ import {
   isComparisonScopedToContext,
   isDtmForRegion,
   isEvaluationScopedToContext,
+  resolveEvaDistanceModel,
   resolvePlannerDtmKey,
 } from './missionState.ts'
 
@@ -360,4 +365,299 @@ test('P2 remediation: planner DTM selector, evaluation, and comparison stay stri
   assert.match(solCss, /\.sol-curve-scroll-hint/)
   const solTsx = readFileSync(new URL('./SolElevationChart.tsx', import.meta.url), 'utf8')
   assert.match(solTsx, /sol-curve-scroll-hint/)
+})
+
+test('G4-A.2 multi-DTM briefing summarizes 1, 2, 3 DTMs and preserves fallbacks', () => {
+  const jezeroPrimary = MARS_REGIONS.jezero.primaryDtm
+  const jezeroCtx = MARS_REGIONS.jezero.alternateDtms.find((d) => d.collection === 'mro_ctx_controlled_usgs_dtms')
+
+  // 1 DTM across multiple legs preserves legacy verbatim single-DTM line
+  const singleDtmEval = {
+    dtm_used: {
+      item_id: jezeroPrimary.itemId,
+      collection: jezeroPrimary.collection,
+      resolution_m: 4.078,
+      overview_factor_used: 4,
+    },
+    legs: [
+      {
+        leg_index: 1,
+        selected_dtm: { item_id: jezeroPrimary.itemId, collection: jezeroPrimary.collection, resolution_m: 4.078, overview_factor_used: 4 },
+      },
+      {
+        leg_index: 2,
+        selected_dtm: { item_id: jezeroPrimary.itemId, collection: jezeroPrimary.collection, resolution_m: 4.078, overview_factor_used: 4 },
+      },
+    ],
+  }
+  assert.equal(
+    getBriefingDtmLine(singleDtmEval, jezeroPrimary),
+    `- Evaluated DTM Source: ${jezeroPrimary.itemId} (${jezeroPrimary.collection}, ~4.078 m posting, 4× COG overview)`,
+  )
+
+  // 2 distinct DTMs across 3 legs (auto mode / selectedDtm null)
+  const twoDtmEval = {
+    dtm_used: {
+      item_id: jezeroPrimary.itemId,
+      collection: jezeroPrimary.collection,
+      resolution_m: 2.039,
+      overview_factor_used: 2,
+    },
+    legs: [
+      { leg_index: 1, selected_dtm: { item_id: jezeroPrimary.itemId, collection: jezeroPrimary.collection, resolution_m: 2.039, overview_factor_used: 2 } },
+      { leg_index: 2, selected_dtm: { item_id: jezeroPrimary.itemId, collection: jezeroPrimary.collection, resolution_m: 2.039, overview_factor_used: 2 } },
+      { leg_index: 3, selected_dtm: { item_id: 'P18_007925', collection: 'mro_ctx_controlled_usgs_dtms', resolution_m: 20.163, overview_factor_used: 1 } },
+    ],
+  }
+  const twoLine = getBriefingDtmLine(twoDtmEval, null)
+  assert.match(twoLine, /Multiple DTMs — 2/)
+  assert.match(twoLine, /legs 1, 2/)
+  assert.match(twoLine, /P18_007925.*leg 3.*~20\.163 m posting/)
+  assert.match(twoLine, /2× COG overview/)
+  assert.match(twoLine, /not be directly comparable/i)
+
+  // 3 distinct DTMs including one without overview suffix and one with 4× overview
+  const threeDtmEval = {
+    dtm_used: {
+      item_id: jezeroPrimary.itemId,
+      collection: jezeroPrimary.collection,
+      resolution_m: 2.039,
+      overview_factor_used: 1,
+    },
+    legs: [
+      { leg_index: 1, selected_dtm: { item_id: jezeroPrimary.itemId, collection: jezeroPrimary.collection, resolution_m: 2.039, overview_factor_used: 1 } },
+      { leg_index: 2, selected_dtm: { item_id: 'P18_007925', collection: 'mro_ctx_controlled_usgs_dtms', resolution_m: 20.163, overview_factor_used: 4 } },
+      { leg_index: 3, selected_dtm: { item_id: 'J10_ALT', collection: 'mro_ctx_controlled_usgs_dtms', resolution_m: null, overview_factor_used: 1 } },
+    ],
+  }
+  const threeLine = getBriefingDtmLine(threeDtmEval, null)
+  assert.match(threeLine, /Multiple DTMs — 3/)
+  assert.match(threeLine, /P18_007925.*4× COG overview/)
+  assert.match(threeLine, /J10_ALT \(mro_ctx_controlled_usgs_dtms, leg 3\)/)
+  assert.doesNotMatch(threeLine, /J10_ALT.*~null/)
+
+  // 0 DTMs -> explicit Not evaluated fallback
+  assert.equal(
+    getBriefingDtmLine({ dtm_used: null, legs: [] }, null),
+    '- Evaluated DTM Source: None matched in STAC (Not evaluated)',
+  )
+
+  // Mismatched selection -> unchanged fallback
+  assert.match(getBriefingDtmLine(twoDtmEval, jezeroCtx), /^-\sSelected DTM \(not yet evaluated\): J10_048842/)
+  assert.equal(getBriefingDtmLine(null, null), '- Selected DTM (not yet evaluated): STAC Auto-discovery')
+})
+
+test('G4-A.4 MissionPlanner keeps Mars24 and JPL Horizons separate with honest licensing', () => {
+  const plannerTsx = readFileSync(new URL('./MissionPlanner.tsx', import.meta.url), 'utf8')
+  assert.match(plannerTsx, /MARS24_LICENSE_DISCLOSURE/)
+  assert.match(plannerTsx, /MARS24_ATTRIBUTION_SUMMARY/)
+  assert.match(plannerTsx, /NASA\/JPL HORIZONS · GEOCENTRIC \(500@399 → 499\) · NOT TOPOCENTRIC/)
+  assert.match(plannerTsx, /Round-Trip LT \(symmetric approx\.\)/)
+  assert.match(plannerTsx, /aria-live="polite"/)
+  // I-1: unmount cleanup aborts in-flight Horizons request
+  assert.match(plannerTsx, /horizonsSeqRef\.current\.invalidate\(\)\s*horizonsAbortRef\.current\?\.abort\(\)\s*horizonsAbortRef\.current = null/)
+  // M-1: explicit Thermal mosaic labels in secondary panels
+  const intelTsx = readFileSync(new URL('./MarsIntelligencePanel.tsx', import.meta.url), 'utf8')
+  assert.match(intelTsx, /THERMAL MOSAIC FOOTPRINT \(NO DTM\)/)
+  assert.match(intelTsx, /'Thermal mosaic'/)
+  const inspectorTsx = readFileSync(new URL('./ScienceTargetInspector.tsx', import.meta.url), 'utf8')
+  assert.match(inspectorTsx, /'Thermal mosaic'/)
+  // M-2: mobile scroll-margin clearance for fixed bottom nav in Resource Catalogue
+  const catalogueCss = readFileSync(new URL('./resource-catalogue.css', import.meta.url), 'utf8')
+  assert.match(catalogueCss, /scroll-margin-block-end:\s*calc\(82px \+ env\(safe-area-inset-bottom, 0px\)\)/)
+})
+
+test('H-3a/H-3b resolveEvaDistanceModel blocks unverified or stale route distances and fallback legs stay visibly labeled', () => {
+  const verifiedEval = {
+    total_distance_m: 5646.4,
+    distance_verified_convention: true,
+    estimated_eva: { with_contingency_h: 3.92 },
+  }
+  const legacyEval = {
+    total_distance_m: 5646.4,
+    distance_verified_convention: false,
+    estimated_eva: { with_contingency_h: 3.92 },
+  }
+  const evalMeta = { regionId: 'jezero', dtmKey: 'primary', waypointKey: 'WP-A' }
+
+  // No waypoints -> unavailable_no_route, never zero distance
+  const noRoute = resolveEvaDistanceModel({
+    waypointCount: 0,
+    speedKmh: 1.8,
+    shiftHours: 6,
+    reservePct: 25,
+    slopeConcernDeg: 15,
+    routeEvaluation: null,
+  })
+  assert.equal(noRoute.status, 'unavailable_no_route')
+  assert.equal(noRoute.distanceKm, null)
+  assert.equal(noRoute.rawHours, null)
+  assert.equal(noRoute.effectiveHours, null)
+  assert.equal(noRoute.solsRequired, null)
+  assert.equal('distanceKm' in noRoute.briefingEvaAssumptions, false)
+
+  // Untagged route with no evaluation -> unavailable_unverified_convention
+  const noEval = resolveEvaDistanceModel({
+    waypointCount: 3,
+    speedKmh: 1.8,
+    shiftHours: 6,
+    reservePct: 25,
+    slopeConcernDeg: 15,
+    routeEvaluation: null,
+  })
+  assert.equal(noEval.status, 'unavailable_unverified_convention')
+  assert.equal(noEval.distanceKm, null)
+  assert.equal(noEval.effectiveHours, null)
+  assert.equal(noEval.briefingEvaAssumptions.speedKmh, 1.8)
+  assert.equal('effectiveHours' in noEval.briefingEvaAssumptions, false)
+
+  // Legacy route evaluation with distance_verified_convention=false -> blocked
+  const legacy = resolveEvaDistanceModel({
+    waypointCount: 3,
+    speedKmh: 1.8,
+    shiftHours: 6,
+    reservePct: 25,
+    slopeConcernDeg: 15,
+    routeEvaluation: legacyEval,
+    evalMeta,
+    regionId: 'jezero',
+    dtmKey: 'primary',
+    waypointKey: 'WP-A',
+  })
+  assert.equal(legacy.status, 'unavailable_unverified_convention')
+  assert.equal(legacy.distanceKm, null)
+  assert.equal('distanceKm' in legacy.briefingEvaAssumptions, false)
+
+  // Stale evaluation (waypoint key changed) -> blocked
+  const stale = resolveEvaDistanceModel({
+    waypointCount: 3,
+    speedKmh: 1.8,
+    shiftHours: 6,
+    reservePct: 25,
+    slopeConcernDeg: 15,
+    routeEvaluation: verifiedEval,
+    evalMeta,
+    regionId: 'jezero',
+    dtmKey: 'primary',
+    waypointKey: 'WP-B',
+  })
+  assert.equal(stale.status, 'unavailable_unverified_convention')
+  assert.equal(stale.distanceKm, null)
+  assert.equal('solsRequired' in stale.briefingEvaAssumptions, false)
+
+  // Scoped verified evaluation -> numeric distance & EVA timing preserved
+  const ok = resolveEvaDistanceModel({
+    waypointCount: 3,
+    speedKmh: 1.8,
+    shiftHours: 6,
+    reservePct: 25,
+    slopeConcernDeg: 15,
+    routeEvaluation: verifiedEval,
+    evalMeta,
+    regionId: 'jezero',
+    dtmKey: 'primary',
+    waypointKey: 'WP-A',
+  })
+  assert.equal(ok.status, 'declared_convention_route_evaluation')
+  assert.ok(Math.abs((ok.distanceKm ?? 0) - 5.6464) < 1e-6)
+  assert.equal(ok.effectiveHours, 3.92)
+  assert.equal(ok.solsRequired, 1)
+  assert.equal(ok.briefingEvaAssumptions.distanceKm, ok.distanceKm)
+  assert.equal(ok.briefingEvaAssumptions.effectiveHours, 3.92)
+
+  // F1: null, undefined, partial, and mismatched evalMeta must ALL fail closed
+  const badMetas = [
+    null,
+    undefined,
+    { dtmKey: 'primary', waypointKey: 'WP-A' }, // missing regionId
+    { regionId: 'jezero', waypointKey: 'WP-A' }, // missing dtmKey
+    { regionId: 'jezero', dtmKey: 'primary' }, // missing waypointKey
+    { regionId: 'gale', dtmKey: 'primary', waypointKey: 'WP-A' }, // region mismatch
+    { regionId: 'jezero', dtmKey: 'alt-dtm', waypointKey: 'WP-A' }, // DTM mismatch
+    { regionId: 'jezero', dtmKey: 'primary', waypointKey: 'WP-OTHER' }, // waypoint mismatch
+  ]
+  for (const badMeta of badMetas) {
+    const blocked = resolveEvaDistanceModel({
+      waypointCount: 3,
+      speedKmh: 1.8,
+      shiftHours: 6,
+      reservePct: 25,
+      slopeConcernDeg: 15,
+      routeEvaluation: verifiedEval,
+      evalMeta: badMeta,
+      regionId: 'jezero',
+      dtmKey: 'primary',
+      waypointKey: 'WP-A',
+    })
+    assert.equal(blocked.status, 'unavailable_unverified_convention')
+    assert.equal(blocked.distanceKm, null)
+    assert.equal(blocked.rawHours, null)
+    assert.equal(blocked.effectiveHours, null)
+    assert.equal(blocked.solsRequired, null)
+    assert.equal('distanceKm' in blocked.briefingEvaAssumptions, false)
+    assert.equal(
+      evaluateRouteEvalEligibility({
+        routeEvaluation: verifiedEval,
+        evalMeta: badMeta,
+        regionId: 'jezero',
+        dtmKey: 'primary',
+        waypointKey: 'WP-A',
+      }),
+      false,
+    )
+  }
+
+  // F2: lossless canonical route identity eliminates rounding/metadata collisions
+  const wpBase = [
+    { id: 'wp-1', label: 'A', latDeg: 18.444601, lonDeg: 77.450901, targetId: 't-1', latitudeType: 'planetocentric' },
+    { id: 'wp-2', label: 'B', latDeg: 18.498, lonDeg: 77.402, targetId: 't-2', latitudeType: 'planetocentric' },
+  ]
+  const kBase = computeCanonicalWaypointKey(wpBase)
+  assert.equal(kBase, computeCanonicalWaypointKey(structuredClone(wpBase))) // deterministic
+  assert.notEqual(
+    computeCanonicalWaypointKey([{ label: 'A', latDeg: 18.444601, lonDeg: 77.450901 }]),
+    computeCanonicalWaypointKey([{ label: 'A', latDeg: 18.444604, lonDeg: 77.450904 }]),
+  ) // sub-0.00001° collision closed
+  assert.notEqual(kBase, computeCanonicalWaypointKey([wpBase[1], wpBase[0]])) // reorder
+  assert.notEqual(kBase, computeCanonicalWaypointKey([{ ...wpBase[0], id: 'wp-1b' }, wpBase[1]])) // id change
+  assert.notEqual(kBase, computeCanonicalWaypointKey([{ ...wpBase[0], targetId: 't-9' }, wpBase[1]])) // targetId change
+  assert.notEqual(kBase, computeCanonicalWaypointKey([{ ...wpBase[0], latitudeType: 'planetodetic' }, wpBase[1]])) // convention change
+  assert.notEqual(
+    computeCanonicalWaypointKey([{ label: 'A', latDeg: 18.4, lonDeg: 77.4 }]),
+    computeCanonicalWaypointKey([{ label: 'A', latDeg: 18.4, lonDeg: 77.4, latitudeType: null }]),
+  ) // omitted vs null
+  assert.notEqual(
+    computeCanonicalWaypointKey([{ label: 'A', latDeg: 18.4, lonDeg: 77.4, latitudeType: null }]),
+    computeCanonicalWaypointKey([{ label: 'A', latDeg: 18.4, lonDeg: 77.4, latitudeType: 'planetocentric' }]),
+  ) // null vs explicit
+
+  // F3: MissionPlanner strict scoping & complete briefing metadata propagation
+  const plannerTsxSrc = readFileSync(new URL('./MissionPlanner.tsx', import.meta.url), 'utf8')
+  assert.equal(plannerTsxSrc.includes('!activeRouteEvalMeta ||'), false)
+  assert.ok(plannerTsxSrc.includes('routeEvaluationDtmKey: activeRouteEvalMeta?.dtmKey ?? null'))
+  assert.ok(plannerTsxSrc.includes('activeDtmKey: selectedDtmKey'))
+  assert.ok(plannerTsxSrc.includes('className="legs-preview-section"'))
+  assert.ok(plannerTsxSrc.includes('className="legs-preview-banner"'))
+  assert.ok(plannerTsxSrc.includes('className="legs-table-caption"'))
+
+  // H-3b fallback method labels and notice never claim unqualified Mars 2000 ellipsoid
+  assert.match(FALLBACK_LEGS_PREVIEW_NOTICE, /Unverified preview/i)
+  assert.match(FALLBACK_LEGS_PREVIEW_NOTICE, /coordinate convention unspecified/i)
+  const vLabel = formatFallbackLegMethodLabel('vincenty_ellipsoid')
+  const sLabel = formatFallbackLegMethodLabel('spherical_fallback')
+  assert.match(vLabel, /Unverified preview/i)
+  assert.equal(vLabel.includes('Mars 2000 ellipsoid'), false)
+  assert.match(sLabel, /Unverified preview/i)
+
+  // Wiring check: MissionPlanner removes "exact Mars 2000 geodesic distance" and labels fallback legs table visibly
+  const plannerTsx = readFileSync(new URL('./MissionPlanner.tsx', import.meta.url), 'utf8')
+  assert.equal(plannerTsx.includes('exact Mars 2000 geodesic distance'), false)
+  assert.equal(plannerTsx.includes("leg.method === 'vincenty_ellipsoid' ? 'Mars 2000 ellipsoid'"), false)
+  assert.ok(plannerTsx.includes('FALLBACK_LEGS_PREVIEW_NOTICE'))
+  assert.ok(plannerTsx.includes('formatFallbackLegMethodLabel(leg.method)'))
+  assert.ok(plannerTsx.includes('Distance (unverified preview)'))
+  assert.ok(plannerTsx.includes('evaSimulation.briefingEvaAssumptions'))
+  const plannerCss = readFileSync(new URL('./mission-planner.css', import.meta.url), 'utf8')
+  assert.match(plannerCss, /\.legs-preview-banner\s*\{/)
+  assert.match(plannerCss, /\.legs-table-caption\s*\{/)
 })

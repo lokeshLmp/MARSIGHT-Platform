@@ -1,4 +1,5 @@
 import { apiFetchJson } from '../shared/apiClient'
+import type { ScientificSourceMetadata } from '../shared/dataMetadata'
 
 type Provenance = {
   source_organisation: string
@@ -20,7 +21,7 @@ export type DatasetAsset = {
 export type DatasetItem = {
   item_id: string
   collection: string
-  product_kind?: 'dtm' | 'optical_observation'
+  product_kind?: 'dtm' | 'optical_observation' | 'thermal_mosaic'
   has_dtm_asset?: boolean
   title: string | null
   footprint: GeoJSONPolygon | null
@@ -36,6 +37,7 @@ export type DatasetItem = {
   license: string | null
   limitations: string[]
   provenance: Provenance
+  source_metadata?: ScientificSourceMetadata | null
 }
 
 export type GeoJSONPolygon = {

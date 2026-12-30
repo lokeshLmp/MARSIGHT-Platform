@@ -5,11 +5,15 @@ from contextlib import asynccontextmanager
 import importlib.util
 import json
 import logging
+import math
 import sys
 import time
+from typing import Any
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 logger = logging.getLogger("marsight.api")
@@ -20,6 +24,7 @@ from .security import (
     cog_rate_limiter,
     ephemeris_rate_limiter,
     geology_identify_rate_limiter,
+    horizons_rate_limiter,
     local_raster_rate_limiter,
     redact_secrets,
     resolve_client_ip_from_scope,
@@ -32,6 +37,7 @@ from .security import (
 try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.config import SUPPORTED_COLLECTIONS
     from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
+    from backend.science_api.horizons_client import close_horizons_client, router as horizons_router
     from backend.science_api.mars_ephemeris import router as ephemeris_router
     from backend.science_api.routers import close_stac_client, router as research_router
     from backend.science_api.terrain_routes import (
@@ -48,6 +54,7 @@ except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn a
         raise
     from science_api.config import SUPPORTED_COLLECTIONS
     from science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
+    from science_api.horizons_client import close_horizons_client, router as horizons_router
     from science_api.mars_ephemeris import router as ephemeris_router
     from science_api.routers import close_stac_client, router as research_router
     from science_api.terrain_routes import (
@@ -70,6 +77,7 @@ async def lifespan(_):
     yield
     close_stac_client()
     close_geology_client()
+    close_horizons_client()
 
 _API_CSP = "default-src 'none'; frame-ancestors 'none'; img-src 'self' data:"
 _DOCS_PATHS = frozenset({"/docs", "/redoc", "/docs/oauth2-redirect"})
@@ -103,6 +111,8 @@ def _rate_limiter_for_path(method: str, path: str):
         return routes_rate_limiter
     if path == "/api/v1/geology/identify":
         return geology_identify_rate_limiter
+    if path == "/api/v1/environment/earth-mars":
+        return horizons_rate_limiter
     if path == "/api/v1/environment/ephemeris" or path.startswith("/api/v1/environment/ephemeris/"):
         return ephemeris_rate_limiter
     if path.startswith("/api/v1/dtm/"):
@@ -290,6 +300,35 @@ class SecurityAndLoggingMiddleware:
 
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite floats with JSON-safe strings so 422 never crashes as 500."""
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        return value
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_request_validation_exception_handler(
+    _request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    """Return controlled HTTP 422 even when request JSON contained NaN/Infinity/-Infinity."""
+    sanitized = _sanitize_json_value(exc.errors())
+    return JSONResponse(status_code=422, content={"detail": sanitized})
+
+
 # Register SecurityAndLoggingMiddleware BEFORE CORSMiddleware so CORS runs outermost
 # and preserves Access-Control-* headers (including exposed Retry-After) on early errors.
 app.add_middleware(SecurityAndLoggingMiddleware)
@@ -387,5 +426,6 @@ app.include_router(routes_router)
 app.include_router(tiles_router)
 app.include_router(geology_router)
 app.include_router(ephemeris_router)
+app.include_router(horizons_router)
 app.include_router(assistant_router)
 app.include_router(intelligence_router)

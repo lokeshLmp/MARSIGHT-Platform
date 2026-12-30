@@ -1,5 +1,9 @@
 import type { MarsRegionConfig, MarsRegionId, RegionDtmRef, ScienceTarget } from '../shared/marsRegions'
-import { summarizeMarsRoute } from '../shared/planetaryMath.ts'
+import {
+  isVerifiedGeographicCoord,
+  marsGeodesicSolveVerified,
+  type AnyTypedMarsCoord,
+} from '../shared/planetaryMath.ts'
 import {
   EVIDENCE_CATEGORY_LABELS,
   type EvidenceCategory,
@@ -22,10 +26,16 @@ export interface ResolvedBriefingEnvironmentalProvenance {
 import { formatSolCurveBriefingLines } from './solCurveFormatting.ts'
 import {
   buildTargetEvidenceRecord,
-  computeDistanceToActiveRoute,
+  computeTargetDistanceOutcome,
+  DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
   TARGET_CATEGORY_LABELS,
+  type TargetDistanceOutcome,
+  type TypedTargetLike,
+  type TypedWaypointLike,
 } from './scienceTargetIntelligence.ts'
 import {
+  computeCanonicalWaypointKey,
+  evaluateRouteEvalEligibility,
   formatEffortStatusLabel,
   formatLegCoverageBreakdown,
   formatLegDtmLabel,
@@ -83,11 +93,13 @@ export interface EvidenceCompletenessEntry {
 }
 
 export interface BriefingWaypoint {
-  id?: string
+  id?: string | null
   label: string
   latDeg: number
   lonDeg: number
-  targetId?: string
+  targetId?: string | null
+  latitudeType?: 'planetocentric' | 'planetodetic' | 'unknown' | null
+  coordinate?: AnyTypedMarsCoord | null
 }
 
 export interface EvaBriefingAssumptions {
@@ -107,8 +119,10 @@ export interface UnifiedMissionContextInput {
   selectedScienceTarget?: ScienceTarget | null
   routeEvaluation: RouteEvaluationResult | null
   routeEvaluationError?: string | null
-  routeEvaluationRegionId?: MarsRegionId | null
+  routeEvaluationRegionId?: string | null
   routeEvaluationWaypointKey?: string | null
+  routeEvaluationDtmKey?: string | null
+  activeDtmKey?: string | null
   geologyResult: GeologyIdentifyResult | null
   geologyError?: string | null
   geologyRegionId?: MarsRegionId | null
@@ -248,8 +262,10 @@ export interface UnifiedMissionContext {
     evidence_category: EvidenceCategory
     lat_deg: number
     lon_deg: number
-    in_active_route: boolean
+    in_active_route: boolean | null
     distance_to_route_m: number | null
+    distance_status: TargetDistanceOutcome['status']
+    distance_unavailable_reason: string | null
     observed_facts: string[]
     literature_claims: string[]
     external_references: Array<{ label: string; url: string }>
@@ -267,12 +283,16 @@ export interface UnifiedMissionContext {
     lon_deg: number
     distance_to_route_m: number | null
     nearest_waypoint_label: string | null
+    distance_status: TargetDistanceOutcome['status']
+    distance_unavailable_reason: string | null
   }>
   route_waypoint_signature: string
   waypoints: Array<{ label: string; lat_deg: number; lon_deg: number; target_id: string | null }>
   geodesic_summary: {
-    total_distance_m: number
-    direct_distance_m: number
+    status: TargetDistanceOutcome['status']
+    unavailable_reason: string | null
+    total_distance_m: number | null
+    direct_distance_m: number | null
     tortuosity_ratio: number | null
     leg_count: number
   }
@@ -294,14 +314,7 @@ export interface UnifiedMissionContext {
   raw_sol_curve: MarsSolCurveResult | null
 }
 
-export function computeWaypointKey(
-  waypoints: ReadonlyArray<{ label: string; latDeg: number; lonDeg: number }>,
-): string {
-  if (waypoints.length === 0) return ''
-  return waypoints
-    .map((w) => `${w.label.trim()}|${w.latDeg.toFixed(5)}|${w.lonDeg.toFixed(5)}`)
-    .join(';')
-}
+export { computeCanonicalWaypointKey as computeWaypointKey }
 
 function formatDistanceMeters(meters: number): string {
   if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`
@@ -310,8 +323,11 @@ function formatDistanceMeters(meters: number): string {
 
 function isRouteEvalStale(input: UnifiedMissionContextInput, currentKey: string): boolean {
   if (!input.routeEvaluation) return false
-  if (input.routeEvaluationRegionId && input.routeEvaluationRegionId !== input.region.id) return true
-  if (input.routeEvaluationWaypointKey != null && input.routeEvaluationWaypointKey !== currentKey) return true
+  if (!input.routeEvaluationRegionId || input.routeEvaluationRegionId !== input.region.id) return true
+  if (!input.routeEvaluationWaypointKey || input.routeEvaluationWaypointKey !== currentKey) return true
+  if (input.activeDtmKey != null && (!input.routeEvaluationDtmKey || input.routeEvaluationDtmKey !== input.activeDtmKey)) {
+    return true
+  }
   return false
 }
 
@@ -344,10 +360,53 @@ function dedupeScientificRecords(records: ScientificEvidenceRecord[]): Scientifi
   return out
 }
 
+function computeVerifiedGeodesicSummary(
+  waypoints: ReadonlyArray<BriefingWaypoint>,
+): UnifiedMissionContext['geodesic_summary'] {
+  if (waypoints.length < 2) {
+    return {
+      status: 'unavailable_no_waypoints',
+      unavailable_reason: 'Add ≥2 waypoints to calculate geodesic legs.',
+      total_distance_m: null,
+      direct_distance_m: null,
+      tortuosity_ratio: null,
+      leg_count: 0,
+    }
+  }
+  const verifiedCoords = waypoints.map((w) => w.coordinate)
+  if (!verifiedCoords.every((c) => isVerifiedGeographicCoord(c))) {
+    return {
+      status: 'unavailable_unverified_convention',
+      unavailable_reason: DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
+      total_distance_m: null,
+      direct_distance_m: null,
+      tortuosity_ratio: null,
+      leg_count: 0,
+    }
+  }
+  let totalDistanceMeters = 0
+  for (let i = 0; i < verifiedCoords.length - 1; i += 1) {
+    totalDistanceMeters += marsGeodesicSolveVerified(verifiedCoords[i], verifiedCoords[i + 1]).distanceMeters
+  }
+  const directDistanceMeters = marsGeodesicSolveVerified(
+    verifiedCoords[0],
+    verifiedCoords[verifiedCoords.length - 1],
+  ).distanceMeters
+  const tortuosityRatio = directDistanceMeters > 0 ? totalDistanceMeters / directDistanceMeters : null
+  return {
+    status: 'ok',
+    unavailable_reason: null,
+    total_distance_m: totalDistanceMeters,
+    direct_distance_m: directDistanceMeters,
+    tortuosity_ratio: tortuosityRatio,
+    leg_count: verifiedCoords.length - 1,
+  }
+}
+
 export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): UnifiedMissionContext {
   const generatedAt = input.generatedAt ?? new Date().toISOString()
-  const waypointKey = computeWaypointKey(input.waypoints)
-  const routeSummaryMath = summarizeMarsRoute(input.waypoints)
+  const waypointKey = computeCanonicalWaypointKey(input.waypoints)
+  const geodesicSummary = computeVerifiedGeodesicSummary(input.waypoints)
   const selectedIds = new Set(input.waypoints.map((w) => w.targetId).filter(Boolean))
   const selectedTargets = input.region.scienceTargets
     .filter((t) => selectedIds.has(t.id))
@@ -366,11 +425,15 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
       ? input.selectedScienceTarget
       : null
 
-  const selectedTargetRouteRel = activeSelectedTarget
-    ? computeDistanceToActiveRoute(activeSelectedTarget, input.waypoints)
-    : null
+  const resolveBriefingTargetOutcome = (target: ScienceTarget): TargetDistanceOutcome =>
+    computeTargetDistanceOutcome(
+      target as unknown as TypedTargetLike,
+      input.waypoints as unknown as ReadonlyArray<TypedWaypointLike>,
+    )
 
-  const selectedScienceTargetSummary = activeSelectedTarget
+  const selectedTargetOutcome = activeSelectedTarget ? resolveBriefingTargetOutcome(activeSelectedTarget) : null
+
+  const selectedScienceTargetSummary = activeSelectedTarget && selectedTargetOutcome
     ? {
         id: activeSelectedTarget.id,
         name: activeSelectedTarget.name,
@@ -380,8 +443,11 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
         evidence_category: activeSelectedTarget.evidence.evidenceCategory,
         lat_deg: activeSelectedTarget.latDeg,
         lon_deg: activeSelectedTarget.lonDeg,
-        in_active_route: Boolean(selectedTargetRouteRel?.inActiveRoute),
-        distance_to_route_m: selectedTargetRouteRel ? selectedTargetRouteRel.distanceToRouteMeters : null,
+        in_active_route: selectedTargetOutcome.status === 'ok' ? selectedTargetOutcome.result.inActiveRoute : null,
+        distance_to_route_m:
+          selectedTargetOutcome.status === 'ok' ? selectedTargetOutcome.result.distanceToRouteMeters : null,
+        distance_status: selectedTargetOutcome.status,
+        distance_unavailable_reason: selectedTargetOutcome.status === 'ok' ? null : selectedTargetOutcome.reason,
         observed_facts: [...activeSelectedTarget.evidence.observedFacts],
         literature_claims: [...activeSelectedTarget.evidence.literatureClaims],
         external_references: activeSelectedTarget.evidence.externalReferences.map((r) => ({
@@ -397,7 +463,7 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
   const nearbyReferenceTargets = input.region.scienceTargets
     .filter((t) => !selectedIds.has(t.id))
     .map((t) => {
-      const rel = computeDistanceToActiveRoute(t, input.waypoints)
+      const outcome = resolveBriefingTargetOutcome(t)
       return {
         id: t.id,
         name: t.name,
@@ -406,8 +472,10 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
         evidence_category: t.evidence.evidenceCategory,
         lat_deg: t.latDeg,
         lon_deg: t.lonDeg,
-        distance_to_route_m: rel ? rel.distanceToRouteMeters : null,
-        nearest_waypoint_label: rel ? rel.nearestWaypoint.label : null,
+        distance_to_route_m: outcome.status === 'ok' ? outcome.result.distanceToRouteMeters : null,
+        nearest_waypoint_label: outcome.status === 'ok' ? outcome.result.nearestWaypoint.label : null,
+        distance_status: outcome.status,
+        distance_unavailable_reason: outcome.status === 'ok' ? null : outcome.reason,
       }
     })
 
@@ -687,6 +755,53 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
     records.push(buildTargetEvidenceRecord(activeSelectedTarget, input.region.name))
   }
 
+  // Single authoritative fail-closed rule: never trust caller-injected EVA distance/duration fields
+  // and never short-circuit on `geodesicSummary.status === 'ok'` alone.
+  const evaEligible =
+    !routeStale &&
+    evaluateRouteEvalEligibility({
+      routeEvaluation: input.routeEvaluation,
+      evalMeta: {
+        regionId: input.routeEvaluationRegionId ?? undefined,
+        dtmKey: input.routeEvaluationDtmKey ?? undefined,
+        waypointKey: input.routeEvaluationWaypointKey ?? undefined,
+      },
+      regionId: input.region.id,
+      dtmKey: input.activeDtmKey,
+      waypointKey,
+    })
+
+  let sanitizedEvaAssumptions: EvaBriefingAssumptions | null = null
+  if (input.evaAssumptions) {
+    const speedKmh = Math.max(0.1, Math.min(20, Number(input.evaAssumptions.speedKmh) || 1.8))
+    const shiftHours = Math.max(0.5, Math.min(16, Number(input.evaAssumptions.shiftHours) || 6.0))
+    const reservePct = Math.max(0, Math.min(80, Number(input.evaAssumptions.reservePct) || 25))
+    const slopeConcernDeg = Number(input.evaAssumptions.slopeConcernDeg) || 15
+    if (evaEligible && input.routeEvaluation) {
+      const distanceKm = input.routeEvaluation.total_distance_m / 1000
+      const rawHours = distanceKm / speedKmh
+      const effectiveHours = input.routeEvaluation.estimated_eva.with_contingency_h
+      const solsRequired = Math.max(1, Math.ceil(effectiveHours / shiftHours))
+      sanitizedEvaAssumptions = {
+        speedKmh,
+        shiftHours,
+        reservePct,
+        slopeConcernDeg,
+        distanceKm,
+        rawHours,
+        effectiveHours,
+        solsRequired,
+      }
+    } else {
+      sanitizedEvaAssumptions = {
+        speedKmh,
+        shiftHours,
+        reservePct,
+        slopeConcernDeg,
+      }
+    }
+  }
+
   return {
     schema_version: MISSION_BRIEFING_SCHEMA_VERSION,
     generated_at: generatedAt,
@@ -716,12 +831,7 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
       lon_deg: w.lonDeg,
       target_id: w.targetId ?? null,
     })),
-    geodesic_summary: {
-      total_distance_m: routeSummaryMath.totalDistanceMeters,
-      direct_distance_m: routeSummaryMath.directDistanceMeters,
-      tortuosity_ratio: routeSummaryMath.tortuosityRatio,
-      leg_count: routeSummaryMath.legs.length,
-    },
+    geodesic_summary: geodesicSummary,
     route_evidence: routeEvidence,
     geology_context: geologyContext,
     solar_ephemeris: solarEphemeris,
@@ -733,7 +843,7 @@ export function buildUnifiedMissionContext(input: UnifiedMissionContextInput): U
     selected_dtm: input.selectedDtm ?? null,
     latest_terrain_window: input.latestTerrainWindow ?? null,
     latest_profile: input.latestProfile ?? null,
-    eva_assumptions: input.evaAssumptions ?? null,
+    eva_assumptions: sanitizedEvaAssumptions,
     raw_route_evaluation: input.routeEvaluation,
     raw_geology_result: input.geologyResult,
     raw_ephem_result: input.ephemResult,
@@ -783,7 +893,13 @@ export function formatMissionBriefingMarkdown(
     ctx.selected_science_target
       ? [
           `- **${ctx.selected_science_target.name}** [${ctx.selected_science_target.observation_status} · ${EVIDENCE_CATEGORY_LABELS[ctx.selected_science_target.evidence_category]}] (${ctx.selected_science_target.lat_deg.toFixed(4)}°, ${ctx.selected_science_target.lon_deg.toFixed(4)}°)`,
-          `  * Status vs Route: ${ctx.selected_science_target.in_active_route ? 'Linked to active route' : `Reference only (NOT a waypoint)${ctx.selected_science_target.distance_to_route_m != null ? ` · ${formatDistanceMeters(ctx.selected_science_target.distance_to_route_m)} from route` : ''}`}`,
+          `  * Status vs Route: ${
+            ctx.selected_science_target.in_active_route === true
+              ? 'Linked to active route'
+              : ctx.selected_science_target.in_active_route === false
+                ? `Reference only (NOT a waypoint)${ctx.selected_science_target.distance_to_route_m != null ? ` · ${formatDistanceMeters(ctx.selected_science_target.distance_to_route_m)} from route` : ''}`
+                : ctx.selected_science_target.distance_unavailable_reason ?? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG
+          }`,
           `  * Observed in MARSIGHT: ${ctx.selected_science_target.observed_facts.join(' | ')}`,
           `  * External Literature References: ${ctx.selected_science_target.literature_claims.join(' | ')}`,
           `  * Missing Data / Date Verified: ${ctx.selected_science_target.missing_data_state} · date_verified=${ctx.selected_science_target.date_verified}`,
@@ -795,7 +911,13 @@ export function formatMissionBriefingMarkdown(
       ? ctx.nearby_reference_targets
           .map(
             (t) =>
-              `- **${t.name}** [${t.observation_status} · ${t.target_category} · ${EVIDENCE_CATEGORY_LABELS[t.evidence_category]}] (${t.lat_deg.toFixed(4)}°, ${t.lon_deg.toFixed(4)}°)${t.distance_to_route_m != null ? ` — ${formatDistanceMeters(t.distance_to_route_m)} from route (nearest WP: ${t.nearest_waypoint_label ?? '—'})` : ' — no active route'}`,
+              `- **${t.name}** [${t.observation_status} · ${t.target_category} · ${EVIDENCE_CATEGORY_LABELS[t.evidence_category]}] (${t.lat_deg.toFixed(4)}°, ${t.lon_deg.toFixed(4)}°)${
+                t.distance_status === 'ok' && t.distance_to_route_m != null
+                  ? ` — ${formatDistanceMeters(t.distance_to_route_m)} from route (nearest WP: ${t.nearest_waypoint_label ?? '—'})`
+                  : t.distance_status === 'unavailable_unverified_convention'
+                    ? ` — ${t.distance_unavailable_reason ?? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}`
+                    : ' — no active route'
+              }`,
           )
           .join('\n')
       : '- All regional science targets are already linked to active route waypoints.',
@@ -806,9 +928,14 @@ export function formatMissionBriefingMarkdown(
       : ctx.waypoints
           .map((w, i) => `- WP ${i + 1} (${w.label}): ${w.lat_deg.toFixed(4)}° N, ${w.lon_deg.toFixed(4)}° E`)
           .join('\n'),
-    ctx.geodesic_summary.leg_count > 0
+    ctx.geodesic_summary.status === 'ok' &&
+    ctx.geodesic_summary.leg_count > 0 &&
+    ctx.geodesic_summary.total_distance_m != null &&
+    ctx.geodesic_summary.direct_distance_m != null
       ? `- Total Vincenty Geodesic Distance: ${formatDistanceMeters(ctx.geodesic_summary.total_distance_m)}\n- Direct Geodesic: ${formatDistanceMeters(ctx.geodesic_summary.direct_distance_m)}\n- Tortuosity Ratio: ${ctx.geodesic_summary.tortuosity_ratio?.toFixed(3) ?? '—'}`
-      : '- Add ≥2 waypoints to calculate geodesic legs.',
+      : ctx.geodesic_summary.status === 'unavailable_unverified_convention'
+        ? `- Geodesic Distance: ${ctx.geodesic_summary.unavailable_reason ?? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}`
+        : '- Add ≥2 waypoints to calculate geodesic legs.',
     '',
     '## 3. Terrain-Informed Route Evaluation & Coverage Evidence',
     re
@@ -917,8 +1044,10 @@ export function formatMissionBriefingMarkdown(
       ? [
           `- Parameters: ${ctx.eva_assumptions.speedKmh} km/h nominal speed, ${ctx.eva_assumptions.reservePct}% contingency, ${ctx.eva_assumptions.shiftHours} h/sol EVA shift, ${ctx.eva_assumptions.slopeConcernDeg}° concern threshold.`,
           (ctx.eva_assumptions.distanceKm ?? 0) > 0 && ctx.eva_assumptions.effectiveHours != null
-            ? `- Estimated Traverse Duration: ${ctx.eva_assumptions.effectiveHours.toFixed(2)} h (${ctx.eva_assumptions.solsRequired ?? 0} EVA sol(s)). ${ctx.raw_route_evaluation ? ctx.raw_route_evaluation.estimated_eva.note : 'Flat geodesic distance assumption only.'}`
-            : '- Add ≥2 waypoints to compute illustrative EVA timing.',
+            ? `- Estimated Traverse Duration: ${ctx.eva_assumptions.effectiveHours.toFixed(2)} h (${ctx.eva_assumptions.solsRequired ?? 0} EVA sol(s)). ${ctx.raw_route_evaluation ? ctx.raw_route_evaluation.estimated_eva.note : 'Verified route geodesic distance assumption.'}`
+            : ctx.geodesic_summary.status === 'unavailable_unverified_convention'
+              ? `- Estimated Traverse Duration: Unavailable — ${ctx.geodesic_summary.unavailable_reason ?? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}.`
+              : '- Add ≥2 waypoints to compute illustrative EVA timing.',
         ].join('\n')
       : '- No EVA timing assumptions supplied.',
     '',

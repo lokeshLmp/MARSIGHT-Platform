@@ -8,13 +8,27 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import rasterio
 from rasterio.warp import transform
 from rasterio.windows import Window
 
 from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, Settings, get_settings
 from .evidence import EvidenceCategory, ScientificEvidenceRecord
+from .mars_coordinates import (
+    BearingStatus,
+    GeodesicCalculationResult,
+    GeodesicMethod,
+    LatitudeConventionLiteral,
+    MARS_EQUATORIAL_RADIUS_M,
+    MARS_FLATTENING,
+    MARS_MEAN_RADIUS_M,
+    MARS_POLAR_RADIUS_M,
+    mars_geodesic_legacy_planetodetic,
+    mars_geodesic_solve_from_planetocentric,
+    normalize_lon_deg as _normalize_lon_deg,
+    planetodetic_deg_to_planetocentric_deg,
+)
 from .provenance import COLLECTION_LIMITATIONS, STAC_DOCS, crs_from_stac_properties
 from .raster_meta import AssetHostNotAllowed, RasterUnavailable
 from .routers import get_stac_client
@@ -27,11 +41,6 @@ MAX_CANDIDATES_PER_COLLECTION = 10
 # Selection-policy thresholds (NOT scientific accuracy guarantees):
 COHERENT_HIRISE_MIN_COVERAGE = 0.95
 LEG_SUITABLE_MIN_COVERAGE = 0.75
-
-MARS_EQUATORIAL_RADIUS_M = 3_396_190.0
-MARS_POLAR_RADIUS_M = 3_376_200.0
-MARS_FLATTENING = (MARS_EQUATORIAL_RADIUS_M - MARS_POLAR_RADIUS_M) / MARS_EQUATORIAL_RADIUS_M
-MARS_MEAN_RADIUS_M = (2.0 * MARS_EQUATORIAL_RADIUS_M + MARS_POLAR_RADIUS_M) / 3.0
 
 MAX_LEG_SAMPLES = 96
 MAX_COMPARE_ROUTES = 4
@@ -48,26 +57,77 @@ RouteClassification = Literal[
 router = APIRouter(prefix="/api/v1/routes", tags=["route evaluation"])
 
 
+def _reject_non_number_json(value: Any) -> float:
+    """Strict JSON numeric pre-validator: rejects bool, str, null, NaN, Inf, and oversized ints."""
+    if isinstance(value, bool):
+        raise ValueError("Boolean values are not valid JSON numbers")
+    if isinstance(value, str):
+        raise ValueError("String values are not valid JSON numbers; supply a numeric literal")
+    if not isinstance(value, (int, float)):
+        raise ValueError("Value must be a finite JSON number")
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ValueError("Numeric value exceeds finite float64 range") from exc
+    if not math.isfinite(result):
+        raise ValueError("Value must be finite")
+    return result
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+ConventionDeclarationStatus = Literal["explicitly_declared", "unspecified_legacy"]
+CanonicalCalculationFrame = Literal["planetocentric_mars2000", "unverified_legacy"]
+WaypointSourceConvention = Literal["planetocentric", "planetodetic", "unspecified_legacy"]
+
+
+class SourceConventionProvenanceOut(StrictModel):
+    """Server-resolved authoritative source provenance (never accepted from client requests)."""
+
+    authority: str
+    document_url_or_id: str
+    verification_method: Literal[
+        "authoritative_label_inspection",
+        "crs_wkt_verified",
+        "owner_approved_disambiguation",
+    ]
+    verified_by: str
+    verified_at_utc: str
+
+
+class CoordinateConventionSummary(StrictModel):
+    """Server-derived declaration & normalization metadata for route coordinates."""
+
+    request_default_latitude_type: Literal["planetocentric", "planetodetic"] | None = None
+    waypoint_source_conventions: list[WaypointSourceConvention]
+    waypoint_conversion_applied: list[Literal["planetodetic_to_planetocentric_surface_v1"] | None]
+    mixed_input_conventions: bool
+    canonical_calculation_frame: CanonicalCalculationFrame
+    normalized_once: bool
+    normalization_warning: str | None = None
+    convention_declaration_status: ConventionDeclarationStatus
+    source_convention_provenance: SourceConventionProvenanceOut | None = None
+    source_convention_independently_verified: bool = False
 
 
 class RouteWaypointIn(StrictModel):
     label: str = Field(min_length=1, max_length=80)
     lat_deg: float = Field(ge=-90.0, le=90.0)
     lon_deg: float = Field(ge=-180.0, le=180.0)
+    latitude_type: LatitudeConventionLiteral | None = None
 
-    @field_validator("lat_deg", "lon_deg")
+    @field_validator("lat_deg", "lon_deg", mode="before")
     @classmethod
-    def finite_coord(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("Waypoint coordinate values must be finite")
-        return value
+    def strict_coord_number(cls, value: Any) -> float:
+        return _reject_non_number_json(value)
 
 
 class RouteEvaluateRequest(StrictModel):
     route_name: str = Field(default="Candidate Marswalk", min_length=1, max_length=120)
     waypoints: list[RouteWaypointIn] = Field(min_length=2, max_length=20)
+    latitude_type: LatitudeConventionLiteral | None = None
     dtm_item_id: str | None = Field(default=None, min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$")
     dtm_collection: Literal["hirise_dtm", "ctx_dtm", "mro_hirise_socet_dtms", "mro_ctx_controlled_usgs_dtms"] = "hirise_dtm"
     auto_discover_dtm: bool = True
@@ -76,6 +136,136 @@ class RouteEvaluateRequest(StrictModel):
     slope_concern_deg: float = Field(default=15.0, ge=2.0, le=45.0)
     eva_shift_hours: float = Field(default=6.0, ge=0.5, le=16.0)
     reserve_pct: float = Field(default=25.0, ge=0.0, le=80.0)
+
+    @field_validator(
+        "sample_interval_m",
+        "nominal_speed_kmh",
+        "slope_concern_deg",
+        "eva_shift_hours",
+        "reserve_pct",
+        mode="before",
+    )
+    @classmethod
+    def strict_route_number(cls, value: Any) -> float:
+        return _reject_non_number_json(value)
+
+    @model_validator(mode="after")
+    def validate_latitude_conventions(self) -> "RouteEvaluateRequest":
+        preflight_validate_route_request(self)
+        return self
+
+
+def preflight_validate_route_request(req: RouteEvaluateRequest) -> None:
+    """Validate route latitude conventions before any STAC/COG access."""
+    if req.latitude_type == "unknown":
+        raise ValueError(
+            "Explicit request-level latitude_type='unknown' is rejected; omit for legacy unverified "
+            "mode or declare 'planetocentric' / 'planetodetic'."
+        )
+    resolved: list[str | None] = []
+    for idx, wp in enumerate(req.waypoints, start=1):
+        if wp.latitude_type == "unknown":
+            raise ValueError(
+                f"Waypoint {idx} ({wp.label}) declares latitude_type='unknown'; verified calculations "
+                "cannot accept unknown coordinate conventions."
+            )
+        eff = wp.latitude_type if wp.latitude_type is not None else req.latitude_type
+        resolved.append(eff)
+    has_declared = any(v is not None for v in resolved)
+    has_omitted = any(v is None for v in resolved)
+    if has_declared and has_omitted:
+        raise ValueError(
+            "Partial latitude_type declaration is rejected: either every waypoint must resolve to "
+            "'planetocentric'/'planetodetic', or all conventions must be omitted for legacy unverified mode."
+        )
+
+
+def _resolve_route_coordinates_and_summary(
+    req: RouteEvaluateRequest,
+) -> tuple[list[tuple[float, float]], bool, CoordinateConventionSummary]:
+    """Return (calc_coords_latlon, is_verified_declared, summary) without double conversion.
+
+    NOTE: `source_convention_independently_verified` is strictly server-derived and remains
+    False until a trusted server-side coordinate-convention registry exists.
+    """
+    preflight_validate_route_request(req)
+    resolved = [
+        wp.latitude_type if wp.latitude_type is not None else req.latitude_type
+        for wp in req.waypoints
+    ]
+    if all(v is None for v in resolved):
+        raw_coords = [(wp.lat_deg, wp.lon_deg) for wp in req.waypoints]
+        summary = CoordinateConventionSummary(
+            request_default_latitude_type=None,
+            waypoint_source_conventions=["unspecified_legacy" for _ in req.waypoints],
+            waypoint_conversion_applied=[None for _ in req.waypoints],
+            mixed_input_conventions=False,
+            canonical_calculation_frame="unverified_legacy",
+            normalized_once=False,
+            normalization_warning=(
+                "Legacy unverified mode: latitude_type was omitted, so raw latitudes are passed "
+                "directly as planetodetic (Mars 2000 ellipsoid) without convention verification."
+            ),
+            convention_declaration_status="unspecified_legacy",
+            source_convention_provenance=None,
+            source_convention_independently_verified=False,
+        )
+        return raw_coords, False, summary
+
+    calc_coords: list[tuple[float, float]] = []
+    source_convs: list[WaypointSourceConvention] = []
+    conversions: list[Literal["planetodetic_to_planetocentric_surface_v1"] | None] = []
+    conv_set: set[str] = set()
+    any_converted = False
+
+    for wp, eff in zip(req.waypoints, resolved):
+        assert eff in ("planetocentric", "planetodetic")
+        conv_set.add(eff)
+        source_convs.append(eff)
+        if eff == "planetocentric":
+            calc_coords.append((wp.lat_deg, wp.lon_deg))
+            conversions.append(None)
+        else:
+            centric_lat = planetodetic_deg_to_planetocentric_deg(wp.lat_deg)
+            calc_coords.append((centric_lat, wp.lon_deg))
+            conversions.append("planetodetic_to_planetocentric_surface_v1")
+            any_converted = True
+
+    mixed = len(conv_set) > 1
+    if mixed:
+        warning = (
+            "Mixed declared conventions (planetocentric and planetodetic) were normalized once into "
+            "canonical planetocentric_mars2000 (h=0 surface-only). Explicit declaration does NOT "
+            "independently authenticate external source metadata."
+        )
+    elif "planetodetic" in conv_set:
+        warning = (
+            "All waypoints explicitly declared planetodetic and were normalized once into canonical "
+            "planetocentric_mars2000 (h=0 surface-only). Explicit declaration does NOT independently "
+            "authenticate external source metadata."
+        )
+    else:
+        warning = (
+            "All waypoints explicitly declared planetocentric (zero conversion applied). "
+            "Explicit declaration does NOT independently authenticate external source metadata."
+        )
+
+    req_default: Literal["planetocentric", "planetodetic"] | None = (
+        req.latitude_type if req.latitude_type in ("planetocentric", "planetodetic") else None
+    )
+    summary = CoordinateConventionSummary(
+        request_default_latitude_type=req_default,
+        waypoint_source_conventions=source_convs,
+        waypoint_conversion_applied=conversions,
+        mixed_input_conventions=mixed,
+        canonical_calculation_frame="planetocentric_mars2000",
+        normalized_once=any_converted,
+        normalization_warning=warning,
+        convention_declaration_status="explicitly_declared",
+        source_convention_provenance=None,
+        source_convention_independently_verified=False,
+    )
+    return calc_coords, True, summary
 
 
 class RouteCompareRequest(StrictModel):
@@ -158,7 +348,12 @@ class LegEvaluation(StrictModel):
     from_label: str
     to_label: str
     distance_m: float
-    initial_bearing_deg: float
+    initial_bearing_deg: float | None
+    calculation_method: GeodesicMethod = "vincenty_mars2000_ellipsoid"
+    bearing_status: BearingStatus = "defined_ellipsoidal"
+    converged: bool = True
+    fallback_used: bool = False
+    iterations: int | None = None
     requested_samples: int
     in_bounds_samples: int
     valid_samples: int
@@ -224,6 +419,11 @@ class RouteEvaluateResponse(StrictModel):
     measured_terrain_effort_index: float | None = None
     evidence_basis: EvidenceCategory = "unavailable"
     scientific_records: list[ScientificEvidenceRecord] = Field(default_factory=list)
+    distance_verified_convention: bool = False
+    convention_declaration_status: ConventionDeclarationStatus = "unspecified_legacy"
+    source_convention_provenance: SourceConventionProvenanceOut | None = None
+    source_convention_independently_verified: bool = False
+    coordinate_convention_summary: CoordinateConventionSummary | None = None
 
 
 class RouteComparisonRow(StrictModel):
@@ -249,6 +449,11 @@ class RouteComparisonRow(StrictModel):
     resolution_m: float | None = None
     overview_factor_used: int | None = None
     tradeoff_notes: list[str]
+    distance_verified_convention: bool = False
+    convention_declaration_status: ConventionDeclarationStatus = "unspecified_legacy"
+    source_convention_provenance: SourceConventionProvenanceOut | None = None
+    source_convention_independently_verified: bool = False
+    coordinate_convention_summary: CoordinateConventionSummary | None = None
 
 
 class RouteCompareResponse(StrictModel):
@@ -257,76 +462,14 @@ class RouteCompareResponse(StrictModel):
     methodology_note: str
 
 
-def _normalize_lon_deg(lon: float) -> float:
-    wrapped = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
-    if wrapped == -180.0 and lon > 0.0:
-        return 180.0
-    return wrapped
-
-
 def mars_vincenty_distance_m(lat1_deg: float, lon1_deg: float, lat2_deg: float, lon2_deg: float) -> tuple[float, float]:
-    """Return (distance_m, initial_bearing_deg) on Mars 2000 IAU ellipsoid."""
-    if not all(math.isfinite(v) for v in (lat1_deg, lon1_deg, lat2_deg, lon2_deg)):
-        raise ValueError("Coordinates must be finite numbers")
-    if abs(lat1_deg) > 90.0 or abs(lat2_deg) > 90.0:
-        raise ValueError("Latitude must lie within [-90, 90]")
-    if lat1_deg == lat2_deg and _normalize_lon_deg(lon1_deg) == _normalize_lon_deg(lon2_deg):
-        return 0.0, 0.0
+    """Legacy backward-compatible wrapper returning (distance_m, initial_bearing_deg).
 
-    phi1, phi2 = math.radians(lat1_deg), math.radians(lat2_deg)
-    dlon = math.radians(_normalize_lon_deg(lon2_deg - lon1_deg))
-    u1 = math.atan((1.0 - MARS_FLATTENING) * math.tan(phi1))
-    u2 = math.atan((1.0 - MARS_FLATTENING) * math.tan(phi2))
-    sin_u1, cos_u1 = math.sin(u1), math.cos(u1)
-    sin_u2, cos_u2 = math.sin(u2), math.cos(u2)
-
-    lam = dlon
-    sin_sigma = cos_sigma = sigma = sin_alpha = cos_sq_alpha = cos_2sigma_m = 0.0
-    for _ in range(100):
-        sin_lam, cos_lam = math.sin(lam), math.cos(lam)
-        t1 = cos_u2 * sin_lam
-        t2 = cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lam
-        sin_sigma = math.hypot(t1, t2)
-        if sin_sigma == 0.0:
-            return 0.0, 0.0
-        cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lam
-        sigma = math.atan2(sin_sigma, cos_sigma)
-        sin_alpha = (cos_u1 * cos_u2 * sin_lam) / sin_sigma
-        cos_sq_alpha = 1.0 - sin_alpha * sin_alpha
-        cos_2sigma_m = cos_sigma - (2.0 * sin_u1 * sin_u2) / cos_sq_alpha if cos_sq_alpha != 0.0 else 0.0
-        c = (MARS_FLATTENING / 16.0) * cos_sq_alpha * (4.0 + MARS_FLATTENING * (4.0 - 3.0 * cos_sq_alpha))
-        lam_prev = lam
-        lam = dlon + (1.0 - c) * MARS_FLATTENING * sin_alpha * (
-            sigma + c * sin_sigma * (cos_2sigma_m + c * cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m))
-        )
-        if abs(lam - lam_prev) <= 1e-12:
-            break
-    else:
-        dphi = phi2 - phi1
-        h = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlon / 2.0) ** 2
-        central = 2.0 * math.atan2(math.sqrt(h), math.sqrt(max(0.0, 1.0 - h)))
-        y = math.sin(dlon) * math.cos(phi2)
-        x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlon)
-        return MARS_MEAN_RADIUS_M * central, (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
-
-    u_sq = (
-        cos_sq_alpha
-        * (MARS_EQUATORIAL_RADIUS_M**2 - MARS_POLAR_RADIUS_M**2)
-        / (MARS_POLAR_RADIUS_M**2)
-    )
-    a = 1.0 + (u_sq / 16384.0) * (4096.0 + u_sq * (-768.0 + u_sq * (320.0 - 175.0 * u_sq)))
-    b = (u_sq / 1024.0) * (256.0 + u_sq * (-128.0 + u_sq * (74.0 - 47.0 * u_sq)))
-    delta_sigma = b * sin_sigma * (
-        cos_2sigma_m
-        + (b / 4.0)
-        * (
-            cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m)
-            - (b / 6.0) * cos_2sigma_m * (-3.0 + 4.0 * sin_sigma * sin_sigma) * (-3.0 + 4.0 * cos_2sigma_m * cos_2sigma_m)
-        )
-    )
-    dist = MARS_POLAR_RADIUS_M * a * (sigma - delta_sigma)
-    fwd_az = math.atan2(cos_u2 * math.sin(lam), cos_u1 * sin_u2 - sin_u1 * cos_u2 * math.cos(lam))
-    return float(dist), float((math.degrees(fwd_az) + 360.0) % 360.0)
+    Treats input latitudes as raw planetodetic (unverified legacy contract).
+    Use mars_coordinates.mars_geodesic_solve_verified for typed verified calculations.
+    """
+    result = mars_geodesic_legacy_planetodetic(lat1_deg, lon1_deg, lat2_deg, lon2_deg)
+    return result.distance_m, (result.initial_bearing_deg if result.initial_bearing_deg is not None else 0.0)
 
 
 def _interpolate_leg_coords(
@@ -513,11 +656,12 @@ def evaluate_leg_samples(
     from_label: str,
     to_label: str,
     distance_m: float,
-    bearing_deg: float,
+    bearing_deg: float | None,
     samples: list[TerrainSamplePoint],
     dtm_posting_m: float | None,
     slope_concern_deg: float,
     selected_dtm: LegDtmSelection | None = None,
+    geodesic_result: GeodesicCalculationResult | None = None,
 ) -> LegEvaluation:
     """Evaluate terrain gain, slope, roughness, gaps, and explainable status on one leg."""
     requested = len(samples)
@@ -595,12 +739,30 @@ def evaluate_leg_samples(
     else:
         leg_evidence = "measured_terrain_product"
 
+    calc_method: GeodesicMethod = geodesic_result.actual_method if geodesic_result else "vincenty_mars2000_ellipsoid"
+    b_status: BearingStatus = geodesic_result.bearing_status if geodesic_result else (
+        "defined_ellipsoidal" if bearing_deg is not None else "undefined_coincident"
+    )
+    is_converged = geodesic_result.converged if geodesic_result else True
+    used_fallback = geodesic_result.fallback_used if geodesic_result else False
+    iters_val = geodesic_result.convergence_iterations if geodesic_result else None
+    final_bearing = (
+        None
+        if b_status.startswith("undefined_") or bearing_deg is None
+        else round(bearing_deg, 2)
+    )
+
     return LegEvaluation(
         leg_index=leg_index,
         from_label=from_label,
         to_label=to_label,
         distance_m=round(distance_m, 2),
-        initial_bearing_deg=round(bearing_deg, 2),
+        initial_bearing_deg=final_bearing,
+        calculation_method=calc_method,
+        bearing_status=b_status,
+        converged=is_converged,
+        fallback_used=used_fallback,
+        iterations=iters_val,
         requested_samples=requested,
         in_bounds_samples=in_bounds,
         valid_samples=valid_count,
@@ -626,19 +788,24 @@ def evaluate_leg_samples(
 
 def evaluate_route_from_leg_samples(
     req: RouteEvaluateRequest,
-    leg_geometries: list[tuple[float, float, list[TerrainSamplePoint]]],
+    leg_geometries: list[tuple[float, float | None, list[TerrainSamplePoint]]],
     dtm_meta: dict[str, Any] | None,
     started_perf: float,
     leg_dtms: list[LegDtmSelection | None] | None = None,
     dtm_candidates_evaluated: list[DtmCandidateSummary] | None = None,
     stac_candidate_stats: list[StacCollectionCandidateStats] | None = None,
     dtm_cap_skipped_candidates: list[str] | None = None,
+    leg_geodesics: list[GeodesicCalculationResult | None] | None = None,
+    convention_summary: CoordinateConventionSummary | None = None,
 ) -> RouteEvaluateResponse:
     """Assemble full route evaluation, explainable cost breakdown, and EVA estimate."""
+    if convention_summary is None:
+        _, _, convention_summary = _resolve_route_coordinates_and_summary(req)
     default_posting_m = float(dtm_meta["resolution_m"]) if dtm_meta and dtm_meta.get("resolution_m") else None
     legs: list[LegEvaluation] = []
     for idx, (dist_m, bearing_deg, pts) in enumerate(leg_geometries):
         sel_dtm = leg_dtms[idx] if leg_dtms and idx < len(leg_dtms) else None
+        geo_res = leg_geodesics[idx] if leg_geodesics and idx < len(leg_geodesics) else None
         posting_m = sel_dtm.resolution_m if (sel_dtm and sel_dtm.resolution_m is not None) else default_posting_m
         legs.append(
             evaluate_leg_samples(
@@ -651,6 +818,7 @@ def evaluate_route_from_leg_samples(
                 dtm_posting_m=posting_m,
                 slope_concern_deg=req.slope_concern_deg,
                 selected_dtm=sel_dtm,
+                geodesic_result=geo_res,
             )
         )
 
@@ -782,6 +950,8 @@ def evaluate_route_from_leg_samples(
     ]
     if non_comparable_reason:
         limitations.append(non_comparable_reason)
+    if convention_summary.normalization_warning:
+        limitations.append(convention_summary.normalization_warning)
     if stac_candidate_stats:
         for st in stac_candidate_stats:
             if st.truncated:
@@ -941,6 +1111,11 @@ def evaluate_route_from_leg_samples(
         measured_terrain_effort_index=measured_effort_index,
         evidence_basis=route_evidence,
         scientific_records=scientific_records,
+        distance_verified_convention=(convention_summary.convention_declaration_status == "explicitly_declared"),
+        convention_declaration_status=convention_summary.convention_declaration_status,
+        source_convention_provenance=convention_summary.source_convention_provenance,
+        source_convention_independently_verified=convention_summary.source_convention_independently_verified,
+        coordinate_convention_summary=convention_summary,
     )
 
 
@@ -1330,13 +1505,23 @@ def evaluate_single_route(
 ) -> RouteEvaluateResponse:
     started = time.perf_counter()
 
+    # Preflight convention resolution & single-pass normalization (before any STAC/COG access)
+    calc_coords, is_declared_verified, convention_summary = _resolve_route_coordinates_and_summary(req)
+
     # Build geodesic legs & sample coordinates
-    raw_legs: list[tuple[float, float, list[tuple[float, float, float]]]] = []
+    raw_legs: list[tuple[float, float | None, list[tuple[float, float, float]]]] = []
+    leg_geodesics: list[GeodesicCalculationResult] = []
     for i in range(len(req.waypoints) - 1):
         a, b = req.waypoints[i], req.waypoints[i + 1]
-        dist_m, bearing_deg = mars_vincenty_distance_m(a.lat_deg, a.lon_deg, b.lat_deg, b.lon_deg)
-        pts = _interpolate_leg_coords(a.lat_deg, a.lon_deg, b.lat_deg, b.lon_deg, dist_m, req.sample_interval_m)
-        raw_legs.append((dist_m, bearing_deg, pts))
+        c_lat1, c_lon1 = calc_coords[i]
+        c_lat2, c_lon2 = calc_coords[i + 1]
+        if is_declared_verified:
+            geo = mars_geodesic_solve_from_planetocentric(c_lat1, c_lon1, c_lat2, c_lon2)
+        else:
+            geo = mars_geodesic_legacy_planetodetic(c_lat1, c_lon1, c_lat2, c_lon2)
+        leg_geodesics.append(geo)
+        pts = _interpolate_leg_coords(a.lat_deg, a.lon_deg, b.lat_deg, b.lon_deg, geo.distance_m, req.sample_interval_m)
+        raw_legs.append((geo.distance_m, geo.initial_bearing_deg, pts))
 
     try:
         leg_assignments, candidate_summaries, stac_stats, cap_skipped = _select_dtm_candidates_for_route(req, raw_legs, stac)
@@ -1445,6 +1630,8 @@ def evaluate_single_route(
         dtm_candidates_evaluated=candidate_summaries,
         stac_candidate_stats=stac_stats,
         dtm_cap_skipped_candidates=cap_skipped,
+        leg_geodesics=leg_geodesics,
+        convention_summary=convention_summary,
     )
 
 
@@ -1503,6 +1690,11 @@ def compare_routes_endpoint(
                 resolution_m=ev.dtm_used.get("resolution_m") if ev.dtm_used else None,
                 overview_factor_used=ev.dtm_used.get("overview_factor_used") if ev.dtm_used else None,
                 tradeoff_notes=notes,
+                distance_verified_convention=ev.distance_verified_convention,
+                convention_declaration_status=ev.convention_declaration_status,
+                source_convention_provenance=ev.source_convention_provenance,
+                source_convention_independently_verified=ev.source_convention_independently_verified,
+                coordinate_convention_summary=ev.coordinate_convention_summary,
             )
         )
     return RouteCompareResponse(

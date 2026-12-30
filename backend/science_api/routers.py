@@ -14,6 +14,7 @@ from .config import (
     HIRISE_DTM_COLLECTION,
     HIRISE_OBS_COLLECTION,
     SUPPORTED_COLLECTIONS,
+    THEMIS_MOSAIC_COLLECTION,
     Settings,
     get_settings,
 )
@@ -26,7 +27,7 @@ from .models import (
     HealthResponse,
     Provenance,
 )
-from .provenance import SOURCE_ORG, STAC_DOCS, discovery_units, now_utc
+from .provenance import SOURCE_ORG, STAC_DOCS, discovery_units, now_utc, source_org_for_collections
 from .raster_meta import AssetHostNotAllowed, RasterReader, RasterUnavailable, make_reader
 from .services import build_dtm_metadata, find_dtm_asset, to_asset_infos, to_dataset_item
 from .stac_client import StacClient, StacUnavailable
@@ -40,9 +41,11 @@ CollectionChoice = Literal[
     "hirise_dtm",
     "ctx_dtm",
     "hirise_obs",
+    "themis_mosaic",
     "mro_hirise_socet_dtms",
     "mro_ctx_controlled_usgs_dtms",
     "mro_hirise_uncontrolled_observations",
+    "mo_themis_controlled_mosaics",
 ]
 DtmCollectionChoice = Literal["hirise_dtm", "ctx_dtm", "mro_hirise_socet_dtms", "mro_ctx_controlled_usgs_dtms"]
 _COLLECTION_BY_CHOICE = {
@@ -52,6 +55,8 @@ _COLLECTION_BY_CHOICE = {
     "mro_ctx_controlled_usgs_dtms": (CTX_DTM_COLLECTION,),
     "hirise_obs": (HIRISE_OBS_COLLECTION,),
     "mro_hirise_uncontrolled_observations": (HIRISE_OBS_COLLECTION,),
+    "themis_mosaic": (THEMIS_MOSAIC_COLLECTION,),
+    "mo_themis_controlled_mosaics": (THEMIS_MOSAIC_COLLECTION,),
     "all": SUPPORTED_COLLECTIONS,
     "dtm_all": SUPPORTED_COLLECTIONS,
     "all_with_obs": ALL_DISCOVERY_COLLECTIONS,
@@ -182,7 +187,7 @@ def list_datasets(
         + (f" No products found in: {', '.join(zero)}." if zero else "")
     )
     provenance = Provenance(
-        source_organisation=SOURCE_ORG,
+        source_organisation=source_org_for_collections(collections),
         collections=list(collections),
         retrieved_at=retrieved_at,
         processing_method="Bounding-box STAC /search per collection; item metadata passed through. No rasters downloaded.",

@@ -4,17 +4,22 @@ import { EVIDENCE_CATEGORY_LABELS } from '../shared/scientificEvidence'
 import type { DatasetsResponse } from './resourceCatalogueApi'
 import {
   classifyStacProductKind,
-  computeDistanceToActiveRoute,
-  computeDistanceToCoordinate,
+  computeCoordinateDistanceOutcome,
+  computeTargetDistanceOutcome,
+  DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
   evaluateTargetFootprintRelations,
+  formatRouteRelationshipHeader,
   formatTargetDistance,
   isSlotFreshFor,
   matchTargetProductRefs,
   summarizeFootprintRelations,
   TARGET_CATEGORY_LABELS,
   TARGET_OBSERVATION_LABELS,
+  type CoordinateDistanceOutcome,
   type CorrelatedSlot,
+  type TargetDistanceOutcome,
   type TargetWaypointLike,
+  type TypedTargetLike,
 } from './scienceTargetIntelligence'
 import type { GeologyIdentifyResult, MarsEphemerisResult, MarsSolCurveResult, SolCurveMode } from './terrainApi'
 import { SolElevationChart } from './SolElevationChart'
@@ -95,8 +100,13 @@ export function ScienceTargetInspector({
   const productMatches = matchTargetProductRefs(target, stacItems, stacStatus)
   const footprintRelations = stacItems ? evaluateTargetFootprintRelations(target, stacItems) : []
   const footprintSummary = summarizeFootprintRelations(footprintRelations)
-  const routeRel = computeDistanceToActiveRoute(target, waypoints)
-  const coordDist = computeDistanceToCoordinate(target, selectedCoord)
+  const targetTyped: TypedTargetLike = target
+  const targetDistanceOutcome: TargetDistanceOutcome = computeTargetDistanceOutcome(targetTyped, waypoints)
+  const routeRel = targetDistanceOutcome.status === 'ok' ? targetDistanceOutcome.result : null
+  const coordDistOutcome: CoordinateDistanceOutcome = computeCoordinateDistanceOutcome(
+    targetTyped,
+    selectedCoord ? { coordinate: null } : null,
+  )
   const anyLoading = stacStatus === 'loading' || geoStatus === 'loading' || ephemStatus === 'loading'
 
   return (
@@ -235,7 +245,13 @@ export function ScienceTargetInspector({
                   const productKind = rel ? rel.productKind : classifyStacProductKind(item)
                   const isDtm = productKind === 'dtm'
                   const kindLabel =
-                    productKind === 'dtm' ? 'DTM' : productKind === 'optical_observation' ? 'Optical' : 'Unknown type'
+                    productKind === 'dtm'
+                      ? 'DTM'
+                      : productKind === 'optical_observation'
+                        ? 'Optical'
+                        : productKind === 'thermal_mosaic'
+                          ? 'Thermal mosaic'
+                          : 'Unknown type'
                   return (
                     <div key={`${item.collection}:${item.item_id}`} className="sti-stac-row">
                       <div>
@@ -408,30 +424,40 @@ export function ScienceTargetInspector({
         <section className="sti-section">
           <div className="sti-section-head">
             <span>F · Route &amp; Footprint Relationship</span>
-            <small>{routeRel?.inActiveRoute ? 'Linked waypoint' : 'Reference target'}</small>
+            <small>{formatRouteRelationshipHeader(targetDistanceOutcome)}</small>
           </div>
           <dl className="sti-dl">
             <div>
               <dt>Distance to active route</dt>
               <dd>
-                {routeRel
-                  ? `${formatTargetDistance(routeRel.distanceToRouteMeters)}${
-                      routeRel.nearestLegIndex != null ? ` (Leg ${routeRel.nearestLegIndex})` : ''
-                    }`
-                  : 'No active route waypoints'}
+                {targetDistanceOutcome.status === 'unavailable_unverified_convention'
+                  ? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG
+                  : routeRel
+                    ? `${formatTargetDistance(routeRel.distanceToRouteMeters)}${
+                        routeRel.nearestLegIndex != null ? ` (Leg ${routeRel.nearestLegIndex})` : ''
+                      }`
+                    : 'No active route waypoints'}
               </dd>
             </div>
             <div>
               <dt>Nearest waypoint</dt>
               <dd>
-                {routeRel
-                  ? `WP${routeRel.nearestWaypoint.waypointIndex + 1} (${routeRel.nearestWaypoint.label}) · ${formatTargetDistance(routeRel.nearestWaypoint.distanceMeters)}`
-                  : 'None'}
+                {targetDistanceOutcome.status === 'unavailable_unverified_convention'
+                  ? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG
+                  : routeRel
+                    ? `WP${routeRel.nearestWaypoint.waypointIndex + 1} (${routeRel.nearestWaypoint.label}) · ${formatTargetDistance(routeRel.nearestWaypoint.distanceMeters)}`
+                    : 'None'}
               </dd>
             </div>
             <div>
               <dt>Distance to selected cursor</dt>
-              <dd>{coordDist != null ? formatTargetDistance(coordDist) : 'No cursor coordinate selected'}</dd>
+              <dd>
+                {coordDistOutcome.status === 'ok'
+                  ? formatTargetDistance(coordDistOutcome.distanceMeters)
+                  : coordDistOutcome.status === 'unavailable_unverified_convention'
+                    ? DISTANCE_UNAVAILABLE_UNVERIFIED_MSG
+                    : 'No cursor coordinate selected'}
+              </dd>
             </div>
             <div>
               <dt>DTM footprint verification (elevation products only)</dt>
