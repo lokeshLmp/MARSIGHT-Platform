@@ -12,6 +12,7 @@ from functools import lru_cache
 HIRISE_DTM_COLLECTION = "mro_hirise_socet_dtms"
 CTX_DTM_COLLECTION = "mro_ctx_controlled_usgs_dtms"
 HIRISE_OBS_COLLECTION = "mro_hirise_uncontrolled_observations"
+THEMIS_MOSAIC_COLLECTION = "mo_themis_controlled_mosaics"
 SUPPORTED_COLLECTIONS = (HIRISE_DTM_COLLECTION, CTX_DTM_COLLECTION)
 ALL_DISCOVERY_COLLECTIONS = (HIRISE_DTM_COLLECTION, CTX_DTM_COLLECTION, HIRISE_OBS_COLLECTION)
 

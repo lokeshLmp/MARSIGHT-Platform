@@ -3,6 +3,7 @@ import type { ConnectivitySnapshot } from '../shared/apiConnectivity'
 import { getMarsRegionById, type MarsRegionId, type ScienceTarget } from '../shared/marsRegions'
 import type { MarsCoordinate } from '../shared/planetaryMath'
 import { EVIDENCE_CATEGORY_LABELS } from '../shared/scientificEvidence'
+import { DISTANCE_UNAVAILABLE_UNVERIFIED_MSG } from './scienceTargetIntelligence'
 import { MarsightMark } from '../shared/ui/MarsightMark'
 import type { MarsLayerDefinition } from './marsBasemaps'
 import type { ExplorationLevelId } from './marsExplorationLevels'
@@ -68,6 +69,8 @@ interface MarsIntelligenceWorkspaceProps {
   routeEvaluationError?: string | null
   routeEvaluationRegionId?: MarsRegionId | null
   routeEvaluationWaypointKey?: string | null
+  routeEvaluationDtmKey?: string | null
+  activeDtmKey?: string | null
   geologyResult?: GeologyIdentifyResult | null
   geologyError?: string | null
   geologyRegionId?: MarsRegionId | null
@@ -124,6 +127,8 @@ export function MarsIntelligenceWorkspace({
   routeEvaluationError = null,
   routeEvaluationRegionId = null,
   routeEvaluationWaypointKey = null,
+  routeEvaluationDtmKey = null,
+  activeDtmKey = null,
   geologyResult = null,
   geologyError = null,
   geologyRegionId = null,
@@ -224,6 +229,8 @@ export function MarsIntelligenceWorkspace({
         routeEvaluationError,
         routeEvaluationRegionId,
         routeEvaluationWaypointKey,
+        routeEvaluationDtmKey,
+        activeDtmKey,
         geologyResult,
         geologyError,
         geologyRegionId,
@@ -250,6 +257,8 @@ export function MarsIntelligenceWorkspace({
       routeEvaluationError,
       routeEvaluationRegionId,
       routeEvaluationWaypointKey,
+      routeEvaluationDtmKey,
+      activeDtmKey,
       geologyResult,
       geologyError,
       geologyRegionId,
@@ -628,9 +637,12 @@ export function MarsIntelligenceWorkspace({
           <p className="mission-ctx-meta" role="status" aria-label="Focused science target context">
             <strong>Focused inspector target:</strong> {missionContext.selected_science_target.name} (
             {EVIDENCE_CATEGORY_LABELS[missionContext.selected_science_target.evidence_category]}) ·{' '}
-            {missionContext.selected_science_target.in_active_route
+            {missionContext.selected_science_target.in_active_route === true
               ? 'Linked to active route'
-              : 'Reference only (NOT in active route)'}
+              : missionContext.selected_science_target.in_active_route === false
+                ? 'Reference only (NOT in active route)'
+                : missionContext.selected_science_target.distance_unavailable_reason ??
+                  DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}
           </p>
         )}
 

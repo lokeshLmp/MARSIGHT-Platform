@@ -174,6 +174,7 @@ routes_rate_limiter = SlidingWindowRateLimiter("route evaluation", 20, "MARSIGHT
 stac_rate_limiter = SlidingWindowRateLimiter("STAC discovery", 40, "MARSIGHT_RATE_LIMIT_STAC_PER_MIN")
 geology_identify_rate_limiter = SlidingWindowRateLimiter("SIM 3292 geology identify", 40, "MARSIGHT_RATE_LIMIT_GEOLOGY_IDENTIFY_PER_MIN")
 ephemeris_rate_limiter = SlidingWindowRateLimiter("Mars24 ephemeris", 120, "MARSIGHT_RATE_LIMIT_EPHEMERIS_PER_MIN")
+horizons_rate_limiter = SlidingWindowRateLimiter("JPL Horizons Earth-Mars geometry", 30, "MARSIGHT_RATE_LIMIT_HORIZONS_PER_MIN")
 
 
 def reset_api_rate_limits() -> None:
@@ -183,6 +184,7 @@ def reset_api_rate_limits() -> None:
     stac_rate_limiter.reset()
     geology_identify_rate_limiter.reset()
     ephemeris_rate_limiter.reset()
+    horizons_rate_limiter.reset()
 
 
 def make_rate_limit_dependency(limiter: SlidingWindowRateLimiter) -> Callable[[Request], None]:

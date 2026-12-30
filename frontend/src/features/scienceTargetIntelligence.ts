@@ -7,7 +7,15 @@
  */
 
 import type { ScienceTarget, TargetCategory, TargetProductRef } from '../shared/marsRegions.ts'
-import { marsGeodesicDistance, normalizeLonDeg, type MarsCoordinate } from '../shared/planetaryMath.ts'
+import {
+  isVerifiedGeographicCoord,
+  marsGeodesicDistance,
+  marsGeodesicSolveVerified,
+  normalizeLonDeg,
+  planetodeticToPlanetocentric,
+  type AnyTypedMarsCoord,
+  type MarsCoordinate,
+} from '../shared/planetaryMath.ts'
 import type { EvidenceCategory, ScientificEvidenceRecord } from '../shared/scientificEvidence.ts'
 
 export const TARGET_CATEGORY_LABELS: Record<TargetCategory, string> = {
@@ -95,7 +103,7 @@ export interface TargetProductMatchSummary {
 }
 
 export type FootprintContainmentState = 'inside' | 'outside' | 'unknown'
-export type StacProductKind = 'dtm' | 'optical_observation' | 'unknown'
+export type StacProductKind = 'dtm' | 'optical_observation' | 'thermal_mosaic' | 'unknown'
 
 export interface FootprintRelationResult {
   itemId: string
@@ -116,6 +124,7 @@ export interface FootprintRelationCounts {
 export interface FootprintRelationSummary {
   dtm: FootprintRelationCounts
   optical: FootprintRelationCounts
+  thermal: FootprintRelationCounts
   unknown: FootprintRelationCounts
 }
 
@@ -123,11 +132,13 @@ export interface FootprintRelationSummary {
  * Fail-closed STAC product classifier.
  * - Returns 'dtm' ONLY when both has_dtm_asset === true AND product_kind === 'dtm'.
  * - Returns 'optical_observation' ONLY when product_kind === 'optical_observation' AND has_dtm_asset !== true.
+ * - Returns 'thermal_mosaic' ONLY when product_kind === 'thermal_mosaic' AND has_dtm_asset !== true.
  * - Returns 'unknown' for missing, unsupported, or conflicting product metadata.
  */
 export function classifyStacProductKind(item: Pick<StacItemLike, 'product_kind' | 'has_dtm_asset'>): StacProductKind {
   if (item.has_dtm_asset === true && item.product_kind === 'dtm') return 'dtm'
   if (item.product_kind === 'optical_observation' && item.has_dtm_asset !== true) return 'optical_observation'
+  if (item.product_kind === 'thermal_mosaic' && item.has_dtm_asset !== true) return 'thermal_mosaic'
   return 'unknown'
 }
 
@@ -267,6 +278,222 @@ export function filterScienceTargets(
     }
     return true
   })
+}
+
+export const DISTANCE_UNAVAILABLE_UNVERIFIED_MSG = 'Distance unavailable — coordinate convention unverified'
+
+export type RouteRelationshipHeaderLabel =
+  | 'Linked waypoint'
+  | 'Reference target'
+  | 'No active route'
+  | 'Route link unverified'
+
+/**
+ * Tri-state route-relationship header derived solely from a strict
+ * `TargetDistanceOutcome`. Never converts unavailable/unverified outcomes
+ * into a verified negative ("Reference target") claim.
+ */
+export function formatRouteRelationshipHeader(
+  outcome: TargetDistanceOutcome | null | undefined,
+): RouteRelationshipHeaderLabel {
+  if (!outcome || typeof outcome !== 'object') {
+    return 'Route link unverified'
+  }
+  if (outcome.status === 'ok') {
+    const inActive = outcome.result?.inActiveRoute
+    if (inActive === true) return 'Linked waypoint'
+    if (inActive === false) return 'Reference target'
+    return 'Route link unverified'
+  }
+  if (outcome.status === 'unavailable_no_waypoints') {
+    return 'No active route'
+  }
+  return 'Route link unverified'
+}
+
+export type TargetDistanceOutcome =
+  | {
+      status: 'ok'
+      result: RouteDistanceResult
+      distanceVerifiedConvention: true
+    }
+  | {
+      status: 'unavailable_unverified_convention'
+      reason: string
+      result: null
+      distanceVerifiedConvention: false
+    }
+  | {
+      status: 'unavailable_no_waypoints'
+      reason: string
+      result: null
+      distanceVerifiedConvention: false
+    }
+
+export type CoordinateDistanceOutcome =
+  | {
+      status: 'ok'
+      distanceMeters: number
+      distanceVerifiedConvention: true
+    }
+  | {
+      status: 'unavailable_unverified_convention'
+      reason: string
+      distanceMeters: null
+      distanceVerifiedConvention: false
+    }
+  | {
+      status: 'unavailable_missing_coord'
+      reason: string
+      distanceMeters: null
+      distanceVerifiedConvention: false
+    }
+
+export interface TypedTargetLike {
+  id: string
+  coordinate?: AnyTypedMarsCoord | null
+  latDeg: number
+  lonDeg: number
+}
+
+export interface TypedWaypointLike extends TargetWaypointLike {
+  coordinate?: AnyTypedMarsCoord | null
+}
+
+/**
+ * Discriminated verified distance calculation between a target and another coordinate.
+ * Blocks any unknown, Cesium, projected, or untagged coordinate without silently
+ * treating it as planetocentric or planetodetic.
+ */
+export function computeCoordinateDistanceOutcome(
+  target: Pick<TypedTargetLike, 'coordinate'>,
+  other: Pick<TypedTargetLike, 'coordinate'> | null | undefined,
+): CoordinateDistanceOutcome {
+  if (!other) {
+    return {
+      status: 'unavailable_missing_coord',
+      reason: 'No comparison coordinate selected',
+      distanceMeters: null,
+      distanceVerifiedConvention: false,
+    }
+  }
+  if (!isVerifiedGeographicCoord(target.coordinate) || !isVerifiedGeographicCoord(other.coordinate)) {
+    return {
+      status: 'unavailable_unverified_convention',
+      reason: DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
+      distanceMeters: null,
+      distanceVerifiedConvention: false,
+    }
+  }
+  return {
+    status: 'ok',
+    distanceMeters: marsGeodesicSolveVerified(target.coordinate, other.coordinate).distanceMeters,
+    distanceVerifiedConvention: true,
+  }
+}
+
+/**
+ * Discriminated verified distance outcome from target to active route.
+ * Never computes nearest waypoint across a mixture of verified and unknown conventions.
+ */
+export function computeTargetDistanceOutcome(
+  target: TypedTargetLike,
+  waypoints: ReadonlyArray<TypedWaypointLike>,
+): TargetDistanceOutcome {
+  if (!isVerifiedGeographicCoord(target.coordinate)) {
+    return {
+      status: 'unavailable_unverified_convention',
+      reason: DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
+      result: null,
+      distanceVerifiedConvention: false,
+    }
+  }
+  if (waypoints.length === 0) {
+    return {
+      status: 'unavailable_no_waypoints',
+      reason: 'No active route waypoints',
+      result: null,
+      distanceVerifiedConvention: false,
+    }
+  }
+  for (const wp of waypoints) {
+    if (!isVerifiedGeographicCoord(wp.coordinate)) {
+      return {
+        status: 'unavailable_unverified_convention',
+        reason: DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
+        result: null,
+        distanceVerifiedConvention: false,
+      }
+    }
+  }
+
+  const targetCentric =
+    target.coordinate.frame === 'planetocentric_mars2000'
+      ? target.coordinate
+      : planetodeticToPlanetocentric(target.coordinate)
+  const wpCentrics = waypoints.map((wp) => {
+    const vc = wp.coordinate!
+    return vc.frame === 'planetocentric_mars2000' ? vc : planetodeticToPlanetocentric(vc)
+  })
+
+  let nearestWaypoint: NearestWaypointMatch | null = null
+  for (let i = 0; i < waypoints.length; i += 1) {
+    const d = marsGeodesicSolveVerified(targetCentric, wpCentrics[i]).distanceMeters
+    const isExactTargetLink = waypoints[i].targetId === target.id
+    if (
+      !nearestWaypoint ||
+      d < nearestWaypoint.distanceMeters ||
+      (d === nearestWaypoint.distanceMeters && isExactTargetLink && !nearestWaypoint.isExactTargetLink)
+    ) {
+      nearestWaypoint = {
+        waypointIndex: i,
+        label: waypoints[i].label,
+        distanceMeters: d,
+        isExactTargetLink,
+      }
+    }
+  }
+  if (!nearestWaypoint) {
+    return {
+      status: 'unavailable_no_waypoints',
+      reason: 'No active route waypoints',
+      result: null,
+      distanceVerifiedConvention: false,
+    }
+  }
+  const inActiveRoute = waypoints.some((w) => w.targetId === target.id)
+  let distanceToRouteMeters = nearestWaypoint.distanceMeters
+  let nearestLegIndex: number | null = null
+  if (waypoints.length >= 2) {
+    for (let i = 0; i < waypoints.length - 1; i += 1) {
+      const a = wpCentrics[i]
+      const b = wpCentrics[i + 1]
+      const closest = closestPointOnGreatCircleArc(
+        { latDeg: targetCentric.latDeg, lonDeg: targetCentric.lonDeg },
+        { latDeg: a.latDeg, lonDeg: a.lonDeg },
+        { latDeg: b.latDeg, lonDeg: b.lonDeg },
+      )
+      const d = marsGeodesicSolveVerified(targetCentric, {
+        ...targetCentric,
+        latDeg: closest.latDeg,
+        lonDeg: closest.lonDeg,
+      }).distanceMeters
+      if (d < distanceToRouteMeters) {
+        distanceToRouteMeters = d
+        nearestLegIndex = i + 1
+      }
+    }
+  }
+  return {
+    status: 'ok',
+    result: {
+      nearestWaypoint,
+      distanceToRouteMeters,
+      nearestLegIndex,
+      inActiveRoute,
+    },
+    distanceVerifiedConvention: true,
+  }
 }
 
 export function computeDistanceToCoordinate(
@@ -518,7 +745,9 @@ export function evaluateTargetFootprintRelations(
         ? 'DTM polygon overlap does not guarantee non-NoData elevation pixels.'
         : productKind === 'optical_observation'
           ? 'Optical observation only — does not contain elevation data.'
-          : 'Unverified/conflicting product metadata — elevation capability is unknown (neither confirmed DTM nor confirmed absence of elevation).'
+          : productKind === 'thermal_mosaic'
+            ? 'Thermal mosaic (Mars Odyssey THEMIS, qualitative thermal IR only) — does not contain elevation data and is not quantitative surface temperature.'
+            : 'Unverified/conflicting product metadata — elevation capability is unknown (neither confirmed DTM nor confirmed absence of elevation).'
     const note =
       state === 'inside'
         ? `Target coordinate lies inside STAC GeoJSON polygon footprint. ${kindNote}`
@@ -542,13 +771,21 @@ export function summarizeFootprintRelations(
 ): FootprintRelationSummary {
   const dtm: FootprintRelationCounts = { inside: 0, outside: 0, unknown: 0, total: 0 }
   const optical: FootprintRelationCounts = { inside: 0, outside: 0, unknown: 0, total: 0 }
+  const thermal: FootprintRelationCounts = { inside: 0, outside: 0, unknown: 0, total: 0 }
   const unknown: FootprintRelationCounts = { inside: 0, outside: 0, unknown: 0, total: 0 }
   for (const rel of relations) {
-    const bucket = rel.productKind === 'dtm' ? dtm : rel.productKind === 'optical_observation' ? optical : unknown
+    const bucket =
+      rel.productKind === 'dtm'
+        ? dtm
+        : rel.productKind === 'optical_observation'
+          ? optical
+          : rel.productKind === 'thermal_mosaic'
+            ? thermal
+            : unknown
     bucket.total += 1
     bucket[rel.state] += 1
   }
-  return { dtm, optical, unknown }
+  return { dtm, optical, thermal, unknown }
 }
 
 /**

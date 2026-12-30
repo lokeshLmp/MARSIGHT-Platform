@@ -1,4 +1,4 @@
-import type { MarsCoordinate } from '../shared/planetaryMath'
+import type { AnyTypedMarsCoord, MarsCoordinate } from '../shared/planetaryMath'
 
 export type MarsBasemapLayerId =
   | 'viking_vis'
@@ -72,13 +72,17 @@ export type GlobeFootprint = {
   mission?: string | null
   resolutionM?: number | null
   isDtm?: boolean
-  productKind?: 'dtm' | 'optical_observation' | 'unknown'
+  productKind?: 'dtm' | 'optical_observation' | 'thermal_mosaic' | 'unknown'
   stacItemUrl?: string
   selected?: boolean
 }
 
 export type GlobeRouteWaypoint = MarsCoordinate & {
+  id?: string | null
   label?: string
+  targetId?: string | null
+  latitudeType?: 'planetocentric' | 'planetodetic' | 'unknown' | null
+  coordinate?: AnyTypedMarsCoord | null
 }
 
 export type GlobeFocusTarget = MarsCoordinate & {

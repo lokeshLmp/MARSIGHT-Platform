@@ -14,6 +14,7 @@ from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
 from backend.app.main import app
+from backend.app.security import reset_api_rate_limits
 from backend.science_api import route_evaluation as reval
 from backend.science_api import terrain_routes
 from backend.science_api.stac_client import StacUnavailable
@@ -50,7 +51,11 @@ def _base_req(name: str = "Test Route", sample_interval_m: float = 50.0, slope_c
 
 class RouteEvaluationUnitTests(unittest.TestCase):
     def setUp(self):
+        reset_api_rate_limits()
         self.client = TestClient(app)
+
+    def tearDown(self):
+        reset_api_rate_limits()
 
     def test_flat_terrain_evaluates_honestly_never_labeled_safe(self):
         pts = _sample_points([(True, -2550.0)] * 8, total_dist=700.0)
@@ -633,6 +638,270 @@ class RouteEvaluationUnitTests(unittest.TestCase):
         self.assertIsNone(ev.cost_breakdown.derived_terrain["slope_impedance_multiplier"])
         self.assertGreater(ev.estimated_eva.flat_time_h, 0.0)
         self.assertIn("assumption-based", ev.estimated_eva.note.lower())
+
+    def test_g4a_strict_numeric_validation_all_seven_fields_zero_external_access(self):
+        from backend.science_api.routers import get_stac_client
+
+        class SpyStac:
+            def __init__(self):
+                self.calls = 0
+
+            def search(self, *_args, **_kwargs):
+                self.calls += 1
+                return {"features": []}
+
+            def get_item(self, *_args, **_kwargs):
+                self.calls += 1
+                return None
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        spy = SpyStac()
+        app.dependency_overrides[get_stac_client] = lambda: spy
+        base = {
+            "route_name": "Strict Numeric",
+            "waypoints": [
+                {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509},
+                {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402},
+            ],
+            "sample_interval_m": 75,
+            "nominal_speed_kmh": 1.8,
+            "slope_concern_deg": 15,
+            "eva_shift_hours": 6,
+            "reserve_pct": 25,
+            "auto_discover_dtm": False,
+        }
+        try:
+            with patch.object(reval, "_open_remote_and_run") as mock_cog:
+                # Valid JSON ints & floats accepted
+                ok = self.client.post("/api/v1/routes/evaluate", json=base)
+                self.assertEqual(ok.status_code, 200)
+                body = ok.json()
+                self.assertFalse(body["distance_verified_convention"])
+                self.assertEqual(body["convention_declaration_status"], "unspecified_legacy")
+                self.assertFalse(body["source_convention_independently_verified"])
+                self.assertIsNone(body["source_convention_provenance"])
+                self.assertEqual(body["coordinate_convention_summary"]["canonical_calculation_frame"], "unverified_legacy")
+
+                # Invalid values across all 7 scalar numeric fields
+                bad_cases = [True, False, "18.4", "abc", None, 10**400]
+                for field in ("sample_interval_m", "nominal_speed_kmh", "slope_concern_deg", "eva_shift_hours", "reserve_pct"):
+                    for bad_val in bad_cases:
+                        reset_api_rate_limits()
+                        payload = {**base, field: bad_val}
+                        r = self.client.post("/api/v1/routes/evaluate", json=payload)
+                        self.assertEqual(r.status_code, 422, f"{field}={bad_val!r}")
+                for wp_field in ("lat_deg", "lon_deg"):
+                    for bad_val in bad_cases:
+                        reset_api_rate_limits()
+                        wps = [dict(base["waypoints"][0], **{wp_field: bad_val}), base["waypoints"][1]]
+                        r = self.client.post("/api/v1/routes/evaluate", json={**base, "waypoints": wps})
+                        self.assertEqual(r.status_code, 422, f"wp.{wp_field}={bad_val!r}")
+                # Caller-supplied server verification fields rejected
+                for forged in (
+                    {"source_convention_independently_verified": True},
+                    {"source_convention_provenance": {"authority": "fake"}},
+                ):
+                    reset_api_rate_limits()
+                    r = self.client.post("/api/v1/routes/evaluate", json={**base, **forged})
+                    self.assertEqual(r.status_code, 422)
+                self.assertEqual(spy.calls, 0)
+                self.assertEqual(mock_cog.call_count, 0)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_h1_non_finite_json_returns_422_zero_external_access(self):
+        from backend.science_api.routers import get_stac_client
+
+        class SpyStac:
+            def __init__(self):
+                self.calls = 0
+
+            def search(self, *_args, **_kwargs):
+                self.calls += 1
+                return {"features": []}
+
+            def get_item(self, *_args, **_kwargs):
+                self.calls += 1
+                return None
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        spy = SpyStac()
+        app.dependency_overrides[get_stac_client] = lambda: spy
+        raw_payloads = [
+            ("/api/v1/routes/evaluate", '{"waypoints":[{"label":"A","lat_deg":NaN,"lon_deg":0},{"label":"B","lat_deg":0,"lon_deg":0}]}'),
+            ("/api/v1/routes/evaluate", '{"waypoints":[{"label":"A","lat_deg":Infinity,"lon_deg":0},{"label":"B","lat_deg":0,"lon_deg":0}]}'),
+            ("/api/v1/routes/evaluate", '{"waypoints":[{"label":"A","lat_deg":-Infinity,"lon_deg":0},{"label":"B","lat_deg":0,"lon_deg":0}]}'),
+            ("/api/v1/routes/evaluate", '{"waypoints":[{"label":"A","lat_deg":18,"lon_deg":77},{"label":"B","lat_deg":19,"lon_deg":78}],"sample_interval_m":NaN}'),
+            ("/api/v1/routes/compare", '{"routes":[{"waypoints":[{"label":"A","lat_deg":18,"lon_deg":77},{"label":"B","lat_deg":19,"lon_deg":78}]},{"waypoints":[{"label":"C","lat_deg":Infinity,"lon_deg":77},{"label":"D","lat_deg":19,"lon_deg":78}]}]}'),
+            ("/api/v1/routes/compare", '{"routes":[{"waypoints":[{"label":"A","lat_deg":18,"lon_deg":77},{"label":"B","lat_deg":19,"lon_deg":78}]},{"waypoints":[{"label":"C","lat_deg":18,"lon_deg":77},{"label":"D","lat_deg":19,"lon_deg":78}],"reserve_pct":-Infinity}]}'),
+        ]
+        try:
+            with patch.object(reval, "_open_remote_and_run") as mock_cog:
+                for path, raw in raw_payloads:
+                    reset_api_rate_limits()
+                    r = self.client.post(path, content=raw, headers={"Content-Type": "application/json"})
+                    self.assertEqual(r.status_code, 422, f"{path}: {raw}")
+                    self.assertIsInstance(r.json().get("detail"), list)
+                self.assertEqual(spy.calls, 0)
+                self.assertEqual(mock_cog.call_count, 0)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_g4a_compare_whole_request_preflight_first_middle_last_zero_external_access(self):
+        from backend.science_api.routers import get_stac_client
+
+        class SpyStac:
+            def __init__(self):
+                self.calls = 0
+
+            def search(self, *_args, **_kwargs):
+                self.calls += 1
+                return {"features": []}
+
+            def get_item(self, *_args, **_kwargs):
+                self.calls += 1
+                return None
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        valid_route = {
+            "route_name": "Valid",
+            "latitude_type": "planetocentric",
+            "waypoints": [
+                {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509},
+                {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402},
+            ],
+            "auto_discover_dtm": True,
+        }
+        bad_unknown = {
+            **valid_route,
+            "route_name": "Bad Unknown",
+            "waypoints": [
+                {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509, "latitude_type": "unknown"},
+                {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402},
+            ],
+        }
+        bad_partial = {
+            "route_name": "Bad Partial",
+            "waypoints": [
+                {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509, "latitude_type": "planetocentric"},
+                {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402},
+            ],
+        }
+        spy = SpyStac()
+        app.dependency_overrides[get_stac_client] = lambda: spy
+        try:
+            with patch.object(reval, "_open_remote_and_run") as mock_cog:
+                for routes in (
+                    [bad_unknown, valid_route, valid_route],  # first
+                    [valid_route, bad_partial, valid_route],  # middle
+                    [valid_route, valid_route, bad_unknown],  # last
+                ):
+                    r = self.client.post("/api/v1/routes/compare", json={"routes": routes})
+                    self.assertEqual(r.status_code, 422)
+                self.assertEqual(spy.calls, 0)
+                self.assertEqual(mock_cog.call_count, 0)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_g4a_convention_summary_semantics_all_four_modes(self):
+        from backend.science_api.routers import get_stac_client
+
+        class EmptyStac:
+            def search(self, *_args, **_kwargs):
+                return {"features": []}
+
+            def get_item(self, *_args, **_kwargs):
+                return None
+
+            def item_url(self, c, i):
+                return f"https://stac.example/{c}/{i}"
+
+        app.dependency_overrides[get_stac_client] = lambda: EmptyStac()
+        try:
+            # 1. Homogeneous planetocentric
+            r_oc = self.client.post(
+                "/api/v1/routes/evaluate",
+                json={
+                    "latitude_type": "planetocentric",
+                    "waypoints": [
+                        {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509},
+                        {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402},
+                    ],
+                    "auto_discover_dtm": False,
+                },
+            )
+            self.assertEqual(r_oc.status_code, 200)
+            s_oc = r_oc.json()["coordinate_convention_summary"]
+            self.assertTrue(r_oc.json()["distance_verified_convention"])
+            self.assertFalse(r_oc.json()["source_convention_independently_verified"])
+            self.assertFalse(s_oc["mixed_input_conventions"])
+            self.assertFalse(s_oc["normalized_once"])
+            self.assertEqual(s_oc["waypoint_conversion_applied"], [None, None])
+            self.assertIsNotNone(s_oc["normalization_warning"])
+
+            # 2. Homogeneous planetodetic
+            r_od = self.client.post(
+                "/api/v1/routes/evaluate",
+                json={
+                    "latitude_type": "planetodetic",
+                    "waypoints": [
+                        {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509},
+                        {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402},
+                    ],
+                    "auto_discover_dtm": False,
+                },
+            )
+            self.assertEqual(r_od.status_code, 200)
+            s_od = r_od.json()["coordinate_convention_summary"]
+            self.assertFalse(s_od["mixed_input_conventions"])
+            self.assertTrue(s_od["normalized_once"])
+            self.assertEqual(
+                s_od["waypoint_conversion_applied"],
+                ["planetodetic_to_planetocentric_surface_v1", "planetodetic_to_planetocentric_surface_v1"],
+            )
+            self.assertIsNotNone(s_od["normalization_warning"])
+
+            # 3. Mixed verified (request default planetocentric, wp2 override planetodetic)
+            r_mix = self.client.post(
+                "/api/v1/routes/evaluate",
+                json={
+                    "latitude_type": "planetocentric",
+                    "waypoints": [
+                        {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509},
+                        {"label": "B", "lat_deg": 18.6486, "lon_deg": 77.4509, "latitude_type": "planetodetic"},
+                    ],
+                    "auto_discover_dtm": False,
+                },
+            )
+            self.assertEqual(r_mix.status_code, 200)
+            s_mix = r_mix.json()["coordinate_convention_summary"]
+            self.assertTrue(s_mix["mixed_input_conventions"])
+            self.assertTrue(s_mix["normalized_once"])
+            self.assertEqual(s_mix["waypoint_conversion_applied"], [None, "planetodetic_to_planetocentric_surface_v1"])
+            self.assertEqual(s_mix["canonical_calculation_frame"], "planetocentric_mars2000")
+            self.assertIsNotNone(s_mix["normalization_warning"])
+
+            # 4. Request-level unknown even when waypoints override -> 422
+            r_unk_override = self.client.post(
+                "/api/v1/routes/evaluate",
+                json={
+                    "latitude_type": "unknown",
+                    "waypoints": [
+                        {"label": "A", "lat_deg": 18.4446, "lon_deg": 77.4509, "latitude_type": "planetocentric"},
+                        {"label": "B", "lat_deg": 18.498, "lon_deg": 77.402, "latitude_type": "planetocentric"},
+                    ],
+                    "auto_discover_dtm": False,
+                },
+            )
+            self.assertEqual(r_unk_override.status_code, 422)
+        finally:
+            app.dependency_overrides.clear()
 
 
 if __name__ == "__main__":

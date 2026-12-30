@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from .config import CTX_DTM_COLLECTION, HIRISE_DTM_COLLECTION, HIRISE_OBS_COLLECTION
+from .config import (
+    CTX_DTM_COLLECTION,
+    HIRISE_DTM_COLLECTION,
+    HIRISE_OBS_COLLECTION,
+    THEMIS_MOSAIC_COLLECTION,
+)
+from .data_metadata import build_stac_item_metadata
 from .models import (
     AssetInfo,
     CrsInfo,
@@ -26,6 +32,7 @@ from .provenance import (
     crs_from_stac_properties,
     item_provenance,
     limitations_for,
+    source_org_for,
 )
 
 DOCUMENTED_VERTICAL_REFERENCE = (
@@ -96,7 +103,14 @@ def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str
     item_id = str(feature.get("id"))
     assets = to_asset_infos(feature.get("assets") or {})
     is_obs = collection == HIRISE_OBS_COLLECTION
-    dtm = None if is_obs else find_dtm_asset(assets, collection)
+    is_themis = collection == THEMIS_MOSAIC_COLLECTION
+    dtm = None if (is_obs or is_themis) else find_dtm_asset(assets, collection)
+    if is_themis:
+        product_kind = "thermal_mosaic"
+    elif is_obs or dtm is None:
+        product_kind = "optical_observation"
+    else:
+        product_kind = "dtm"
     crs = crs_from_stac_properties(props)
     resolution = _as_float(props.get("gsd"))
     date = props.get("start_datetime") or props.get("datetime")
@@ -105,10 +119,17 @@ def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str
     lims = limitations_for(collection)
     if feature.get("bbox") is not None and bbox is None:
         lims = [*lims, "Source STAC bbox is non-geographic (e.g. projected metres); omitted from degree footprint box."]
+    source_metadata = build_stac_item_metadata(
+        collection,
+        props,
+        retrieved_at,
+        themis_collection_id=THEMIS_MOSAIC_COLLECTION,
+        attribution=source_org_for(collection),
+    )
     return DatasetItem(
         item_id=item_id,
         collection=collection,
-        product_kind="optical_observation" if (is_obs or dtm is None) else "dtm",
+        product_kind=product_kind,
         has_dtm_asset=dtm is not None,
         title=props.get("title"),
         footprint=footprint,
@@ -125,6 +146,7 @@ def to_dataset_item(feature: dict[str, Any], collection: str, stac_item_url: str
         license=props.get("license"),
         limitations=lims,
         provenance=item_provenance(collection, item_id, dtm.href if dtm else None, crs, resolution, retrieved_at),
+        source_metadata=source_metadata,
     )
 
 

@@ -9,14 +9,30 @@ import {
 } from '../shared/marsRegions'
 import { EVIDENCE_CATEGORY_LABELS, type EvidenceCategory } from '../shared/scientificEvidence'
 import {
-  computeDistanceToActiveRoute,
+  AVAILABILITY_STATUS_LABELS,
+  FRESHNESS_CLASS_LABELS,
+  LICENSE_VERIFICATION_LABELS,
+  MARS24_ATTRIBUTION_SUMMARY,
+  MARS24_LICENSE_DISCLOSURE,
+  RETRIEVAL_STATE_LABELS,
+  SCIENTIFIC_ORIGIN_LABELS,
+} from '../shared/dataMetadata'
+import {
+  computeTargetDistanceOutcome,
+  DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
   DEFAULT_TARGET_FILTERS,
   filterScienceTargets,
   formatTargetDistance,
   TARGET_CATEGORY_LABELS,
   type ObservationFilter,
 } from './scienceTargetIntelligence'
-import { summarizeMarsRoute, type MarsCoordinate } from '../shared/planetaryMath'
+import {
+  createUnknownCoord,
+  preparePlanetodeticForMars24,
+  summarizeMarsRoute,
+  UnverifiedCoordinateConventionError,
+  type MarsCoordinate,
+} from '../shared/planetaryMath'
 import {
   buildUnifiedMissionContext,
   computeWaypointKey,
@@ -26,9 +42,11 @@ import {
 import {
   createRequestSequence,
   formatComparisonDtmLabel,
+  FALLBACK_LEGS_PREVIEW_NOTICE,
   formatComparisonEffortDisplay,
   formatEffortStatusLabel,
   formatEphemerisState,
+  formatFallbackLegMethodLabel,
   formatLegCoverageBreakdown,
   formatLegDtmLabel,
   formatMeasuredEffortDisplay,
@@ -40,6 +58,7 @@ import {
   isAbortError,
   isComparisonScopedToContext,
   isEvaluationScopedToContext,
+  resolveEvaDistanceModel,
   resolvePlannerDtmKey,
   type RouteComparisonScopeMeta,
   type RouteEvalScopeMeta,
@@ -48,9 +67,11 @@ import { discoverDatasets, type DatasetsResponse } from './resourceCatalogueApi'
 import {
   compareRouteAlternatives,
   evaluateRouteTerrain,
+  fetchEarthMarsGeometry,
   fetchMarsEphemeris,
   fetchMarsSolCurve,
   normalizeCogCollection,
+  type EarthMarsGeometryResult,
   type ElevationProfile,
   type GeologyIdentifyResult,
   type MarsEphemerisResult,
@@ -258,8 +279,8 @@ export function MissionPlanner({
   const activeRouteEvalMeta = externalRouteEvaluationMeta !== undefined ? externalRouteEvaluationMeta : localRouteEvalMeta
   const routeEvaluation =
     rawRouteEvaluation &&
-    (!activeRouteEvalMeta ||
-      isEvaluationScopedToContext(activeRouteEvalMeta, activeRegionId, selectedDtmKey, currentWaypointKey))
+    activeRouteEvalMeta &&
+    isEvaluationScopedToContext(activeRouteEvalMeta, activeRegionId, selectedDtmKey, currentWaypointKey)
       ? rawRouteEvaluation
       : null
   const setRouteEvaluation = useCallback(
@@ -347,6 +368,14 @@ export function MissionPlanner({
   const ephemAbortRef = useRef<AbortController | null>(null)
   const ephemSeqRef = useRef(createRequestSequence())
 
+  const [horizonsTimestamp, setHorizonsTimestamp] = useState('')
+  const [horizonsBusy, setHorizonsBusy] = useState(false)
+  const [horizonsResult, setHorizonsResult] = useState<EarthMarsGeometryResult | null>(null)
+  const [horizonsError, setHorizonsError] = useState<string | null>(null)
+  const [horizonsStatusMsg, setHorizonsStatusMsg] = useState<string>('')
+  const horizonsAbortRef = useRef<AbortController | null>(null)
+  const horizonsSeqRef = useRef(createRequestSequence())
+
   const [solCurveMode, setSolCurveMode] = useState<SolCurveMode>(() => externalSolCurve?.mode ?? 'local_sol')
   const [solCurveBusy, setSolCurveBusy] = useState(false)
   const [localSolCurve, setLocalSolCurve] = useState<MarsSolCurveResult | null>(null)
@@ -377,16 +406,33 @@ export function MissionPlanner({
 
   const summary = useMemo(() => summarizeMarsRoute(waypoints), [waypoints])
 
-  const evaSimulation = useMemo(() => {
-    const speed = Math.max(0.1, Math.min(20, Number(evaSpeedKmh) || 1.8))
-    const shift = Math.max(0.5, Math.min(16, Number(evaShiftHours) || 6.0))
-    const reserve = Math.max(0, Math.min(80, Number(powerMarginPct) || 25))
-    const distanceKm = summary.totalDistanceMeters / 1000
-    const rawHours = distanceKm / speed
-    const effectiveHours = routeEvaluation ? routeEvaluation.estimated_eva.with_contingency_h : rawHours * (1 + reserve / 100)
-    const solsRequired = distanceKm > 0 ? Math.max(1, Math.ceil(effectiveHours / shift)) : 0
-    return { speed, shift, reserve, distanceKm, rawHours, effectiveHours, solsRequired }
-  }, [summary.totalDistanceMeters, evaSpeedKmh, evaShiftHours, powerMarginPct, routeEvaluation])
+  const evaSimulation = useMemo(
+    () =>
+      resolveEvaDistanceModel({
+        waypointCount: waypoints.length,
+        speedKmh: evaSpeedKmh,
+        shiftHours: evaShiftHours,
+        reservePct: powerMarginPct,
+        slopeConcernDeg,
+        routeEvaluation,
+        evalMeta: activeRouteEvalMeta,
+        regionId: activeRegionId,
+        dtmKey: selectedDtmKey,
+        waypointKey: currentWaypointKey,
+      }),
+    [
+      waypoints.length,
+      evaSpeedKmh,
+      evaShiftHours,
+      powerMarginPct,
+      slopeConcernDeg,
+      routeEvaluation,
+      activeRouteEvalMeta,
+      activeRegionId,
+      selectedDtmKey,
+      currentWaypointKey,
+    ],
+  )
 
   const evalSeqRef = useRef(createRequestSequence())
   const compareSeqRef = useRef(createRequestSequence())
@@ -415,6 +461,15 @@ export function MissionPlanner({
   useEffect(() => {
     return () => invalidatePendingRequests()
   }, [invalidatePendingRequests])
+
+  // Abort any in-flight Horizons request on unmount without invalidating it on region switches.
+  useEffect(() => {
+    return () => {
+      horizonsSeqRef.current.invalidate()
+      horizonsAbortRef.current?.abort()
+      horizonsAbortRef.current = null
+    }
+  }, [])
 
   const availableDtms = useMemo(
     () => [activeRegion.primaryDtm, ...(activeRegion.alternateDtms ?? [])],
@@ -658,11 +713,18 @@ export function MissionPlanner({
     setEphemError(null)
     try {
       const trimmedTs = ephemTimestamp.trim()
+      const mars24Coord = preparePlanetodeticForMars24(
+        createUnknownCoord({
+          latDeg: activeRegion.center.latDeg,
+          lonDeg: activeRegion.center.lonDeg,
+          sourceId: `region_center:${activeRegion.id}`,
+          sourceCrs: activeRegion.crsReference,
+        }),
+      )
       const res = await fetchMarsEphemeris(
         {
           timestampUtc: trimmedTs || undefined,
-          lonDeg: activeRegion.center.lonDeg,
-          latDeg: activeRegion.center.latDeg,
+          coordinate: mars24Coord,
         },
         controller.signal,
       )
@@ -670,9 +732,47 @@ export function MissionPlanner({
       setEphemResult(res)
     } catch (cause) {
       if (isAbortError(cause) || !ephemSeqRef.current.isLatest(token)) return
-      setEphemError(cause instanceof Error ? cause.message : 'Mars24 ephemeris service could not be reached.')
+      setEphemError(
+        cause instanceof UnverifiedCoordinateConventionError
+          ? `unavailable_unverified_convention: ${cause.message}`
+          : cause instanceof Error
+            ? cause.message
+            : 'Mars24 ephemeris service could not be reached.',
+      )
     } finally {
       if (ephemSeqRef.current.isLatest(token)) setEphemBusy(false)
+    }
+  }
+
+  async function runHorizonsGeometry() {
+    horizonsAbortRef.current?.abort()
+    const controller = new AbortController()
+    horizonsAbortRef.current = controller
+    const token = horizonsSeqRef.current.next()
+    setHorizonsBusy(true)
+    setHorizonsError(null)
+    setHorizonsStatusMsg('')
+    try {
+      const trimmedTs = horizonsTimestamp.trim()
+      const res = await fetchEarthMarsGeometry(
+        { timestampUtc: trimmedTs || undefined },
+        controller.signal,
+      )
+      if (!horizonsSeqRef.current.isLatest(token) || controller.signal.aborted) return
+      setHorizonsResult(res)
+      setHorizonsStatusMsg(
+        `JPL Horizons geometry loaded for ${res.epoch_utc} (${RETRIEVAL_STATE_LABELS[res.source_metadata.retrieval_state]}).`,
+      )
+    } catch (cause) {
+      if (isAbortError(cause) || !horizonsSeqRef.current.isLatest(token)) return
+      const msg = cause instanceof Error ? cause.message : 'JPL Horizons Earth–Mars geometry service could not be reached.'
+      setHorizonsError(msg)
+      setHorizonsStatusMsg('')
+    } finally {
+      if (horizonsSeqRef.current.isLatest(token)) {
+        horizonsAbortRef.current = null
+        setHorizonsBusy(false)
+      }
     }
   }
 
@@ -686,11 +786,18 @@ export function MissionPlanner({
     setSolCurveError(null)
     try {
       const trimmedTs = ephemTimestamp.trim()
+      const mars24Coord = preparePlanetodeticForMars24(
+        createUnknownCoord({
+          latDeg: activeRegion.center.latDeg,
+          lonDeg: activeRegion.center.lonDeg,
+          sourceId: `region_center:${activeRegion.id}`,
+          sourceCrs: activeRegion.crsReference,
+        }),
+      )
       const res = await fetchMarsSolCurve(
         {
           timestampUtc: trimmedTs || undefined,
-          lonDeg: activeRegion.center.lonDeg,
-          latDeg: activeRegion.center.latDeg,
+          coordinate: mars24Coord,
           samples: 49,
           mode: requestedMode,
         },
@@ -703,7 +810,13 @@ export function MissionPlanner({
       if (isAbortError(cause) || !solCurveSeqRef.current.isLatest(token)) return
       setSolCurve(null)
       setSolCurveMeta(null)
-      setSolCurveError(cause instanceof Error ? cause.message : 'Mars24 sol-curve request failed.')
+      setSolCurveError(
+        cause instanceof UnverifiedCoordinateConventionError
+          ? `unavailable_unverified_convention: ${cause.message}`
+          : cause instanceof Error
+            ? cause.message
+            : 'Mars24 sol-curve request failed.',
+      )
     } finally {
       if (solCurveSeqRef.current.isLatest(token)) setSolCurveBusy(false)
     }
@@ -736,6 +849,10 @@ export function MissionPlanner({
         selectedScienceTarget: selectedScienceTarget ?? null,
         routeEvaluation,
         routeEvaluationError: evalError,
+        routeEvaluationRegionId: activeRouteEvalMeta?.regionId ?? null,
+        routeEvaluationWaypointKey: activeRouteEvalMeta?.waypointKey ?? null,
+        routeEvaluationDtmKey: activeRouteEvalMeta?.dtmKey ?? null,
+        activeDtmKey: selectedDtmKey,
         geologyResult: externalGeologyResult ?? null,
         geologyError: externalGeologyError ?? null,
         geologyRegionId: geologyRegionId ?? null,
@@ -750,16 +867,7 @@ export function MissionPlanner({
         latestTerrainWindow: scopedTerrainWindow,
         latestProfile: latestProfile ?? null,
         selectedDtm,
-        evaAssumptions: {
-          speedKmh: evaSimulation.speed,
-          shiftHours: evaSimulation.shift,
-          reservePct: evaSimulation.reserve,
-          slopeConcernDeg: Number(slopeConcernDeg) || 15,
-          distanceKm: evaSimulation.distanceKm,
-          rawHours: evaSimulation.rawHours,
-          effectiveHours: evaSimulation.effectiveHours,
-          solsRequired: evaSimulation.solsRequired,
-        },
+        evaAssumptions: evaSimulation.briefingEvaAssumptions,
         apiStatus: {
           phase: connectivity.phase,
           targetApiBase: connectivity.targetApiBase,
@@ -771,6 +879,8 @@ export function MissionPlanner({
       waypoints,
       selectedScienceTarget,
       routeEvaluation,
+      activeRouteEvalMeta,
+      selectedDtmKey,
       evalError,
       externalGeologyResult,
       externalGeologyError,
@@ -1108,7 +1218,8 @@ export function MissionPlanner({
                 }
                 return filtered.map((target) => {
                   const isObserved = target.observationStatus === 'observed_in_dtm_or_mosaic'
-                  const routeRel = computeDistanceToActiveRoute(target, waypoints)
+                  const routeOutcome = computeTargetDistanceOutcome(target, waypoints)
+                  const routeRel = routeOutcome.status === 'ok' ? routeOutcome.result : null
                   return (
                     <article
                       className={`science-target-card ${selectedScienceTarget?.id === target.id ? 'is-selected' : ''}`}
@@ -1127,7 +1238,9 @@ export function MissionPlanner({
                         </span>
                       </div>
                       <div className="target-meta-row">
-                        {routeRel?.inActiveRoute ? (
+                        {routeOutcome.status === 'unavailable_unverified_convention' ? (
+                          <span className="target-pill">{DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}</span>
+                        ) : routeRel?.inActiveRoute ? (
                           <span className="target-pill in-route">In active route</span>
                         ) : routeRel ? (
                           <span className="target-pill">
@@ -1183,15 +1296,15 @@ export function MissionPlanner({
 
           <div className="route-kpi-grid">
             <div>
-              <span>Total traverse</span>
+              <span>Total traverse{!routeEvaluation ? ' (unverified preview)' : ''}</span>
               <strong>{formatDistance(summary.totalDistanceMeters)}</strong>
             </div>
             <div>
-              <span>Direct geodesic</span>
+              <span>Direct geodesic{!routeEvaluation ? ' (unverified preview)' : ''}</span>
               <strong>{formatDistance(summary.directDistanceMeters)}</strong>
             </div>
             <div>
-              <span>Tortuosity ratio</span>
+              <span>Tortuosity ratio{!routeEvaluation ? ' (unverified preview)' : ''}</span>
               <strong>{summary.tortuosityRatio !== null ? summary.tortuosityRatio.toFixed(3) : '—'}</strong>
             </div>
             <div>
@@ -1511,29 +1624,35 @@ export function MissionPlanner({
           )}
 
           {summary.legs.length > 0 && !routeEvaluation && (
-            <div className="legs-table-wrap">
-              <table className="legs-table">
-                <thead>
-                  <tr>
-                    <th>Leg</th>
-                    <th>Distance</th>
-                    <th>Initial Bearing</th>
-                    <th>Method</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summary.legs.map((leg, i) => (
-                    <tr key={`leg-${i}`}>
-                      <td>
-                        {waypoints[i]?.label} → {waypoints[i + 1]?.label}
-                      </td>
-                      <td>{formatDistance(leg.distanceMeters)}</td>
-                      <td>{leg.initialBearingDeg.toFixed(1)}°</td>
-                      <td>{leg.method === 'vincenty_ellipsoid' ? 'Mars 2000 ellipsoid' : 'Spherical fallback'}</td>
+            <div className="legs-preview-section" role="region" aria-label="Unverified preview route legs">
+              <p className="legs-preview-banner">{FALLBACK_LEGS_PREVIEW_NOTICE}</p>
+              <div className="legs-table-wrap">
+                <table className="legs-table" aria-label="Unverified preview route legs — coordinate convention unspecified">
+                  <caption className="legs-table-caption">
+                    Unverified preview — coordinate convention unspecified
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th>Leg</th>
+                      <th>Distance (unverified preview)</th>
+                      <th>Initial Bearing (unverified preview)</th>
+                      <th>Method (unverified preview)</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {summary.legs.map((leg, i) => (
+                      <tr key={`leg-${i}`}>
+                        <td>
+                          {waypoints[i]?.label} → {waypoints[i + 1]?.label}
+                        </td>
+                        <td>{formatDistance(leg.distanceMeters)}</td>
+                        <td>{leg.initialBearingDeg.toFixed(1)}°</td>
+                        <td>{formatFallbackLegMethodLabel(leg.method)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -1724,6 +1843,9 @@ export function MissionPlanner({
               </small>
             </>
           )}
+          <small style={{ color: 'var(--muted)', lineHeight: 1.5, display: 'block', marginTop: 8 }}>
+            Origin: {SCIENTIFIC_ORIGIN_LABELS.model_derived} · Freshness: {FRESHNESS_CLASS_LABELS.not_applicable} · Retrieval: {RETRIEVAL_STATE_LABELS.local_computation} · Attribution: {MARS24_ATTRIBUTION_SUMMARY} · {MARS24_LICENSE_DISCLOSURE}
+          </small>
           <SolElevationChart
             title={`1-Sol Solar Elevation Curve · ${activeRegion.shortName}`}
             curve={solCurve}
@@ -1734,6 +1856,70 @@ export function MissionPlanner({
             onModeChange={setSolCurveMode}
             onCompute={(nextMode) => void runMarsSolCurve(nextMode)}
           />
+        </div>
+
+        <div className="ephemeris-panel" aria-label="JPL Horizons geocentric Earth-Mars geometry">
+          <div className="control-head">
+            <div>
+              <span className="eyebrow">NASA/JPL HORIZONS · GEOCENTRIC (500@399 → 499) · NOT TOPOCENTRIC</span>
+              <h3>Earth–Mars apparent range &amp; one-way down-leg light-time</h3>
+            </div>
+            <span
+              className={
+                horizonsResult
+                  ? horizonsResult.source_metadata.cache.is_stale_fallback
+                    ? 'eval-mini-pill tone-warn'
+                    : 'eval-mini-pill tone-ok'
+                  : 'eval-mini-pill tone-muted'
+              }
+            >
+              {horizonsResult
+                ? horizonsResult.source_metadata.cache.is_stale_fallback
+                  ? 'STALE CACHE FALLBACK'
+                  : RETRIEVAL_STATE_LABELS[horizonsResult.source_metadata.retrieval_state].toUpperCase()
+                : 'ON DEMAND'}
+            </span>
+          </div>
+          <div className="ephemeris-controls">
+            <label>
+              Optional UTC timestamp (ISO-8601 with Z; blank = current minute UTC; policy window 1600-01-02 to 2599-12-31)
+              <input
+                type="text"
+                placeholder="2026-12-29T12:00:00Z"
+                value={horizonsTimestamp}
+                onChange={(e) => setHorizonsTimestamp(e.target.value)}
+              />
+            </label>
+            <button type="button" className="secondary-action" disabled={horizonsBusy} onClick={() => void runHorizonsGeometry()}>
+              {horizonsBusy ? 'Querying…' : 'Fetch Earth–Mars geometry'}
+            </button>
+          </div>
+          <span className="sr-only" aria-live="polite">
+            {horizonsStatusMsg}
+          </span>
+          {horizonsError && (
+            <small style={{ color: 'var(--accent)' }} role="alert">
+              Horizons unavailable: {horizonsError}
+            </small>
+          )}
+          {horizonsResult && (
+            <>
+              <div className="ephemeris-grid">
+                <div><span>Apparent Range (AU)</span><strong>{horizonsResult.distance_au.toFixed(6)} AU</strong></div>
+                <div><span>Apparent Range (km)</span><strong>{Math.round(horizonsResult.distance_km).toLocaleString()} km</strong></div>
+                <div><span>Range-Rate (deldot)</span><strong>{horizonsResult.range_rate_km_s.toFixed(4)} km/s</strong></div>
+                <div><span>1-Way Down-Leg LT</span><strong>{horizonsResult.one_way_light_time_min.toFixed(3)} min ({horizonsResult.one_way_light_time_s.toFixed(1)} s)</strong></div>
+                <div><span>Round-Trip LT (symmetric approx.)</span><strong>{horizonsResult.round_trip_light_time_min_symmetric_approx.toFixed(3)} min</strong></div>
+                <div><span>Epoch (UTC, floored min)</span><strong>{horizonsResult.epoch_utc}</strong></div>
+              </div>
+              <small style={{ color: 'var(--muted)', lineHeight: 1.5, display: 'block', marginTop: 8 }}>
+                {horizonsResult.reference_description} {horizonsResult.round_trip_note} {horizonsResult.time_scale_note}
+              </small>
+              <small style={{ color: 'var(--muted)', lineHeight: 1.5, display: 'block', marginTop: 4 }}>
+                Origin: {SCIENTIFIC_ORIGIN_LABELS[horizonsResult.source_metadata.scientific_origin]} · Freshness: {FRESHNESS_CLASS_LABELS[horizonsResult.source_metadata.freshness_class]} · Availability: {AVAILABILITY_STATUS_LABELS[horizonsResult.source_metadata.availability]} · Retrieval: {RETRIEVAL_STATE_LABELS[horizonsResult.source_metadata.retrieval_state]} · License: {LICENSE_VERIFICATION_LABELS[horizonsResult.source_metadata.license.verification_status]} · Source: {horizonsResult.source_metadata.attribution}
+              </small>
+            </>
+          )}
         </div>
 
         {/* Mission Simulation / EVA Traverse Model */}
@@ -1752,11 +1938,20 @@ export function MissionPlanner({
             </span>
           </div>
           <p>
-            Combines exact Mars 2000 geodesic distance ({evaSimulation.distanceKm.toFixed(2)} km)
-            {routeEvaluation?.cost_breakdown.derived_terrain.slope_impedance_multiplier != null
-              ? ` and live DTM slope/gain multipliers (×${routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier})`
-              : ' with flat-geodesic assumption only (no comparable measured terrain impedance applied)'}{' '}
-            and explicit crew planning assumptions below.
+            {evaSimulation.status === 'declared_convention_route_evaluation' && evaSimulation.distanceKm != null ? (
+              <>
+                Uses route-evaluated Mars 2000 geodesic distance ({evaSimulation.distanceKm.toFixed(2)} km, declared
+                convention)
+                {routeEvaluation?.cost_breakdown.derived_terrain.slope_impedance_multiplier != null
+                  ? ` and live DTM slope/gain multipliers (×${routeEvaluation.cost_breakdown.derived_terrain.slope_impedance_multiplier})`
+                  : ' with flat-geodesic assumption only (no comparable measured terrain impedance applied)'}{' '}
+                and explicit crew planning assumptions below.
+              </>
+            ) : evaSimulation.status === 'unavailable_no_route' ? (
+              'Add ≥2 waypoints and run a convention-declared route evaluation to estimate traverse duration.'
+            ) : (
+              `${DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}. Configure crew planning assumptions below; run a convention-declared route evaluation to estimate traverse duration.`
+            )}
           </p>
           <div className="eva-inputs">
             <label>
@@ -1796,7 +1991,13 @@ export function MissionPlanner({
           <div className="route-kpi-grid">
             <div>
               <span>Flat geodesic time</span>
-              <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.rawHours.toFixed(2)} h` : 'Add ≥2 waypoints'}</strong>
+              <strong>
+                {evaSimulation.status === 'declared_convention_route_evaluation' && evaSimulation.rawHours != null
+                  ? `${evaSimulation.rawHours.toFixed(2)} h`
+                  : evaSimulation.status === 'unavailable_no_route'
+                    ? 'Add ≥2 waypoints'
+                    : 'Unavailable — convention unverified'}
+              </strong>
             </div>
             <div>
               <span>
@@ -1807,12 +2008,16 @@ export function MissionPlanner({
                     : 'With '}
                 {evaSimulation.reserve}% contingency
               </span>
-              <strong>{evaSimulation.distanceKm > 0 ? `${evaSimulation.effectiveHours.toFixed(2)} h` : '—'}</strong>
+              <strong>
+                {evaSimulation.status === 'declared_convention_route_evaluation' && evaSimulation.effectiveHours != null
+                  ? `${evaSimulation.effectiveHours.toFixed(2)} h`
+                  : '—'}
+              </strong>
             </div>
             <div>
               <span>Estimated EVA sols ({evaSimulation.shift} h/sol)</span>
               <strong>
-                {evaSimulation.distanceKm > 0
+                {evaSimulation.status === 'declared_convention_route_evaluation' && evaSimulation.solsRequired != null
                   ? `${evaSimulation.solsRequired} sol${evaSimulation.solsRequired === 1 ? '' : 's'}`
                   : '—'}
               </strong>

@@ -3,6 +3,12 @@ import { useEffect, useState } from 'react'
 import { discoverDatasets, getDtmMetadata, type DatasetItem, type DatasetsResponse, type DtmMetadata } from './resourceCatalogueApi'
 import { hiriseDtmReference } from './hiriseDtmReference'
 import { ALL_MARS_IMAGERY_LAYERS, type DatasetAvailabilityStatus } from './marsBasemaps'
+import {
+  AVAILABILITY_STATUS_LABELS,
+  FRESHNESS_CLASS_LABELS,
+  LICENSE_VERIFICATION_LABELS,
+  SCIENTIFIC_ORIGIN_LABELS,
+} from '../shared/dataMetadata'
 import { classifyStacProductKind } from './scienceTargetIntelligence'
 
 const layerStatusLabel: Record<DatasetAvailabilityStatus, string> = {
@@ -162,7 +168,7 @@ export function ResourceCatalogue({
       <div className="dataset-discovery-heading"><div><span className="eyebrow">ON-DEMAND METADATA · READ ONLY</span><h2 id="dataset-discovery-title">Find Mars DTM products</h2><p>With a compatible metadata service configured, search USGS catalogue footprints using STAC metadata only; header details are fetched only when requested.</p></div><span className="catalogue-pill">NO ELEVATION PIXELS</span></div>
       <form className="dataset-query" onSubmit={searchDatasets}>
         <label className="bbox-field">Bounding box <span>(minLon, minLat, maxLon, maxLat · degrees)</span><input value={bbox} onChange={(event) => setBbox(event.target.value)} placeholder="76,17,79,20" aria-describedby="bbox-help" required /></label>
-        <label className="collection-field">Collection<select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="all">HiRISE + CTX DTMs</option><option value="all_with_obs">All DTMs + HiRISE Observations</option><option value="hirise_dtm">HiRISE DTM</option><option value="ctx_dtm">CTX DTM</option><option value="hirise_obs">HiRISE Optical Observations (no elevation)</option></select></label>
+        <label className="collection-field">Collection<select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="all">HiRISE + CTX DTMs</option><option value="all_with_obs">All DTMs + HiRISE Observations</option><option value="hirise_dtm">HiRISE DTM</option><option value="ctx_dtm">CTX DTM</option><option value="hirise_obs">HiRISE Optical Observations (no elevation)</option><option value="themis_mosaic">THEMIS Thermal IR Mosaics (opt-in, no DTM)</option></select></label>
         <button type="submit" disabled={busy}>{busy ? 'Loading…' : 'Discover datasets'}</button>
       </form>
       <p id="bbox-help" className="dataset-help">Coordinates use east-positive longitude. This search form sends standard bounding boxes (<code>wrap_antimeridian=false</code> by default); antimeridian-crossing boxes are not enabled in this form even though the backend API supports <code>wrap_antimeridian=true</code>. Results are research metadata and are not validated for mission or safety use.</p>
@@ -187,15 +193,28 @@ export function ResourceCatalogue({
               ? 'DTM (elevation)'
               : productKind === 'optical_observation'
                 ? 'Optical image only (no DTM)'
-                : 'Unknown product type (elevation unconfirmed)'
+                : productKind === 'thermal_mosaic'
+                  ? 'Thermal IR mosaic (qualitative only — no DTM, not surface temperature)'
+                  : 'Unknown product type (elevation unconfirmed)'
           const productKindBadgeClass =
             productKind === 'dtm'
               ? 'dataset-kind-pill is-dtm'
               : productKind === 'optical_observation'
                 ? 'dataset-kind-pill is-optical'
-                : 'dataset-kind-pill is-unknown'
+                : productKind === 'thermal_mosaic'
+                  ? 'dataset-kind-pill is-thermal'
+                  : 'dataset-kind-pill is-unknown'
+          const productKindShort =
+            productKind === 'dtm'
+              ? 'DTM'
+              : productKind === 'optical_observation'
+                ? 'Optical'
+                : productKind === 'thermal_mosaic'
+                  ? 'Thermal mosaic'
+                  : 'Unknown'
+          const sm = item.source_metadata
           return <article className="dataset-result" key={`${item.collection}:${item.item_id}`}>
-          <div><div className="dataset-result-head"><h3>{item.title || item.item_id}</h3><span className={productKindBadgeClass}>{productKind === 'dtm' ? 'DTM' : productKind === 'optical_observation' ? 'Optical' : 'Unknown'}</span></div><p>{item.item_id} · {item.collection} · {productTypeLabel}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small></div>
+          <div><div className="dataset-result-head"><h3>{item.title || item.item_id}</h3><span className={productKindBadgeClass}>{productKindShort}</span>{sm?.availability === 'partial' && <span className="dataset-kind-pill is-warning">{AVAILABILITY_STATUS_LABELS.partial}</span>}</div><p>{item.item_id} · {item.collection} · {productTypeLabel}</p><p>{[item.mission, item.instrument].filter(Boolean).join(' · ') || 'Mission or instrument not declared'}{item.resolution_m != null ? ` · ${Number(item.resolution_m.toFixed(2))} m stated resolution` : ''}</p><small>{item.acquisition_date || 'Acquisition date not declared'} — {item.acquisition_date_note}</small>{sm && <small className="dataset-meta-line">Origin: {SCIENTIFIC_ORIGIN_LABELS[sm.scientific_origin]} · Freshness: {FRESHNESS_CLASS_LABELS[sm.freshness_class]} · Availability: {AVAILABILITY_STATUS_LABELS[sm.availability]} · License: {sm.license.license_id ? `${sm.license.license_id} (${LICENSE_VERIFICATION_LABELS[sm.license.verification_status]}, ${sm.license.verified_scope} scope)` : LICENSE_VERIFICATION_LABELS[sm.license.verification_status]} · Source: {sm.attribution}</small>}{sm && sm.validation_issues.length > 0 && <small className="dataset-meta-warning" role="note">Metadata warning: {sm.validation_issues.join(' ')}</small>}</div>
           <div className="dataset-result-actions">{onShowOnGlobe && item.bbox && item.bbox.length === 4 && <button type="button" onClick={() => onShowOnGlobe(item)}>Show on Mars globe</button>}{isDtm && onAnalyzeCogInTerrain && <button type="button" onClick={() => onAnalyzeCogInTerrain({ itemId: item.item_id, collection: item.collection, bbox: item.bbox })}>Analyze COG terrain</button>}<a href={item.stac_item_url} target="_blank" rel="noreferrer">STAC item ↗</a>{isDtm && <button type="button" disabled={busy} onClick={() => showHeader(item)}>Read DTM header</button>}</div>
         </article>})}</div>}
         {selected && metadata && <section className="header-metadata" aria-label={`Raster header metadata for ${metadata.item_id}`}>

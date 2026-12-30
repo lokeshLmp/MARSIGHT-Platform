@@ -1,13 +1,29 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { calculateTerrainStatistics, deriveTerrainProducts, sampleElevationProfile } from './terrainMath.ts'
 import { hiriseDtmReference } from './hiriseDtmReference.ts'
 import { apiUrl, resolveApiBase } from '../shared/apiClient.ts'
 import {
+  CoordinateValidationError,
+  createPlanetocentricCoord,
+  createPlanetodeticCoord,
+  createUnknownCoord,
   MARS_EQUATORIAL_RADIUS_M,
   MARS_POLAR_RADIUS_M,
+  marsExactMeridionalArcM,
   marsGeodesicDistance,
+  marsGeodesicSolveFromPlanetocentric,
+  parseGeographicCoord,
+  parseTerrainCrsCoord,
+  planetocentricDegToPlanetodeticDeg,
+  planetocentricToCesiumSlot,
+  planetodeticDegToPlanetocentricDeg,
+  planetodeticToCesiumSlot,
+  preparePlanetodeticForMars24,
   summarizeMarsRoute,
+  UnverifiedCoordinateConventionError,
+  validateTransformHistory,
 } from '../shared/planetaryMath.ts'
 
 test('shared API URL builder handles root paths and configured base slashes', () => {
@@ -160,4 +176,179 @@ test('multi-waypoint Mars route summary computes legs, tortuosity, and STAC bbox
   assert.ok((route.tortuosityRatio ?? 0) > 1)
   assert.deepEqual(route.bbox, [76.5, 17.5, 78.5, 19.0])
   assert.equal(route.crossesAntimeridian, false)
+})
+
+test('G4-A shared geodesic fixture parity, deep immutability, Cesium composition, and Mars24 guard', () => {
+  const fixturePath = new URL('../../../shared/fixtures/geodesic_test_vectors.v1.json', import.meta.url)
+  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'))
+  assert.equal(fixture.schema_version, 'geodesic_test_vectors.v1')
+  assert.equal(fixture.metadata.reference_formula, 'S5_rev8_factored')
+
+  // Conversion round-trips <= 1e-13 deg & sign preservation
+  for (const row of fixture.conversion_vectors) {
+    const psi = row.planetocentric_lat_deg
+    const phi = planetocentricDegToPlanetodeticDeg(psi)
+    assert.ok(Math.abs(phi - row.planetodetic_lat_deg) <= 1e-12, `phi mismatch for psi=${psi}`)
+    const rt = planetodeticDegToPlanetocentricDeg(phi)
+    assert.ok(Math.abs(rt - psi) <= 1e-13, `round-trip mismatch for psi=${psi}`)
+    if (psi < 0) assert.ok(phi < 0)
+    if (psi > 0) assert.ok(phi > 0)
+  }
+
+  // Exact-pole, coincident, antipodal, equatorial fixture parity
+  for (const group of ['exact_pole_vectors', 'coincident_vectors', 'antipodal_vectors', 'equatorial_vectors']) {
+    for (const vec of fixture[group]) {
+      const res = marsGeodesicSolveFromPlanetocentric(
+        vec.from_lat_deg,
+        vec.from_lon_deg,
+        vec.to_lat_deg,
+        vec.to_lon_deg,
+      )
+      assert.ok(Math.abs(res.distanceMeters - vec.expected_distance_m) <= 1e-6, `distance mismatch for ${vec.id}`)
+      assert.equal(res.actualMethod, vec.expected_method, `method mismatch for ${vec.id}`)
+      assert.equal(res.bearingStatus, vec.expected_bearing_status, `bearingStatus mismatch for ${vec.id}`)
+      assert.equal(res.converged, vec.expected_converged, `converged mismatch for ${vec.id}`)
+      assert.equal(res.fallbackUsed, vec.expected_fallback_used, `fallbackUsed mismatch for ${vec.id}`)
+      if (vec.expected_initial_bearing_deg === null) {
+        assert.equal(res.initialBearingDeg, null)
+      } else {
+        assert.ok(Math.abs((res.initialBearingDeg ?? -999) - vec.expected_initial_bearing_deg) < 1e-4)
+      }
+    }
+  }
+
+  // Simpson refinement check n=2000 vs n=4000 <= 2.61e-8 m
+  const s2000 = marsExactMeridionalArcM(-Math.PI / 2, Math.PI / 2, 2000)
+  const s4000 = marsExactMeridionalArcM(-Math.PI / 2, Math.PI / 2, 4000)
+  assert.ok(Math.abs(s4000 - s2000) <= 2.61e-8)
+
+  // Deep immutability & Cesium 2-step composition
+  const oc = createPlanetocentricCoord({ latDeg: 18.4446, lonDeg: 77.4509, sourceId: 'test_oc' })
+  assert.throws(() => {
+    oc.source.rawLatDeg = 0
+  }, TypeError)
+  const cs1 = planetocentricToCesiumSlot(oc)
+  assert.equal(cs1.history.length, 1)
+  assert.equal(cs1.history[0].transformId, 'planetocentric_to_cesium_linear_slot_v1')
+
+  const od = createPlanetodeticCoord({ latDeg: 18.6486, lonDeg: 77.4509, sourceId: 'test_od' })
+  const cs2 = planetodeticToCesiumSlot(od)
+  assert.equal(cs2.history.length, 2)
+  assert.equal(cs2.history[0].transformId, 'planetodetic_to_planetocentric_surface_v1')
+  assert.equal(cs2.history[1].transformId, 'planetocentric_to_cesium_linear_slot_v1')
+  assert.throws(() => planetocentricToCesiumSlot(od), CoordinateValidationError)
+
+  // Forged direct planetodetic -> cesium rejected
+  assert.throws(() =>
+    parseGeographicCoord({
+      frame: 'cesium_linear_angle_slot',
+      latDeg: 18.6,
+      lonDeg: 77.4,
+      source: od.source,
+      history: [
+        {
+          transformId: 'planetodetic_to_cesium_linear_slot_v1',
+          fromFrame: 'planetodetic_mars2000',
+          toFrame: 'cesium_linear_angle_slot',
+        },
+      ],
+    }),
+    CoordinateValidationError,
+  )
+
+  // Projected TerrainCrsCoord accepts large meter values, non-EN axes, equivalent units; rejects mixed units
+  const terrain = parseTerrainCrsCoord({
+    frame: 'raster_projected_crs',
+    x: 4_500_000,
+    y: -120_000,
+    crsId: 'DTEPD_TEST',
+    linearUnit: 'metre',
+    axisOrder: [
+      { name: 'Northing', direction: 'south along 0 deg E', unit: 'meter' },
+      { name: 'Easting', direction: 'south along 90 deg E', unit: 'm' },
+    ],
+    source: {
+      sourceKind: 'projected_crs_source',
+      crsId: 'DTEPD_TEST',
+      linearUnit: 'metre',
+      axisOrder: [
+        { name: 'Northing', direction: 'south along 0 deg E', unit: 'meter' },
+        { name: 'Easting', direction: 'south along 90 deg E', unit: 'm' },
+      ],
+      originalX: 4_500_000,
+      originalY: -120_000,
+      sourceId: 'proj_test',
+      elevationReference: 'mola',
+      verificationStatus: 'declared_unverified',
+    },
+    history: [],
+  })
+  assert.equal(terrain.x, 4_500_000)
+  assert.equal(terrain.axisOrder[0].unit, 'meter')
+  assert.throws(() => {
+    terrain.axisOrder[0].unit = 'km'
+  }, TypeError)
+
+  // Mars24 guard accepts verified, rejects unknown/cesium/projected/untagged
+  const unk = createUnknownCoord({ latDeg: 18.4, lonDeg: 77.4, sourceId: 'unk' })
+  assert.equal(preparePlanetodeticForMars24(od).frame, 'planetodetic_mars2000')
+  assert.equal(preparePlanetodeticForMars24(oc).frame, 'planetodetic_mars2000')
+  assert.throws(() => preparePlanetodeticForMars24(unk), UnverifiedCoordinateConventionError)
+  assert.throws(() => preparePlanetodeticForMars24(cs1), UnverifiedCoordinateConventionError)
+  assert.throws(() => preparePlanetodeticForMars24(terrain), UnverifiedCoordinateConventionError)
+  assert.throws(() => preparePlanetodeticForMars24({ latDeg: 18.4, lonDeg: 77.4 }), UnverifiedCoordinateConventionError)
+
+  // M-1: Non-consecutive cyclic duplicate transforms rejected in TypeScript
+  const sOcOd = {
+    transformId: 'planetocentric_to_planetodetic_surface_v1',
+    fromFrame: 'planetocentric_mars2000',
+    toFrame: 'planetodetic_mars2000',
+  }
+  const sOdOc = {
+    transformId: 'planetodetic_to_planetocentric_surface_v1',
+    fromFrame: 'planetodetic_mars2000',
+    toFrame: 'planetocentric_mars2000',
+  }
+  assert.throws(() => validateTransformHistory(oc.source, 'planetodetic_mars2000', [sOcOd, sOdOc, sOcOd]), CoordinateValidationError)
+
+  // M-2: Forged independently_verified status rejected in public TS constructors & parsers
+  assert.throws(
+    () =>
+      createPlanetocentricCoord({
+        latDeg: 18.4446,
+        lonDeg: 77.4509,
+        sourceId: 'forged',
+        verificationStatus: 'independently_verified',
+      }),
+    CoordinateValidationError,
+  )
+  assert.throws(
+    () =>
+      createPlanetodeticCoord({
+        latDeg: 18.6486,
+        lonDeg: 77.4509,
+        sourceId: 'forged',
+        verificationStatus: 'independently_verified',
+      }),
+    CoordinateValidationError,
+  )
+  assert.throws(
+    () =>
+      parseGeographicCoord({
+        frame: 'planetocentric_mars2000',
+        latDeg: 18.4,
+        lonDeg: 77.4,
+        source: { ...oc.source, verificationStatus: 'independently_verified' },
+        history: [],
+      }),
+    CoordinateValidationError,
+  )
+  assert.throws(
+    () =>
+      parseTerrainCrsCoord({
+        ...terrain,
+        source: { ...terrain.source, verificationStatus: 'independently_verified' },
+      }),
+    CoordinateValidationError,
+  )
 })

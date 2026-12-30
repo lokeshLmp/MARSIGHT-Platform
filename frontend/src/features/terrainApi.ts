@@ -1,4 +1,17 @@
 import { apiFetchJson, apiUrl } from '../shared/apiClient'
+import type { ScientificSourceMetadata } from '../shared/dataMetadata'
+import {
+  preparePlanetodeticForMars24,
+  UnverifiedCoordinateConventionError,
+  type BearingStatus,
+  type CesiumRenderingCoord,
+  type GeodesicMethod,
+  type LatitudeConventionLiteral,
+  type PlanetocentricCoord,
+  type PlanetodeticCoord,
+  type TerrainCrsCoord,
+  type UnknownCoord,
+} from '../shared/planetaryMath'
 import type { EvidenceCategory, ScientificEvidenceRecord } from '../shared/scientificEvidence'
 
 export type TerrainProductInfo = {
@@ -393,9 +406,36 @@ export type RouteClassification =
   | 'Not evaluated'
   | 'Requires additional observation'
 
+export type SourceConventionProvenanceOut = {
+  authority: string
+  document_url_or_id: string
+  verification_method: 'authoritative_label_inspection' | 'crs_wkt_verified' | 'owner_approved_disambiguation'
+  verified_by: string
+  verified_at_utc: string
+}
+
+export type CoordinateConventionSummary = {
+  request_default_latitude_type?: 'planetocentric' | 'planetodetic' | null
+  waypoint_source_conventions: Array<'planetocentric' | 'planetodetic' | 'unspecified_legacy'>
+  waypoint_conversion_applied: Array<'planetodetic_to_planetocentric_surface_v1' | null>
+  mixed_input_conventions: boolean
+  canonical_calculation_frame: 'planetocentric_mars2000' | 'unverified_legacy'
+  normalized_once: boolean
+  normalization_warning?: string | null
+  convention_declaration_status: 'explicitly_declared' | 'unspecified_legacy'
+  source_convention_provenance?: SourceConventionProvenanceOut | null
+  source_convention_independently_verified: boolean
+}
+
 export type RouteEvaluateInput = {
   route_name: string
-  waypoints: Array<{ label: string; lat_deg: number; lon_deg: number }>
+  waypoints: Array<{
+    label: string
+    lat_deg: number
+    lon_deg: number
+    latitude_type?: LatitudeConventionLiteral | null
+  }>
+  latitude_type?: LatitudeConventionLiteral | null
   dtm_item_id?: string | null
   dtm_collection?: 'hirise_dtm' | 'ctx_dtm' | 'mro_hirise_socet_dtms' | 'mro_ctx_controlled_usgs_dtms'
   auto_discover_dtm?: boolean
@@ -411,7 +451,12 @@ export type LegEvaluation = {
   from_label: string
   to_label: string
   distance_m: number
-  initial_bearing_deg: number
+  initial_bearing_deg: number | null
+  calculation_method?: GeodesicMethod
+  bearing_status?: BearingStatus
+  converged?: boolean
+  fallback_used?: boolean
+  iterations?: number | null
   requested_samples: number
   in_bounds_samples: number
   valid_samples: number
@@ -537,6 +582,11 @@ export type RouteEvaluationResult = {
   measured_terrain_effort_index?: number | null
   evidence_basis?: EvidenceCategory
   scientific_records?: ScientificEvidenceRecord[]
+  distance_verified_convention?: boolean
+  convention_declaration_status?: 'explicitly_declared' | 'unspecified_legacy'
+  source_convention_provenance?: SourceConventionProvenanceOut | null
+  source_convention_independently_verified?: boolean
+  coordinate_convention_summary?: CoordinateConventionSummary | null
 }
 
 export interface GeologyIdentifyResult {
@@ -697,14 +747,33 @@ export interface MarsSolCurveResult {
   provenance: ScientificEvidenceRecord
 }
 
+type Mars24CoordinateInput =
+  | PlanetocentricCoord
+  | PlanetodeticCoord
+  | CesiumRenderingCoord
+  | TerrainCrsCoord
+  | UnknownCoord
+
 export async function fetchMarsEphemeris(
-  params: { timestampUtc?: string; lonDeg?: number; latDeg?: number } = {},
+  params: {
+    timestampUtc?: string
+    coordinate?: Mars24CoordinateInput
+    lonDeg?: number
+    latDeg?: number
+  } = {},
   signal?: AbortSignal,
 ): Promise<MarsEphemerisResult> {
   const query = new URLSearchParams()
   if (params.timestampUtc) query.set('timestamp', params.timestampUtc)
-  if (params.lonDeg !== undefined) query.set('lon_deg', String(params.lonDeg))
-  if (params.latDeg !== undefined) query.set('lat_deg', String(params.latDeg))
+  if (params.coordinate !== undefined) {
+    const odetic = preparePlanetodeticForMars24(params.coordinate)
+    query.set('lon_deg', String(odetic.lonDeg))
+    query.set('lat_deg', String(odetic.latDeg))
+  } else if (params.lonDeg !== undefined || params.latDeg !== undefined) {
+    throw new UnverifiedCoordinateConventionError(
+      'Mars24 rejects untagged latDeg/lonDeg; pass a verified PlanetocentricCoord or PlanetodeticCoord.',
+    )
+  }
   const qs = query.toString()
   return apiFetchJson<MarsEphemerisResult>(qs ? `/api/v1/environment/ephemeris?${qs}` : '/api/v1/environment/ephemeris', { signal })
 }
@@ -712,16 +781,23 @@ export async function fetchMarsEphemeris(
 export async function fetchMarsSolCurve(
   params: {
     timestampUtc?: string
-    lonDeg: number
-    latDeg: number
+    coordinate?: Mars24CoordinateInput
+    lonDeg?: number
+    latDeg?: number
     samples?: number
     mode?: SolCurveMode
   },
   signal?: AbortSignal,
 ): Promise<MarsSolCurveResult> {
+  if (params.coordinate === undefined) {
+    throw new UnverifiedCoordinateConventionError(
+      'Mars24 sol curve requires a verified PlanetocentricCoord or PlanetodeticCoord; untagged latDeg/lonDeg rejected.',
+    )
+  }
+  const odetic = preparePlanetodeticForMars24(params.coordinate)
   const query = new URLSearchParams({
-    lon_deg: String(params.lonDeg),
-    lat_deg: String(params.latDeg),
+    lon_deg: String(odetic.lonDeg),
+    lat_deg: String(odetic.latDeg),
     samples: String(params.samples ?? 49),
     mode: params.mode ?? 'local_sol',
   })
@@ -729,6 +805,49 @@ export async function fetchMarsSolCurve(
   return apiFetchJson<MarsSolCurveResult>(`/api/v1/environment/ephemeris/sol-curve?${query.toString()}`, {
     signal,
     timeoutMs: 30_000,
+  })
+}
+
+export interface EarthMarsGeometryResult {
+  epoch_utc: string
+  epoch_mode: 'default_server_utc' | 'explicit_utc'
+  observer_center: '500@399'
+  target_body: '499'
+  geometry_frame: 'geocentric'
+  reference_description: string
+  distance_au: number
+  distance_km: number
+  range_rate_km_s: number
+  one_way_light_time_min: number
+  one_way_light_time_s: number
+  round_trip_light_time_min_symmetric_approx: number
+  round_trip_note: string
+  time_scale_note: string
+  eop_coverage: string | null
+  constants_used: { au_km: number; c_km_s: number }
+  source_metadata: ScientificSourceMetadata
+  provenance: ScientificEvidenceRecord
+}
+
+const HORIZONS_STATUS_MESSAGES: Record<number, string> = {
+  422: 'Timestamp must be valid ISO-8601 with timezone inside MARSIGHT policy window [1600-01-02T00:00:00Z, 2599-12-31T22:00:00Z].',
+  429: 'Rate limit reached for JPL Horizons Earth–Mars geometry. Wait briefly before retrying.',
+  503: 'JPL Horizons Earth–Mars geometry is temporarily unavailable or failed validation.',
+  504: 'The JPL Horizons upstream request timed out. Wait a moment and retry.',
+}
+
+export async function fetchEarthMarsGeometry(
+  params: { timestampUtc?: string } = {},
+  signal?: AbortSignal,
+): Promise<EarthMarsGeometryResult> {
+  const query = new URLSearchParams()
+  if (params.timestampUtc?.trim()) query.set('timestamp_utc', params.timestampUtc.trim())
+  const qs = query.toString()
+  return apiFetchJson<EarthMarsGeometryResult>(qs ? `/api/v1/environment/earth-mars?${qs}` : '/api/v1/environment/earth-mars', {
+    signal,
+    timeoutMs: 20_000,
+    statusMessages: HORIZONS_STATUS_MESSAGES,
+    networkErrorMessage: 'The MARSIGHT API is currently unavailable. JPL Horizons Earth–Mars geometry cannot be reached.',
   })
 }
 
@@ -751,6 +870,11 @@ export type RouteComparisonRow = {
   resolution_m?: number | null
   overview_factor_used?: number | null
   tradeoff_notes: string[]
+  distance_verified_convention?: boolean
+  convention_declaration_status?: 'explicitly_declared' | 'unspecified_legacy'
+  source_convention_provenance?: SourceConventionProvenanceOut | null
+  source_convention_independently_verified?: boolean
+  coordinate_convention_summary?: CoordinateConventionSummary | null
 }
 
 export type RouteComparisonResult = {

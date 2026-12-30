@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { MARS_REGIONS } from '../shared/marsRegions.ts'
+import { createPlanetocentricCoord, createPlanetodeticCoord } from '../shared/planetaryMath.ts'
+import { DISTANCE_UNAVAILABLE_UNVERIFIED_MSG } from './scienceTargetIntelligence.ts'
 import {
   buildMissionBriefingJson,
   buildUnifiedMissionContext,
@@ -487,27 +489,46 @@ test('P3-P0.3 briefing separates active route targets, focused inspector target,
     generatedAt: fixedTs,
   })
 
-  // Active route targets exclude Butler; selected_science_target marks in_active_route=false
+  // Active route targets exclude Butler; untagged coordinates fail closed without route-distance or membership claims
   assert.equal(ctx.selected_targets.some((t) => t.id === 'jez-butler-site'), false)
   assert.equal(ctx.selected_science_target?.id, 'jez-butler-site')
-  assert.equal(ctx.selected_science_target?.in_active_route, false)
+  assert.equal(ctx.selected_science_target?.in_active_route, null)
+  assert.equal(ctx.selected_science_target?.distance_to_route_m, null)
+  assert.equal(ctx.selected_science_target?.distance_status, 'unavailable_unverified_convention')
+  assert.equal(ctx.selected_science_target?.distance_unavailable_reason, DISTANCE_UNAVAILABLE_UNVERIFIED_MSG)
   assert.equal(ctx.selected_science_target?.date_verified, false)
-  assert.ok((ctx.selected_science_target?.distance_to_route_m ?? 0) > 1000)
 
-  // Nearby reference targets include Butler & Belva only, never active route waypoints
+  // Untagged waypoints fail closed in geodesic_summary instead of running legacy planetodetic assumption
+  assert.equal(ctx.geodesic_summary.status, 'unavailable_unverified_convention')
+  assert.equal(ctx.geodesic_summary.unavailable_reason, DISTANCE_UNAVAILABLE_UNVERIFIED_MSG)
+  assert.equal(ctx.geodesic_summary.total_distance_m, null)
+  assert.equal(ctx.geodesic_summary.direct_distance_m, null)
+  assert.equal(ctx.geodesic_summary.tortuosity_ratio, null)
+  assert.equal(ctx.geodesic_summary.leg_count, 0)
+
+  // Nearby reference targets include Butler & Belva only, never active route waypoints, and fail closed on untagged distances
   const nearbyIds = ctx.nearby_reference_targets.map((t) => t.id)
   assert.equal(nearbyIds.includes('jez-butler-site'), true)
   assert.equal(nearbyIds.includes('jez-belva-scarp'), true)
   assert.equal(nearbyIds.includes('jez-three-forks'), false)
+  for (const nearby of ctx.nearby_reference_targets) {
+    assert.equal(nearby.distance_to_route_m, null)
+    assert.equal(nearby.nearest_waypoint_label, null)
+    assert.equal(nearby.distance_status, 'unavailable_unverified_convention')
+    assert.equal(nearby.distance_unavailable_reason, DISTANCE_UNAVAILABLE_UNVERIFIED_MSG)
+  }
 
-  // Markdown preserves explicit separation sections and determinism
+  // Markdown preserves explicit separation sections, unavailable disclosures, and determinism
   const md1 = formatMissionBriefingMarkdown(ctx, { environmentProfile: MARS_REGIONS.jezero.environmentProfile })
   const md2 = formatMissionBriefingMarkdown(ctx, { environmentProfile: MARS_REGIONS.jezero.environmentProfile })
   assert.equal(md1, md2)
   assert.match(md1, /### Active Route Targets/)
   assert.match(md1, /### Selected Science Target \(Inspector Focus — Not an active waypoint unless listed above\)/)
   assert.match(md1, /### Nearby Reference Targets \(NOT in active route\)/)
-  assert.match(md1, /Reference only \(NOT a waypoint\)/)
+  assert.ok(md1.includes(`Status vs Route: ${DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}`))
+  assert.ok(md1.includes(`Geodesic Distance: ${DISTANCE_UNAVAILABLE_UNVERIFIED_MSG}`))
+  assert.equal(md1.includes('Reference only (NOT a waypoint)'), false)
+  assert.equal(md1.includes('Total Vincenty Geodesic Distance:'), false)
   assert.match(md1, /External Literature References:/)
 
   // Cross-region selectedScienceTarget is ignored cleanly
@@ -521,6 +542,117 @@ test('P3-P0.3 briefing separates active route targets, focused inspector target,
     generatedAt: fixedTs,
   })
   assert.equal(crossRegion.selected_science_target, null)
+  assert.equal(crossRegion.geodesic_summary.status, 'unavailable_no_waypoints')
+  assert.equal(crossRegion.geodesic_summary.total_distance_m, null)
+})
+
+test('H-3 verified Planetocentric/Planetodetic coordinates still produce numeric briefing route distances', () => {
+  const baseButler = MARS_REGIONS.jezero.scienceTargets.find((t) => t.id === 'jez-butler-site')
+  const baseBelva = MARS_REGIONS.jezero.scienceTargets.find((t) => t.id === 'jez-belva-scarp')
+  const baseThreeForks = MARS_REGIONS.jezero.scienceTargets.find((t) => t.id === 'jez-three-forks')
+
+  const verifiedWaypoints = JEZERO_ROUTE_B_WP.map((wp, idx) => ({
+    ...wp,
+    coordinate:
+      idx === 1
+        ? createPlanetodeticCoord({ latDeg: wp.latDeg, lonDeg: wp.lonDeg, sourceId: `wp-${idx}` })
+        : createPlanetocentricCoord({ latDeg: wp.latDeg, lonDeg: wp.lonDeg, sourceId: `wp-${idx}` }),
+  }))
+  const verifiedButler = {
+    ...baseButler,
+    coordinate: createPlanetocentricCoord({
+      latDeg: baseButler.latDeg,
+      lonDeg: baseButler.lonDeg,
+      sourceId: baseButler.id,
+    }),
+  }
+  const verifiedBelva = {
+    ...baseBelva,
+    coordinate: createPlanetodeticCoord({
+      latDeg: baseBelva.latDeg,
+      lonDeg: baseBelva.lonDeg,
+      sourceId: baseBelva.id,
+    }),
+  }
+  const verifiedThreeForks = {
+    ...baseThreeForks,
+    coordinate: createPlanetocentricCoord({
+      latDeg: baseThreeForks.latDeg,
+      lonDeg: baseThreeForks.lonDeg,
+      sourceId: baseThreeForks.id,
+    }),
+  }
+  const verifiedRegion = {
+    ...MARS_REGIONS.jezero,
+    scienceTargets: MARS_REGIONS.jezero.scienceTargets.map((t) => {
+      if (t.id === verifiedButler.id) return verifiedButler
+      if (t.id === verifiedBelva.id) return verifiedBelva
+      if (t.id === verifiedThreeForks.id) return verifiedThreeForks
+      return t
+    }),
+  }
+
+  const fixedTs = '2026-12-24T09:05:00.000Z'
+  const ctx = buildUnifiedMissionContext({
+    region: verifiedRegion,
+    waypoints: verifiedWaypoints,
+    selectedScienceTarget: verifiedButler,
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: null,
+    generatedAt: fixedTs,
+  })
+
+  assert.equal(ctx.selected_science_target?.distance_status, 'ok')
+  assert.equal(ctx.selected_science_target?.distance_unavailable_reason, null)
+  assert.equal(ctx.selected_science_target?.in_active_route, false)
+  assert.ok((ctx.selected_science_target?.distance_to_route_m ?? 0) > 1000)
+
+  assert.equal(ctx.geodesic_summary.status, 'ok')
+  assert.equal(ctx.geodesic_summary.unavailable_reason, null)
+  assert.equal(ctx.geodesic_summary.leg_count, 2)
+  assert.ok((ctx.geodesic_summary.total_distance_m ?? 0) > 5000)
+  assert.ok((ctx.geodesic_summary.direct_distance_m ?? 0) > 4000)
+  assert.ok((ctx.geodesic_summary.tortuosity_ratio ?? 0) >= 1)
+
+  const belvaNearby = ctx.nearby_reference_targets.find((t) => t.id === verifiedBelva.id)
+  assert.equal(belvaNearby?.distance_status, 'ok')
+  assert.ok((belvaNearby?.distance_to_route_m ?? 0) > 0)
+  assert.ok(typeof belvaNearby?.nearest_waypoint_label === 'string' && belvaNearby.nearest_waypoint_label.length > 0)
+
+  const md = formatMissionBriefingMarkdown(ctx, { environmentProfile: verifiedRegion.environmentProfile })
+  assert.match(md, /Reference only \(NOT a waypoint\) · \d+\.\d{2} km from route/)
+  assert.match(md, /Total Vincenty Geodesic Distance: \d+\.\d{2} km/)
+
+  // Linked verified target reports in_active_route === true and 0 m distance
+  const linkedCtx = buildUnifiedMissionContext({
+    region: verifiedRegion,
+    waypoints: verifiedWaypoints,
+    selectedScienceTarget: verifiedThreeForks,
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: null,
+    generatedAt: fixedTs,
+  })
+  assert.equal(linkedCtx.selected_science_target?.distance_status, 'ok')
+  assert.equal(linkedCtx.selected_science_target?.in_active_route, true)
+  assert.equal(linkedCtx.selected_science_target?.distance_to_route_m, 0)
+  assert.match(formatMissionBriefingMarkdown(linkedCtx), /Status vs Route: Linked to active route/)
+
+  // Verified target with empty waypoints reports unavailable_no_waypoints (not unverified convention)
+  const noWpCtx = buildUnifiedMissionContext({
+    region: verifiedRegion,
+    waypoints: [],
+    selectedScienceTarget: verifiedButler,
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: null,
+    generatedAt: fixedTs,
+  })
+  assert.equal(noWpCtx.selected_science_target?.distance_status, 'unavailable_no_waypoints')
+  assert.equal(noWpCtx.selected_science_target?.in_active_route, null)
+  assert.equal(noWpCtx.selected_science_target?.distance_to_route_m, null)
+  assert.match(formatMissionBriefingMarkdown(noWpCtx), /— no active route/)
 })
 
 test('P3-P0.4 briefing integrates sol-curve summary, truncation disclosure, and orthogonal environmental provenance', () => {
@@ -647,4 +779,145 @@ test('P3-P0.4 briefing integrates sol-curve summary, truncation disclosure, and 
   })
   assert.equal(modeStaleCtx.sol_curve_status, 'stale')
   assert.match(formatMissionBriefingMarkdown(modeStaleCtx), /SOL CURVE STATUS WARNING: STALE/)
+})
+
+test('H-3a briefing strips unverified EVA distance/duration assumptions while preserving planning params and verified evaluations', () => {
+  const fixedTs = '2026-12-29T19:00:00.000Z'
+  const unverifiedCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: JEZERO_ROUTE_B_WP,
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: null,
+    evaAssumptions: {
+      speedKmh: 1.8,
+      shiftHours: 6,
+      reservePct: 25,
+      slopeConcernDeg: 15,
+      distanceKm: 5.65,
+      rawHours: 3.14,
+      effectiveHours: 3.92,
+      solsRequired: 1,
+    },
+    generatedAt: fixedTs,
+  })
+  assert.equal(unverifiedCtx.eva_assumptions?.speedKmh, 1.8)
+  assert.equal(unverifiedCtx.eva_assumptions?.shiftHours, 6)
+  assert.equal(unverifiedCtx.eva_assumptions?.reservePct, 25)
+  assert.equal(unverifiedCtx.eva_assumptions?.slopeConcernDeg, 15)
+  assert.equal(unverifiedCtx.eva_assumptions?.distanceKm, undefined)
+  assert.equal(unverifiedCtx.eva_assumptions?.rawHours, undefined)
+  assert.equal(unverifiedCtx.eva_assumptions?.effectiveHours, undefined)
+  assert.equal(unverifiedCtx.eva_assumptions?.solsRequired, undefined)
+
+  const unverifiedMd = formatMissionBriefingMarkdown(unverifiedCtx)
+  assert.equal(unverifiedMd.includes('Estimated Traverse Duration: 3.92 h'), false)
+  assert.match(unverifiedMd, /Estimated Traverse Duration: Unavailable — Distance unavailable — coordinate convention unverified/)
+
+  // Legacy route evaluation with distance_verified_convention=false must also strip distance-based EVA fields
+  const legacyEvalCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: JEZERO_ROUTE_B_WP,
+    routeEvaluation: { ...SAMPLE_ROUTE_EVAL, distance_verified_convention: false },
+    routeEvaluationRegionId: 'jezero',
+    routeEvaluationWaypointKey: computeWaypointKey(JEZERO_ROUTE_B_WP),
+    geologyResult: null,
+    ephemResult: null,
+    evaAssumptions: {
+      speedKmh: 1.8,
+      shiftHours: 6,
+      reservePct: 25,
+      slopeConcernDeg: 15,
+      distanceKm: 5.65,
+      rawHours: 3.14,
+      effectiveHours: 3.92,
+      solsRequired: 1,
+    },
+    generatedAt: fixedTs,
+  })
+  assert.equal(legacyEvalCtx.eva_assumptions?.distanceKm, undefined)
+  assert.equal(legacyEvalCtx.eva_assumptions?.effectiveHours, undefined)
+
+  // Verified route evaluation with complete correspondence metadata preserves recomputed EVA distance/duration fields
+  const verifiedEvalCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: JEZERO_ROUTE_B_WP,
+    routeEvaluation: { ...SAMPLE_ROUTE_EVAL, distance_verified_convention: true },
+    routeEvaluationRegionId: 'jezero',
+    routeEvaluationWaypointKey: computeWaypointKey(JEZERO_ROUTE_B_WP),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
+    geologyResult: null,
+    ephemResult: null,
+    evaAssumptions: {
+      speedKmh: 1.8,
+      shiftHours: 6,
+      reservePct: 25,
+      slopeConcernDeg: 15,
+      // Caller-injected bogus values MUST be ignored and recomputed from routeEvaluation
+      distanceKm: 999.9,
+      rawHours: 555.5,
+      effectiveHours: 777.7,
+      solsRequired: 99,
+    },
+    generatedAt: fixedTs,
+  })
+  assert.ok(Math.abs((verifiedEvalCtx.eva_assumptions?.distanceKm ?? 0) - 5.6464) < 1e-6)
+  assert.equal(verifiedEvalCtx.eva_assumptions?.effectiveHours, 3.92)
+  assert.equal(verifiedEvalCtx.eva_assumptions?.solsRequired, 1)
+  assert.match(formatMissionBriefingMarkdown(verifiedEvalCtx), /Estimated Traverse Duration: 3\.92 h \(1 EVA sol\(s\)\)/)
+
+  // F4a: C5_OMITTED_META_LEAKED_EFFECTIVE_HOURS closed — omitted metadata strips injected EVA fields
+  const omittedMetaCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: JEZERO_ROUTE_B_WP,
+    routeEvaluation: { ...SAMPLE_ROUTE_EVAL, distance_verified_convention: true },
+    geologyResult: null,
+    ephemResult: null,
+    evaAssumptions: {
+      speedKmh: 1.8,
+      shiftHours: 6,
+      reservePct: 25,
+      slopeConcernDeg: 15,
+      distanceKm: 9.999,
+      rawHours: 5.55,
+      effectiveHours: 7.77,
+      solsRequired: 2,
+    },
+    generatedAt: fixedTs,
+  })
+  assert.equal(omittedMetaCtx.eva_assumptions?.distanceKm, undefined)
+  assert.equal(omittedMetaCtx.eva_assumptions?.effectiveHours, undefined)
+  assert.equal(omittedMetaCtx.eva_assumptions?.solsRequired, undefined)
+  assert.equal(formatMissionBriefingMarkdown(omittedMetaCtx).includes('7.77 h'), false)
+
+  // F4b: C5_GEODESIC_OK_SHORT_CIRCUIT_EFFECTIVE_HOURS closed — verified waypoints without eligible eval strip injected EVA fields
+  const verifiedWps = JEZERO_ROUTE_B_WP.map((wp) => ({
+    ...wp,
+    coordinate: createPlanetocentricCoord({ latDeg: wp.latDeg, lonDeg: wp.lonDeg, sourceId: wp.targetId }),
+  }))
+  const shortCircuitCtx = buildUnifiedMissionContext({
+    region: MARS_REGIONS.jezero,
+    waypoints: verifiedWps,
+    routeEvaluation: null,
+    geologyResult: null,
+    ephemResult: null,
+    evaAssumptions: {
+      speedKmh: 1.8,
+      shiftHours: 6,
+      reservePct: 25,
+      slopeConcernDeg: 15,
+      distanceKm: 999.9,
+      rawHours: 555.5,
+      effectiveHours: 555.5,
+      solsRequired: 99,
+    },
+    generatedAt: fixedTs,
+  })
+  assert.equal(shortCircuitCtx.geodesic_summary.status, 'ok')
+  assert.equal(shortCircuitCtx.eva_assumptions?.distanceKm, undefined)
+  assert.equal(shortCircuitCtx.eva_assumptions?.effectiveHours, undefined)
+  assert.equal(shortCircuitCtx.eva_assumptions?.solsRequired, undefined)
+  assert.equal(formatMissionBriefingMarkdown(shortCircuitCtx).includes('555.5'), false)
+  assert.equal(shortCircuitCtx.eva_assumptions?.speedKmh, 1.8)
 })

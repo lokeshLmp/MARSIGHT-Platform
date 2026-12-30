@@ -1,14 +1,16 @@
 import type { MarsRegionId } from '../shared/marsRegions'
-import { computeWaypointKey } from './missionBriefing.ts'
+import {
+  computeCanonicalWaypointKey,
+  isEvaluationScopedToContext,
+  type WaypointIdentityInput,
+} from './missionState.ts'
 import type { LegEvaluation, RouteEvaluationResult } from './terrainApi'
 
 export type SampleCoverageState = 'valid' | 'nodata' | 'out_of_coverage'
 export type RouteOverlayStatus = 'empty' | 'unevaluated' | 'evaluated' | 'stale' | 'error'
 
-export interface CoverageWaypointInput {
+export type CoverageWaypointInput = Omit<WaypointIdentityInput, 'label'> & {
   label?: string
-  latDeg: number
-  lonDeg: number
 }
 
 export interface RouteCoverageSamplePoint {
@@ -124,8 +126,10 @@ export interface RouteCoverageOverlayInput {
   routeEvaluation: RouteEvaluationResult | null
   routeEvaluationError?: string | null
   activeRegionId?: MarsRegionId | null
-  routeEvaluationRegionId?: MarsRegionId | null
+  routeEvaluationRegionId?: string | null
   routeEvaluationWaypointKey?: string | null
+  routeEvaluationDtmKey?: string | null
+  activeDtmKey?: string | null
 }
 
 export interface RouteCoverageOverlayModel {
@@ -283,9 +287,6 @@ export function buildRouteCoverageOverlay(
   input: RouteCoverageOverlayInput,
 ): RouteCoverageOverlayModel {
   const { waypoints, routeEvaluation, routeEvaluationError } = input
-  const currentWaypointKey = computeWaypointKey(
-    waypoints.map((w) => ({ label: w.label ?? '', latDeg: w.latDeg, lonDeg: w.lonDeg })),
-  )
 
   if (waypoints.length === 0 && !routeEvaluation && !routeEvaluationError) {
     return {
@@ -298,30 +299,83 @@ export function buildRouteCoverageOverlay(
     }
   }
 
-  const regionMismatch = Boolean(
-    routeEvaluation &&
-      input.activeRegionId &&
-      input.routeEvaluationRegionId &&
-      input.routeEvaluationRegionId !== input.activeRegionId,
-  )
-  const waypointMismatch = Boolean(
-    routeEvaluation &&
-      input.routeEvaluationWaypointKey != null &&
-      input.routeEvaluationWaypointKey !== currentWaypointKey,
-  )
+  let currentWaypointKey: string | null = null
+  try {
+    currentWaypointKey = computeCanonicalWaypointKey(
+      waypoints.map((w) => (w.label !== undefined ? (w as WaypointIdentityInput) : { ...w, label: '' })),
+    )
+  } catch {
+    currentWaypointKey = null
+  }
 
-  if (regionMismatch || waypointMismatch) {
-    return {
-      status: 'stale',
-      spans: buildBaselineSpans(waypoints, 'stale'),
-      gapMarkers: [],
-      transitionMarkers: [],
-      summary: emptySummary(
-        regionMismatch
+  if (routeEvaluation) {
+    const evalRegionId =
+      typeof input.routeEvaluationRegionId === 'string' && input.routeEvaluationRegionId.trim().length > 0
+        ? input.routeEvaluationRegionId
+        : null
+    const activeRegionId =
+      typeof input.activeRegionId === 'string' && input.activeRegionId.trim().length > 0
+        ? input.activeRegionId
+        : null
+    const evalWaypointKey =
+      typeof input.routeEvaluationWaypointKey === 'string' && input.routeEvaluationWaypointKey.trim().length > 0
+        ? input.routeEvaluationWaypointKey
+        : null
+    const evalDtmKey =
+      typeof input.routeEvaluationDtmKey === 'string' && input.routeEvaluationDtmKey.trim().length > 0
+        ? input.routeEvaluationDtmKey
+        : null
+    const activeDtmKey =
+      typeof input.activeDtmKey === 'string' && input.activeDtmKey.trim().length > 0
+        ? input.activeDtmKey
+        : null
+
+    const hasCompleteMeta =
+      evalRegionId !== null &&
+      activeRegionId !== null &&
+      evalWaypointKey !== null &&
+      currentWaypointKey !== null &&
+      currentWaypointKey.length > 0 &&
+      evalDtmKey !== null &&
+      activeDtmKey !== null
+
+    const isScoped =
+      evalRegionId !== null &&
+      activeRegionId !== null &&
+      evalWaypointKey !== null &&
+      currentWaypointKey !== null &&
+      currentWaypointKey.length > 0 &&
+      evalDtmKey !== null &&
+      activeDtmKey !== null &&
+      isEvaluationScopedToContext(
+        { regionId: evalRegionId, dtmKey: evalDtmKey, waypointKey: evalWaypointKey },
+        activeRegionId,
+        activeDtmKey,
+        currentWaypointKey,
+      )
+
+    if (!isScoped) {
+      const regionMismatch = evalRegionId !== null && activeRegionId !== null && evalRegionId !== activeRegionId
+      const dtmMismatch = evalDtmKey !== null && activeDtmKey !== null && evalDtmKey !== activeDtmKey
+      const waypointMismatch =
+        evalWaypointKey !== null && currentWaypointKey !== null && evalWaypointKey !== currentWaypointKey
+      const message = !hasCompleteMeta
+        ? 'Stale evaluation hidden: required region, waypoint, or DTM correspondence metadata is missing.'
+        : regionMismatch
           ? 'Stale evaluation hidden: active region changed since this route was evaluated.'
-          : 'Stale evaluation hidden: route waypoints changed since this route was evaluated.',
-      ),
-      disclaimers: ROUTE_COVERAGE_DISCLAIMERS,
+          : dtmMismatch
+            ? 'Stale evaluation hidden: active DTM selection changed since this route was evaluated.'
+            : waypointMismatch
+              ? 'Stale evaluation hidden: route waypoints changed since this route was evaluated.'
+              : 'Stale evaluation hidden: route evaluation correspondence could not be verified.'
+      return {
+        status: 'stale',
+        spans: buildBaselineSpans(waypoints, 'stale'),
+        gapMarkers: [],
+        transitionMarkers: [],
+        summary: emptySummary(message),
+        disclaimers: ROUTE_COVERAGE_DISCLAIMERS,
+      }
     }
   }
 

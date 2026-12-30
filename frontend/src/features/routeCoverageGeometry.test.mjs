@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { createPlanetocentricCoord, createPlanetodeticCoord } from '../shared/planetaryMath.ts'
+import { computeCanonicalWaypointKey } from './missionState.ts'
 import { computeWaypointKey } from './missionBriefing.ts'
 import {
   buildRouteCoverageOverlay,
@@ -128,6 +131,8 @@ test('all-valid route emits a single merged valid span with zero gap or transiti
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.equal(model.status, 'evaluated')
@@ -163,6 +168,8 @@ test('valid -> nodata -> valid splits spans cleanly and emits an isolated NoData
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.deepEqual(
@@ -198,6 +205,8 @@ test('valid -> out_of_coverage -> valid and consecutive invalid samples keep pri
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   // Intervals: (v,n)=nodata, (n,oob)=oob, (oob,oob)=oob, (oob,v)=oob, (v,v)=valid
@@ -238,6 +247,8 @@ test('isolated single-sample OOB endpoint and 100% STAC footprint with NoData re
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.equal(model.summary.perLegFootprintFractions[0].footprintFraction, 1.0)
@@ -320,6 +331,8 @@ test('mixed DTM products, transition to None, STAC truncation, and 2-COG cap ski
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.equal(model.transitionMarkers.length, 2)
@@ -358,6 +371,8 @@ test('empty, unevaluated, failed, stale waypoint edit, and region switch never s
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(wp),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   assert.equal(staleWp.status, 'stale')
   assert.ok(staleWp.spans.every((s) => s.state === 'unevaluated'))
@@ -370,6 +385,8 @@ test('empty, unevaluated, failed, stale waypoint edit, and region switch never s
     activeRegionId: 'gale',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(wp),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   assert.equal(staleRegion.status, 'stale')
   assert.ok(staleRegion.spans.every((s) => s.state === 'unevaluated'))
@@ -393,6 +410,8 @@ test('antimeridian crossing splits spans safely without global chords or losing 
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   for (const span of model.spans) {
@@ -423,6 +442,8 @@ test('antimeridian splitAtAntimeridian flag is symmetric on both spans across ±
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.equal(model.spans.length, 2)
@@ -448,6 +469,8 @@ test('P2-A failed re-evaluation never retains stale valid overlay even if prior 
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: wpKey,
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   assert.equal(okModel.status, 'evaluated')
   assert.equal(okModel.spans[0].state, 'valid')
@@ -460,6 +483,8 @@ test('P2-A failed re-evaluation never retains stale valid overlay even if prior 
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: wpKey,
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   assert.equal(failedWithOldObj.status, 'error')
   assert.ok(failedWithOldObj.spans.every((s) => s.state === 'unevaluated'))
@@ -475,6 +500,8 @@ test('P2-A failed re-evaluation never retains stale valid overlay even if prior 
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: wpKey,
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   assert.equal(retryOk.status, 'evaluated')
   assert.equal(retryOk.spans[0].state, 'valid')
@@ -487,6 +514,8 @@ test('P2-A failed re-evaluation never retains stale valid overlay even if prior 
     activeRegionId: 'gale',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: wpKey,
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   assert.equal(regionMismatchWithErr.status, 'stale')
   assert.ok(regionMismatchWithErr.spans.every((s) => s.state === 'unevaluated'))
@@ -523,6 +552,8 @@ test('consecutive DTM transitions HiRISE -> None -> CTX and >6 isolated gap mark
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(waypoints),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.equal(model.transitionMarkers.length, 2)
@@ -559,6 +590,8 @@ test('max-size route (19 legs x 96 samples), immutability, determinism, and miss
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(frozenWp),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
   const m2 = buildRouteCoverageOverlay({
     waypoints: frozenWp,
@@ -566,6 +599,8 @@ test('max-size route (19 legs x 96 samples), immutability, determinism, and miss
     activeRegionId: 'jezero',
     routeEvaluationRegionId: 'jezero',
     routeEvaluationWaypointKey: computeWaypointKey(frozenWp),
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
   })
 
   assert.equal(JSON.stringify(frozenEv), before)
@@ -573,4 +608,85 @@ test('max-size route (19 legs x 96 samples), immutability, determinism, and miss
   assert.equal(m1.summary.requestedSamples, 19 * 96)
   assert.ok(m1.spans.length > 19)
   assert.equal(m1.summary.gapMarkerCount, m1.summary.nodataSamples)
+})
+
+test('G4A-QA-01/02 canonical waypoint parity, mutation invalidation, and fail-closed region/DTM/key metadata', () => {
+  const ocA = createPlanetocentricCoord({ latDeg: 18.444601, lonDeg: 77.450901, sourceId: 'src-a' })
+  const odA = createPlanetodeticCoord({ latDeg: 18.444601, lonDeg: 77.450901, sourceId: 'src-a' })
+  const liveWaypoints = [
+    { id: 'wp-1', label: 'Three Forks', latDeg: 18.444601, lonDeg: 77.450901, targetId: 'jez-three-forks', latitudeType: 'planetocentric', coordinate: ocA },
+    { id: 'wp-2', label: 'Bright Angel', latDeg: 18.498, lonDeg: 77.402, targetId: 'jez-neretva-bright-angel', latitudeType: 'planetocentric' },
+  ]
+  const canonicalKey = computeCanonicalWaypointKey(liveWaypoints)
+  assert.equal(canonicalKey, computeWaypointKey(liveWaypoints))
+  const validEv = makeEvaluation([
+    makeLeg(1, 'Three Forks', 'Bright Angel', [makeSample(0, 18.444601, 77.450901, -2450), makeSample(100, 18.498, 77.402, -2420)]),
+  ])
+  const baseInput = {
+    waypoints: liveWaypoints,
+    routeEvaluation: validEv,
+    activeRegionId: 'jezero',
+    routeEvaluationRegionId: 'jezero',
+    routeEvaluationWaypointKey: canonicalKey,
+    routeEvaluationDtmKey: 'primary',
+    activeDtmKey: 'primary',
+  }
+
+  // Group A: fresh complete RouteWaypoint[] MUST evaluate cleanly (never falsely stale)
+  const fresh = buildRouteCoverageOverlay(baseInput)
+  assert.equal(fresh.status, 'evaluated')
+  assert.equal(fresh.spans.length, 1)
+  assert.equal(fresh.spans[0].state, 'valid')
+
+  // Group B: every identity/metadata/order mutation invalidates the overlay
+  const mutatedRoutes = [
+    [{ ...liveWaypoints[0], id: 'wp-1b' }, liveWaypoints[1]], // id
+    [{ ...liveWaypoints[0], targetId: 'jez-butler-site' }, liveWaypoints[1]], // targetId
+    [{ ...liveWaypoints[0], latitudeType: 'planetodetic' }, liveWaypoints[1]], // latitudeType
+    [{ ...liveWaypoints[0], coordinate: odA }, liveWaypoints[1]], // coordinate metadata
+    [{ ...liveWaypoints[0], latDeg: 18.444604, lonDeg: 77.450904 }, liveWaypoints[1]], // sub-0.00001° coord change
+    [...liveWaypoints, { id: 'wp-3', label: 'Extra', latDeg: 18.51, lonDeg: 77.38 }], // insertion
+    [liveWaypoints[0]], // removal
+    [liveWaypoints[1], liveWaypoints[0]], // reorder
+  ]
+  for (const mutated of mutatedRoutes) {
+    const res = buildRouteCoverageOverlay({ ...baseInput, waypoints: mutated })
+    assert.equal(res.status, 'stale')
+    assert.ok(res.spans.every((s) => s.state === 'unevaluated'))
+  }
+
+  // Group C/D/E: missing, empty, null, malformed, or mismatched region/DTM/waypoint metadata ALL fail closed
+  const failClosedCases = [
+    { ...baseInput, activeRegionId: null },
+    { ...baseInput, routeEvaluationRegionId: null },
+    { ...baseInput, routeEvaluationRegionId: '   ' },
+    { ...baseInput, activeRegionId: 'gale' },
+    { ...baseInput, routeEvaluationDtmKey: null },
+    { ...baseInput, routeEvaluationDtmKey: '' },
+    { ...baseInput, activeDtmKey: null },
+    { ...baseInput, activeDtmKey: '  ' },
+    { ...baseInput, activeDtmKey: 'DTEEC_ALT' },
+    { ...baseInput, routeEvaluationDtmKey: 'DTEEC_ALT' },
+    { ...baseInput, routeEvaluationWaypointKey: null },
+    { ...baseInput, routeEvaluationWaypointKey: '   ' },
+    { ...baseInput, routeEvaluationWaypointKey: 'not-a-canonical-key' },
+    { waypoints: liveWaypoints, routeEvaluation: validEv }, // all metadata omitted
+  ]
+  for (const bad of failClosedCases) {
+    const res = buildRouteCoverageOverlay(bad)
+    assert.equal(res.status, 'stale')
+    assert.ok(res.spans.every((s) => s.state === 'unevaluated'))
+    assert.equal(res.gapMarkers.length, 0)
+    assert.equal(res.transitionMarkers.length, 0)
+  }
+
+  // Group F: genuinely absent evaluation stays 'unevaluated' (not stale)
+  const uneval = buildRouteCoverageOverlay({ waypoints: liveWaypoints, routeEvaluation: null })
+  assert.equal(uneval.status, 'unevaluated')
+
+  // Group G: App.tsx -> MarsGlobe.tsx -> routeCoverageGeometry.ts wiring preserves DTM metadata
+  const appSrc = readFileSync(new URL('../app/App.tsx', import.meta.url), 'utf8')
+  const globeSrc = readFileSync(new URL('./MarsGlobe.tsx', import.meta.url), 'utf8')
+  assert.match(appSrc, /<MarsGlobe[\s\S]*routeEvaluationDtmKey=\{routeEvalMeta\?\.dtmKey \?\? null\}[\s\S]*activeDtmKey=\{plannerDtmKey\}/)
+  assert.match(globeSrc, /buildRouteCoverageOverlay\(\{[\s\S]*routeEvaluationDtmKey,[\s\S]*activeDtmKey,[\s\S]*\}\)/)
 })

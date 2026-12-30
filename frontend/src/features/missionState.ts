@@ -43,6 +43,18 @@ export function getBriefingDtmLine(
   selectedDtm: RegionDtmRef | null,
 ): string {
   if (evaluation && isEvaluationMatchingSelection(evaluation, selectedDtm)) {
+    const distinct = getDistinctEvaluationDtms(evaluation)
+    if (distinct.length > 1) {
+      const parts = distinct.map((d) => {
+        const sortedLegs = [...d.legs].sort((a, b) => a - b)
+        const legLabel =
+          sortedLegs.length === 1 ? `leg ${sortedLegs[0]}` : `legs ${sortedLegs.join(', ')}`
+        const ov = d.overview_factor_used > 1 ? `, ${d.overview_factor_used}× COG overview` : ''
+        const res = d.resolution_m != null ? `, ~${d.resolution_m} m posting` : ''
+        return `${d.item_id} (${d.collection}, ${legLabel}${res}${ov})`
+      })
+      return `- Evaluated DTM Sources (Multiple DTMs — ${distinct.length}): ${parts.join('; ')} — cross-DTM aggregates may not be directly comparable`
+    }
     if (evaluation.dtm_used) {
       const ov = (evaluation.dtm_used.overview_factor_used ?? 1) > 1 ? `, ${evaluation.dtm_used.overview_factor_used}× COG overview` : ''
       const res = evaluation.dtm_used.resolution_m != null ? `, ~${evaluation.dtm_used.resolution_m} m posting${ov}` : ''
@@ -342,6 +354,76 @@ export type RouteEvalScopeMeta = {
   dtmKey: string
 }
 
+import type { AnyTypedMarsCoord } from '../shared/planetaryMath.ts'
+
+export interface WaypointIdentityInput {
+  id?: string | null
+  label: string
+  latDeg: number
+  lonDeg: number
+  targetId?: string | null
+  latitudeType?: 'planetocentric' | 'planetodetic' | 'unknown' | null
+  coordinate?: AnyTypedMarsCoord | null
+}
+
+function encodeOptionalString(value: string | null | undefined): ['omitted'] | ['null'] | ['val', string] {
+  if (value === undefined) return ['omitted']
+  if (value === null) return ['null']
+  return ['val', value]
+}
+
+function encodeExactNumber(value: number): string {
+  if (!Number.isFinite(value)) return `nonfinite:${String(value)}`
+  return Object.is(value, -0) ? '0' : String(value)
+}
+
+function encodeCanonicalCoord(coord: AnyTypedMarsCoord | null | undefined): unknown {
+  if (coord === undefined) return ['omitted']
+  if (coord === null) return ['null']
+  if (coord.frame === 'raster_projected_crs') {
+    return [
+      'coord',
+      coord.frame,
+      encodeExactNumber(coord.x),
+      encodeExactNumber(coord.y),
+      coord.crsId,
+      coord.linearUnit,
+      coord.source.sourceId,
+      coord.source.verificationStatus,
+    ]
+  }
+  return [
+    'coord',
+    coord.frame,
+    encodeExactNumber(coord.latDeg),
+    encodeExactNumber(coord.lonDeg),
+    coord.source.latitudeConvention,
+    coord.source.sourceId,
+    coord.source.verificationStatus,
+  ]
+}
+
+/**
+ * Lossless, deterministic canonical route-correspondence key.
+ * Preserves exact waypoint order, IEEE-754 numeric precision (no rounding),
+ * waypoint id, targetId, latitudeType declaration, and typed coordinate metadata.
+ * Distinguishes undefined vs null vs explicit values.
+ * Note: identity key establishes correspondence only — NOT cryptographic authentication.
+ */
+export function computeCanonicalWaypointKey(waypoints: ReadonlyArray<WaypointIdentityInput>): string {
+  if (waypoints.length === 0) return ''
+  const canonical = waypoints.map((w) => [
+    encodeOptionalString(w.id),
+    w.label.trim(),
+    encodeExactNumber(w.latDeg),
+    encodeExactNumber(w.lonDeg),
+    encodeOptionalString(w.targetId),
+    encodeOptionalString(w.latitudeType),
+    encodeCanonicalCoord(w.coordinate),
+  ])
+  return `marsight-wpkey-v2:${JSON.stringify(canonical)}`
+}
+
 export type RouteComparisonScopeMeta = {
   regionId: string
   dtmKey: string
@@ -380,4 +462,170 @@ export function isComparisonScopedToContext(
 ): boolean {
   if (!meta) return false
   return meta.regionId === regionId && meta.dtmKey === dtmKey
+}
+
+export type EvaDistanceModelStatus =
+  | 'declared_convention_route_evaluation'
+  | 'unavailable_unverified_convention'
+  | 'unavailable_no_route'
+
+export interface RouteEvalEligibilityInput {
+  routeEvaluation: RouteEvaluationResult | null | undefined
+  evalMeta: Partial<RouteEvalScopeMeta> | null | undefined
+  regionId: string | null | undefined
+  dtmKey: string | null | undefined
+  waypointKey: string | null | undefined
+}
+
+/**
+ * Single authoritative fail-closed rule governing whether a route evaluation
+ * may supply EVA distance/duration assumptions.
+ * Missing, null, empty, partial, or mismatched correspondence metadata ALWAYS fails closed.
+ * `distance_verified_convention === true` represents an explicit convention declaration —
+ * NOT independent source authentication.
+ */
+export function evaluateRouteEvalEligibility(params: RouteEvalEligibilityInput): boolean {
+  const ev = params.routeEvaluation
+  const meta = params.evalMeta
+  if (!ev || typeof ev !== 'object') return false
+  if (!meta || typeof meta !== 'object') return false
+  if (!meta.regionId || !meta.dtmKey || !meta.waypointKey) return false
+  if (!params.regionId || !params.dtmKey || !params.waypointKey) return false
+  if (meta.regionId !== params.regionId) return false
+  if (meta.dtmKey !== params.dtmKey) return false
+  if (meta.waypointKey !== params.waypointKey) return false
+  if (ev.distance_verified_convention !== true) return false
+  if (typeof ev.total_distance_m !== 'number' || !Number.isFinite(ev.total_distance_m) || ev.total_distance_m <= 0) {
+    return false
+  }
+  if (
+    typeof ev.estimated_eva?.with_contingency_h !== 'number' ||
+    !Number.isFinite(ev.estimated_eva.with_contingency_h) ||
+    ev.estimated_eva.with_contingency_h <= 0
+  ) {
+    return false
+  }
+  return true
+}
+
+export interface EvaDistanceModelResult {
+  status: EvaDistanceModelStatus
+  speed: number
+  shift: number
+  reserve: number
+  slopeConcernDeg: number
+  distanceKm: number | null
+  rawHours: number | null
+  effectiveHours: number | null
+  solsRequired: number | null
+  briefingEvaAssumptions: {
+    speedKmh: number
+    shiftHours: number
+    reservePct: number
+    slopeConcernDeg: number
+    distanceKm?: number
+    rawHours?: number
+    effectiveHours?: number
+    solsRequired?: number
+  }
+}
+
+/**
+ * Derive EVA traverse estimates ONLY from a current, strictly scoped route evaluation
+ * satisfying `evaluateRouteEvalEligibility` (explicitly declared convention — NOT
+ * independent source authentication). Never accepts untagged `summarizeMarsRoute` previews.
+ */
+export function resolveEvaDistanceModel(params: {
+  waypointCount: number
+  speedKmh: string | number
+  shiftHours: string | number
+  reservePct: string | number
+  slopeConcernDeg: string | number
+  routeEvaluation: RouteEvaluationResult | null
+  evalMeta?: Partial<RouteEvalScopeMeta> | null
+  regionId?: string | null
+  dtmKey?: string | null
+  waypointKey?: string | null
+}): EvaDistanceModelResult {
+  const speed = Math.max(0.1, Math.min(20, Number(params.speedKmh) || 1.8))
+  const shift = Math.max(0.5, Math.min(16, Number(params.shiftHours) || 6.0))
+  const reserve = Math.max(0, Math.min(80, Number(params.reservePct) || 25))
+  const slopeConcernDeg = Number(params.slopeConcernDeg) || 15
+
+  const baseAssumptions = {
+    speedKmh: speed,
+    shiftHours: shift,
+    reservePct: reserve,
+    slopeConcernDeg,
+  }
+
+  if (params.waypointCount < 2) {
+    return {
+      status: 'unavailable_no_route',
+      speed,
+      shift,
+      reserve,
+      slopeConcernDeg,
+      distanceKm: null,
+      rawHours: null,
+      effectiveHours: null,
+      solsRequired: null,
+      briefingEvaAssumptions: baseAssumptions,
+    }
+  }
+
+  const eligible = evaluateRouteEvalEligibility({
+    routeEvaluation: params.routeEvaluation,
+    evalMeta: params.evalMeta,
+    regionId: params.regionId,
+    dtmKey: params.dtmKey,
+    waypointKey: params.waypointKey,
+  })
+
+  if (!eligible || !params.routeEvaluation) {
+    return {
+      status: 'unavailable_unverified_convention',
+      speed,
+      shift,
+      reserve,
+      slopeConcernDeg,
+      distanceKm: null,
+      rawHours: null,
+      effectiveHours: null,
+      solsRequired: null,
+      briefingEvaAssumptions: baseAssumptions,
+    }
+  }
+
+  const distanceKm = params.routeEvaluation.total_distance_m / 1000
+  const rawHours = distanceKm / speed
+  const effectiveHours = params.routeEvaluation.estimated_eva.with_contingency_h
+  const solsRequired = Math.max(1, Math.ceil(effectiveHours / shift))
+  return {
+    status: 'declared_convention_route_evaluation',
+    speed,
+    shift,
+    reserve,
+    slopeConcernDeg,
+    distanceKm,
+    rawHours,
+    effectiveHours,
+    solsRequired,
+    briefingEvaAssumptions: {
+      ...baseAssumptions,
+      distanceKm,
+      rawHours,
+      effectiveHours,
+      solsRequired,
+    },
+  }
+}
+
+export const FALLBACK_LEGS_PREVIEW_NOTICE =
+  'Unverified preview — coordinate convention unspecified. Distances and bearings below are NOT verified Mars geodesic measurements.'
+
+export function formatFallbackLegMethodLabel(method: 'vincenty_ellipsoid' | 'spherical_fallback'): string {
+  return method === 'vincenty_ellipsoid'
+    ? 'Unverified preview (Vincenty, convention unspecified)'
+    : 'Unverified preview (spherical fallback, convention unspecified)'
 }

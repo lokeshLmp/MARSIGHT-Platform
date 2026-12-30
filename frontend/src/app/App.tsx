@@ -23,6 +23,11 @@ import { createRequestSequence, isAbortError } from '../features/missionState'
 import { buildTargetStacBbox, createEmptySlot, toGlobeFootprintClassification } from '../features/scienceTargetIntelligence'
 import { ScienceTargetInspector, type ScienceTargetCorrelationState } from '../features/ScienceTargetInspector'
 import {
+  createUnknownCoord,
+  preparePlanetodeticForMars24,
+  UnverifiedCoordinateConventionError,
+} from '../shared/planetaryMath'
+import {
   buildCogPreviewUrl,
   fetchMarsEphemeris,
   fetchMarsSolCurve,
@@ -381,7 +386,36 @@ export function App() {
         }))
       })
 
-    void fetchMarsEphemeris({ lonDeg: target.lonDeg, latDeg: target.latDeg }, controller.signal)
+    let mars24Coord
+    try {
+      mars24Coord = preparePlanetodeticForMars24(
+        createUnknownCoord({
+          latDeg: target.latDeg,
+          lonDeg: target.lonDeg,
+          sourceId: `science_target:${target.id}`,
+          sourceCrs: target.evidence.crsNote,
+        }),
+      )
+    } catch (err) {
+      const msg =
+        err instanceof UnverifiedCoordinateConventionError
+          ? `unavailable_unverified_convention: ${err.message}`
+          : 'Mars24 coordinate convention could not be verified.'
+      setTargetCorrelation((prev) => ({
+        ...prev,
+        ephemeris: {
+          status: 'unavailable',
+          data: null,
+          error: msg,
+          targetId: target.id,
+          regionId,
+          requestSeq: seq,
+          fetchedAt: null,
+        },
+      }))
+      return
+    }
+    void fetchMarsEphemeris({ coordinate: mars24Coord }, controller.signal)
       .then((res) => {
         if (!isFresh()) return
         setTargetCorrelation((prev) => ({
@@ -435,7 +469,36 @@ export function App() {
       },
     }))
 
-    void fetchMarsSolCurve({ lonDeg: target.lonDeg, latDeg: target.latDeg, samples: 49, mode }, controller.signal)
+    let mars24Coord
+    try {
+      mars24Coord = preparePlanetodeticForMars24(
+        createUnknownCoord({
+          latDeg: target.latDeg,
+          lonDeg: target.lonDeg,
+          sourceId: `science_target:${target.id}`,
+          sourceCrs: target.evidence.crsNote,
+        }),
+      )
+    } catch (err) {
+      const msg =
+        err instanceof UnverifiedCoordinateConventionError
+          ? `unavailable_unverified_convention: ${err.message}`
+          : 'Mars24 coordinate convention could not be verified.'
+      setTargetCorrelation((prev) => ({
+        ...prev,
+        solCurve: {
+          status: 'unavailable',
+          data: null,
+          error: msg,
+          targetId: target.id,
+          regionId,
+          requestSeq: seq,
+          fetchedAt: null,
+        },
+      }))
+      return
+    }
+    void fetchMarsSolCurve({ coordinate: mars24Coord, samples: 49, mode }, controller.signal)
       .then((res) => {
         if (!isFresh()) return
         setTargetCorrelation((prev) => ({
@@ -987,6 +1050,8 @@ export function App() {
                 routeEvaluationError={routeEvaluationError}
                 routeEvaluationRegionId={routeEvalMeta?.regionId ?? null}
                 routeEvaluationWaypointKey={routeEvalMeta?.waypointKey ?? null}
+                routeEvaluationDtmKey={routeEvalMeta?.dtmKey ?? null}
+                activeDtmKey={plannerDtmKey}
                 focusTarget={focusTarget}
                 selectedCoordinate={selectedCoord}
                 onCoordinateSelect={handleGlobeCoordSelect}
@@ -1574,6 +1639,8 @@ export function App() {
               routeEvaluationError={routeEvaluationError}
               routeEvaluationRegionId={routeEvalMeta?.regionId ?? null}
               routeEvaluationWaypointKey={routeEvalMeta?.waypointKey ?? null}
+              routeEvaluationDtmKey={routeEvalMeta?.dtmKey ?? null}
+              activeDtmKey={plannerDtmKey}
               geologyResult={geologyResult}
               geologyError={geologyError}
               geologyRegionId={geologyMeta?.regionId ?? null}

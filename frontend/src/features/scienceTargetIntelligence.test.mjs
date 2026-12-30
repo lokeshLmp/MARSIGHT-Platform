@@ -3,23 +3,37 @@ import test from 'node:test'
 import { ORDERED_MARS_REGIONS, MARS_REGIONS } from '../shared/marsRegions.ts'
 import { EVIDENCE_CATEGORY_LABELS } from '../shared/scientificEvidence.ts'
 import {
+  AVAILABILITY_STATUS_LABELS,
+  FRESHNESS_CLASS_LABELS,
+  LICENSE_VERIFICATION_LABELS,
+  MARS24_LICENSE_DISCLOSURE,
+  RETRIEVAL_STATE_LABELS,
+  SCIENTIFIC_ORIGIN_LABELS,
+} from '../shared/dataMetadata.ts'
+import {
   buildTargetEvidenceRecord,
   buildTargetStacBbox,
   classifyStacProductKind,
+  computeCoordinateDistanceOutcome,
   computeDistanceToActiveRoute,
   computeDistanceToCoordinate,
   computeNearestWaypointDistance,
+  computeTargetDistanceOutcome,
   createEmptySlot,
   DEFAULT_TARGET_FILTERS,
   DEFAULT_TARGET_STAC_HALF_SPAN_DEG,
+  DISTANCE_UNAVAILABLE_UNVERIFIED_MSG,
   evaluateTargetFootprintRelations,
   filterScienceTargets,
+  formatRouteRelationshipHeader,
   isSlotFreshFor,
   matchTargetProductRefs,
   pointInGeoJsonFootprint,
   summarizeFootprintRelations,
   TARGET_CATEGORY_LABELS,
+  toGlobeFootprintClassification,
 } from './scienceTargetIntelligence.ts'
+import { createPlanetocentricCoord, createPlanetodeticCoord, createUnknownCoord } from '../shared/planetaryMath.ts'
 
 const ALL_TARGETS = ORDERED_MARS_REGIONS.flatMap((r) => r.scienceTargets)
 
@@ -532,4 +546,165 @@ test('correlation slot freshness isolates target and region switches', () => {
   assert.equal(isSlotFreshFor(fresh, 'jez-belva-scarp', 'jezero'), false)
   assert.equal(isSlotFreshFor(fresh, 'jez-three-forks', 'gale'), false)
   assert.equal(isSlotFreshFor({ ...fresh, status: 'stale' }, 'jez-three-forks', 'jezero'), false)
+})
+
+test('G4-A.3 fail-closed classifier separates thermal_mosaic from DTM and optical observations', () => {
+  assert.equal(classifyStacProductKind({ product_kind: 'thermal_mosaic', has_dtm_asset: false }), 'thermal_mosaic')
+  assert.equal(classifyStacProductKind({ product_kind: 'thermal_mosaic' }), 'thermal_mosaic')
+  assert.deepEqual(toGlobeFootprintClassification({ product_kind: 'thermal_mosaic', has_dtm_asset: false }), {
+    productKind: 'thermal_mosaic',
+    isDtm: false,
+  })
+  // Conflicting metadata (thermal mosaic claiming DTM asset) must fail closed to unknown
+  assert.equal(classifyStacProductKind({ product_kind: 'thermal_mosaic', has_dtm_asset: true }), 'unknown')
+  assert.deepEqual(toGlobeFootprintClassification({ product_kind: 'thermal_mosaic', has_dtm_asset: true }), {
+    productKind: 'unknown',
+    isDtm: false,
+  })
+
+  // Existing EvidenceCategory count (9) preserved alongside 5-axis metadata labels
+  assert.equal(Object.keys(EVIDENCE_CATEGORY_LABELS).length, 9)
+  assert.equal(Object.keys(FRESHNESS_CLASS_LABELS).length, 6)
+  assert.equal(Object.keys(SCIENTIFIC_ORIGIN_LABELS).length, 5)
+  assert.equal(Object.keys(AVAILABILITY_STATUS_LABELS).length, 4)
+  assert.equal(Object.keys(RETRIEVAL_STATE_LABELS).length, 4)
+  assert.equal(Object.keys(LICENSE_VERIFICATION_LABELS).length, 4)
+  assert.match(MARS24_LICENSE_DISCLOSURE, /Not stated/i)
+  assert.match(MARS24_LICENSE_DISCLOSURE, /MIT/i)
+
+  // M-1: evaluateTargetFootprintRelations & summarizeFootprintRelations treat thermal_mosaic explicitly
+  const poly = {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [77.3, 18.4],
+        [77.6, 18.4],
+        [77.6, 18.6],
+        [77.3, 18.6],
+        [77.3, 18.4],
+      ],
+    ],
+  }
+  const rels = evaluateTargetFootprintRelations({ latDeg: 18.5, lonDeg: 77.45 }, [
+    { item_id: 'THEMIS_1', collection: 'mo_themis_controlled_mosaics', product_kind: 'thermal_mosaic', has_dtm_asset: false, footprint: poly, resolution_m: 100 },
+    { item_id: 'CONFLICT_T', collection: 'mo_themis_controlled_mosaics', product_kind: 'thermal_mosaic', has_dtm_asset: true, footprint: poly, resolution_m: 100 },
+    { item_id: 'DTM_1', collection: 'mro_hirise_socet_dtms', product_kind: 'dtm', has_dtm_asset: true, footprint: poly, resolution_m: 1.02 },
+  ])
+  assert.match(rels[0].note, /Thermal mosaic/i)
+  assert.match(rels[0].note, /not quantitative surface temperature/i)
+  assert.match(rels[0].note, /does not contain elevation data/i)
+  const summary = summarizeFootprintRelations(rels)
+  assert.equal(summary.thermal.total, 1)
+  assert.equal(summary.thermal.inside, 1)
+  assert.equal(summary.dtm.total, 1)
+  assert.equal(summary.unknown.total, 1)
+})
+
+test('G4-A TargetDistanceOutcome blocks unknown and mixed verified/unknown coordinates', () => {
+  const ocTarget = {
+    id: 't-oc',
+    latDeg: 18.4446,
+    lonDeg: 77.4509,
+    coordinate: createPlanetocentricCoord({ latDeg: 18.4446, lonDeg: 77.4509, sourceId: 't-oc' }),
+  }
+  const odWp = {
+    label: 'WP-OD',
+    latDeg: 18.6486,
+    lonDeg: 77.4509,
+    coordinate: createPlanetodeticCoord({ latDeg: 18.6486, lonDeg: 77.4509, sourceId: 'wp-od' }),
+  }
+  const unkTarget = {
+    id: 't-unk',
+    latDeg: 18.4446,
+    lonDeg: 77.4509,
+    coordinate: createUnknownCoord({ latDeg: 18.4446, lonDeg: 77.4509, sourceId: 't-unk' }),
+  }
+  const unkWp = {
+    label: 'WP-UNK',
+    latDeg: 18.498,
+    lonDeg: 77.402,
+    coordinate: createUnknownCoord({ latDeg: 18.498, lonDeg: 77.402, sourceId: 'wp-unk' }),
+  }
+
+  // Verified mixed (planetocentric target + planetodetic waypoint) succeeds
+  const ok = computeTargetDistanceOutcome(ocTarget, [odWp])
+  assert.equal(ok.status, 'ok')
+  assert.equal(ok.distanceVerifiedConvention, true)
+  assert.ok(ok.result.distanceToRouteMeters >= 0)
+
+  // Unknown target blocked
+  const blockedTarget = computeTargetDistanceOutcome(unkTarget, [odWp])
+  assert.equal(blockedTarget.status, 'unavailable_unverified_convention')
+  assert.equal(blockedTarget.reason, DISTANCE_UNAVAILABLE_UNVERIFIED_MSG)
+  assert.equal(blockedTarget.result, null)
+
+  // Mixed verified + unknown waypoint blocked (never computes partial nearest waypoint)
+  const blockedMix = computeTargetDistanceOutcome(ocTarget, [odWp, unkWp])
+  assert.equal(blockedMix.status, 'unavailable_unverified_convention')
+  assert.equal(blockedMix.reason, DISTANCE_UNAVAILABLE_UNVERIFIED_MSG)
+
+  // Coordinate-to-coordinate guard (unknown target, untagged target, untagged cursor, verified pair)
+  assert.equal(computeCoordinateDistanceOutcome(ocTarget, unkTarget).status, 'unavailable_unverified_convention')
+  assert.equal(computeCoordinateDistanceOutcome(ocTarget, { coordinate: null }).status, 'unavailable_unverified_convention')
+  assert.equal(computeCoordinateDistanceOutcome({ coordinate: null }, ocTarget).status, 'unavailable_unverified_convention')
+  assert.equal(computeCoordinateDistanceOutcome(ocTarget, null).status, 'unavailable_missing_coord')
+  assert.equal(computeCoordinateDistanceOutcome(ocTarget, odWp).status, 'ok')
+  // Untagged target/waypoint strictly blocked by computeTargetDistanceOutcome
+  assert.equal(
+    computeTargetDistanceOutcome({ id: 'untagged', latDeg: 18.4, lonDeg: 77.4 }, [{ label: 'W', latDeg: 18.5, lonDeg: 77.5 }]).status,
+    'unavailable_unverified_convention',
+  )
+  assert.equal(
+    computeTargetDistanceOutcome(ocTarget, [{ label: 'W', latDeg: 18.5, lonDeg: 77.5 }]).status,
+    'unavailable_unverified_convention',
+  )
+})
+
+test('H-3c formatRouteRelationshipHeader preserves tri-state route-link semantics', () => {
+  const ocTarget = {
+    id: 't-oc',
+    latDeg: 18.4446,
+    lonDeg: 77.4509,
+    coordinate: createPlanetocentricCoord({ latDeg: 18.4446, lonDeg: 77.4509, sourceId: 't-oc' }),
+  }
+  const linkedWp = {
+    label: 'WP-LINK',
+    latDeg: 18.4446,
+    lonDeg: 77.4509,
+    targetId: 't-oc',
+    coordinate: createPlanetocentricCoord({ latDeg: 18.4446, lonDeg: 77.4509, sourceId: 'wp-link' }),
+  }
+  const otherWp = {
+    label: 'WP-OTHER',
+    latDeg: 18.6486,
+    lonDeg: 77.4509,
+    coordinate: createPlanetodeticCoord({ latDeg: 18.6486, lonDeg: 77.4509, sourceId: 'wp-other' }),
+  }
+  const untaggedTarget = { id: 't-untagged', latDeg: 18.4446, lonDeg: 77.4509 }
+  const unkTarget = {
+    id: 't-unk',
+    latDeg: 18.4446,
+    lonDeg: 77.4509,
+    coordinate: createUnknownCoord({ latDeg: 18.4446, lonDeg: 77.4509, sourceId: 't-unk' }),
+  }
+
+  assert.equal(formatRouteRelationshipHeader(computeTargetDistanceOutcome(ocTarget, [linkedWp])), 'Linked waypoint')
+  assert.equal(formatRouteRelationshipHeader(computeTargetDistanceOutcome(ocTarget, [otherWp])), 'Reference target')
+  assert.equal(formatRouteRelationshipHeader(computeTargetDistanceOutcome(ocTarget, [])), 'No active route')
+  assert.equal(
+    formatRouteRelationshipHeader(computeTargetDistanceOutcome(untaggedTarget, [otherWp])),
+    'Route link unverified',
+  )
+  assert.equal(
+    formatRouteRelationshipHeader(computeTargetDistanceOutcome(unkTarget, [otherWp])),
+    'Route link unverified',
+  )
+  // F5: malformed, null, undefined, and unknown outcomes must fail closed to 'Route link unverified'
+  assert.equal(formatRouteRelationshipHeader({ status: 'ok' }), 'Route link unverified')
+  assert.equal(formatRouteRelationshipHeader({ status: 'ok', result: {} }), 'Route link unverified')
+  assert.equal(formatRouteRelationshipHeader({ status: 'ok', result: { inActiveRoute: null } }), 'Route link unverified')
+  assert.equal(formatRouteRelationshipHeader({ status: 'ok', result: { inActiveRoute: 'false' } }), 'Route link unverified')
+  assert.equal(formatRouteRelationshipHeader({ status: 'unknown_variant' }), 'Route link unverified')
+  assert.equal(formatRouteRelationshipHeader(null), 'Route link unverified')
+  assert.equal(formatRouteRelationshipHeader(undefined), 'Route link unverified')
 })

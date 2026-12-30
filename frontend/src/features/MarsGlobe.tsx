@@ -245,6 +245,8 @@ export type MarsGlobeProps = {
   routeEvaluationError?: string | null
   routeEvaluationRegionId?: MarsRegionId | null
   routeEvaluationWaypointKey?: string | null
+  routeEvaluationDtmKey?: string | null
+  activeDtmKey?: string | null
   focusTarget?: GlobeFocusTarget | null
   selectedCoordinate?: MarsCoordinate | null
   onCoordinateSelect?: (coord: MarsCoordinate) => void
@@ -409,6 +411,8 @@ export function MarsGlobe({
   routeEvaluationError = null,
   routeEvaluationRegionId = null,
   routeEvaluationWaypointKey = null,
+  routeEvaluationDtmKey = null,
+  activeDtmKey = null,
   focusTarget = null,
   selectedCoordinate = null,
   onCoordinateSelect,
@@ -1420,6 +1424,7 @@ export function MarsGlobe({
       const productKind = fp.productKind ?? (fp.isDtm === true ? 'dtm' : 'unknown')
       const isDtm = productKind === 'dtm'
       const isOptical = productKind === 'optical_observation'
+      const isThermal = productKind === 'thermal_mosaic'
       const isHirise = fp.collection.includes('hirise')
       const baseColor = isSelected
         ? Color.fromCssColorString('#ffae70')
@@ -1429,7 +1434,9 @@ export function MarsGlobe({
             : Color.fromCssColorString('#74a9c8')
           : isOptical
             ? Color.fromCssColorString('#a58fd8')
-            : Color.fromCssColorString('#8b95a5')
+            : isThermal
+              ? Color.fromCssColorString('#d29b4a')
+              : Color.fromCssColorString('#8b95a5')
 
       for (const ring of rings) {
         const ringPositions = Cartesian3.fromDegreesArrayHeights(ring.flatDegreesHeights, MARS_ELLIPSOID)
@@ -1439,7 +1446,7 @@ export function MarsGlobe({
           properties: { marsightFootprint: fp },
           polygon: {
             hierarchy: new PolygonHierarchy(ringPositions.slice(0, ringPositions.length - 1)),
-            material: baseColor.withAlpha(isSelected ? 0.34 : isDtm ? 0.16 : isOptical ? 0.08 : 0.06),
+            material: baseColor.withAlpha(isSelected ? 0.34 : isDtm ? 0.16 : isThermal ? 0.1 : isOptical ? 0.08 : 0.06),
             perPositionHeight: true,
           },
           polyline: {
@@ -1549,6 +1556,8 @@ export function MarsGlobe({
         activeRegionId,
         routeEvaluationRegionId,
         routeEvaluationWaypointKey,
+        routeEvaluationDtmKey,
+        activeDtmKey,
       }),
     [
       routeWaypoints,
@@ -1557,6 +1566,8 @@ export function MarsGlobe({
       activeRegionId,
       routeEvaluationRegionId,
       routeEvaluationWaypointKey,
+      routeEvaluationDtmKey,
+      activeDtmKey,
     ],
   )
 
