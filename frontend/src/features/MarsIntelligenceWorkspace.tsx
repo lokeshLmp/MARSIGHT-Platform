@@ -51,6 +51,7 @@ import {
 } from './solCurveFormatting'
 import { SafeMarkdown } from './SafeMarkdown'
 import { ActiveMissionsPanel } from './ActiveMissionsPanel'
+import { MissionArchivesPanel } from './MissionArchivesPanel'
 import './mars-intelligence-workspace.css'
 
 interface MarsIntelligenceWorkspaceProps {
@@ -143,7 +144,7 @@ export function MarsIntelligenceWorkspace({
 }: MarsIntelligenceWorkspaceProps) {
   const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
   const suggestedQuestions = useMemo(() => getSuggestedResearchQuestions(activeRegion), [activeRegion])
-  const [workspaceTab, setWorkspaceTab] = useState<'research' | 'missions'>('research')
+  const [workspaceTab, setWorkspaceTab] = useState<'research' | 'missions' | 'archives'>('research')
   const [showBriefingPreview, setShowBriefingPreview] = useState(false)
   const [briefingCopied, setBriefingCopied] = useState(false)
   const [conversations, setConversations] = useState<IntelligenceConversation[]>(() => loadSavedConversations())
@@ -569,10 +570,14 @@ export function MarsIntelligenceWorkspace({
           className={`workspace-mode-tab ${workspaceTab === 'research' ? 'is-active' : ''}`}
           onClick={() => setWorkspaceTab('research')}
           onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'End') {
+            if (e.key === 'ArrowRight') {
               e.preventDefault()
               setWorkspaceTab('missions')
               document.getElementById('ws-tab-missions')?.focus()
+            } else if (e.key === 'ArrowLeft' || e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('archives')
+              document.getElementById('ws-tab-archives')?.focus()
             } else if (e.key === 'Home') {
               e.preventDefault()
               setWorkspaceTab('research')
@@ -591,17 +596,44 @@ export function MarsIntelligenceWorkspace({
           className={`workspace-mode-tab ${workspaceTab === 'missions' ? 'is-active' : ''}`}
           onClick={() => setWorkspaceTab('missions')}
           onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home') {
+            if (e.key === 'ArrowRight' || e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('archives')
+              document.getElementById('ws-tab-archives')?.focus()
+            } else if (e.key === 'ArrowLeft' || e.key === 'Home') {
               e.preventDefault()
               setWorkspaceTab('research')
               document.getElementById('ws-tab-research')?.focus()
-            } else if (e.key === 'End') {
-              e.preventDefault()
-              setWorkspaceTab('missions')
             }
           }}
         >
           Active Mars Missions
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="ws-tab-archives"
+          aria-selected={workspaceTab === 'archives'}
+          aria-controls="ws-panel-archives"
+          tabIndex={workspaceTab === 'archives' ? 0 : -1}
+          className={`workspace-mode-tab ${workspaceTab === 'archives' ? 'is-active' : ''}`}
+          onClick={() => setWorkspaceTab('archives')}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'Home') {
+              e.preventDefault()
+              setWorkspaceTab('research')
+              document.getElementById('ws-tab-research')?.focus()
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault()
+              setWorkspaceTab('missions')
+              document.getElementById('ws-tab-missions')?.focus()
+            } else if (e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('archives')
+            }
+          }}
+        >
+          Mission Archives
         </button>
       </div>
 
@@ -610,8 +642,8 @@ export function MarsIntelligenceWorkspace({
           <div>
             <strong>MARSIGHT Backend API unavailable</strong>
             <p>
-              STAC dataset search, remote COG tools, and active mission observation feeds require the backend API (
-              {connectivity.targetApiBase}). Core Mars globe exploration remains operational.
+              STAC dataset search, remote COG tools, active mission feeds, and mission archive discovery require the
+              backend API ({connectivity.targetApiBase}). Core Mars globe exploration remains operational.
             </p>
           </div>
           <button type="button" className="secondary-action" onClick={connectivity.retry}>
@@ -623,6 +655,13 @@ export function MarsIntelligenceWorkspace({
       {workspaceTab === 'missions' ? (
         <div role="tabpanel" id="ws-panel-missions" aria-labelledby="ws-tab-missions">
           <ActiveMissionsPanel onOpenCatalogue={() => onOpenView('resources')} />
+        </div>
+      ) : workspaceTab === 'archives' ? (
+        <div role="tabpanel" id="ws-panel-archives" aria-labelledby="ws-tab-archives">
+          <MissionArchivesPanel
+            onOpenActiveMissions={() => setWorkspaceTab('missions')}
+            onOpenCatalogue={() => onOpenView('resources')}
+          />
         </div>
       ) : (
         <div role="tabpanel" id="ws-panel-research" aria-labelledby="ws-tab-research">
