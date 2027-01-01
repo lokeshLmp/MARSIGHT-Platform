@@ -50,6 +50,7 @@ import {
   ILLUMINATION_REGIME_LABELS,
 } from './solCurveFormatting'
 import { SafeMarkdown } from './SafeMarkdown'
+import { ActiveMissionsPanel } from './ActiveMissionsPanel'
 import './mars-intelligence-workspace.css'
 
 interface MarsIntelligenceWorkspaceProps {
@@ -142,6 +143,7 @@ export function MarsIntelligenceWorkspace({
 }: MarsIntelligenceWorkspaceProps) {
   const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
   const suggestedQuestions = useMemo(() => getSuggestedResearchQuestions(activeRegion), [activeRegion])
+  const [workspaceTab, setWorkspaceTab] = useState<'research' | 'missions'>('research')
   const [showBriefingPreview, setShowBriefingPreview] = useState(false)
   const [briefingCopied, setBriefingCopied] = useState(false)
   const [conversations, setConversations] = useState<IntelligenceConversation[]>(() => loadSavedConversations())
@@ -538,18 +540,69 @@ export function MarsIntelligenceWorkspace({
               ? `CLAUDE ACTIVE · ${connectivity.health?.ai?.model}`
               : 'EVIDENCE ENGINE · CLAUDE DISABLED'}
           </span>
-          <button type="button" className="secondary-action" onClick={handleNewConversation}>
-            + New conversation
-          </button>
-          <button
-            type="button"
-            className="intel-clear-btn"
-            onClick={handleClearCurrentConversation}
-            disabled={isStreaming || !activeConversation?.messages.length}
-          >
-            Clear thread
-          </button>
+          {workspaceTab === 'research' && (
+            <>
+              <button type="button" className="secondary-action" onClick={handleNewConversation}>
+                + New conversation
+              </button>
+              <button
+                type="button"
+                className="intel-clear-btn"
+                onClick={handleClearCurrentConversation}
+                disabled={isStreaming || !activeConversation?.messages.length}
+              >
+                Clear thread
+              </button>
+            </>
+          )}
         </div>
+      </div>
+
+      <div className="workspace-mode-tabs" role="tablist" aria-label="Intelligence workspace mode">
+        <button
+          type="button"
+          role="tab"
+          id="ws-tab-research"
+          aria-selected={workspaceTab === 'research'}
+          aria-controls="ws-panel-research"
+          tabIndex={workspaceTab === 'research' ? 0 : -1}
+          className={`workspace-mode-tab ${workspaceTab === 'research' ? 'is-active' : ''}`}
+          onClick={() => setWorkspaceTab('research')}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('missions')
+              document.getElementById('ws-tab-missions')?.focus()
+            } else if (e.key === 'Home') {
+              e.preventDefault()
+              setWorkspaceTab('research')
+            }
+          }}
+        >
+          Mission Brief &amp; Research
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="ws-tab-missions"
+          aria-selected={workspaceTab === 'missions'}
+          aria-controls="ws-panel-missions"
+          tabIndex={workspaceTab === 'missions' ? 0 : -1}
+          className={`workspace-mode-tab ${workspaceTab === 'missions' ? 'is-active' : ''}`}
+          onClick={() => setWorkspaceTab('missions')}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home') {
+              e.preventDefault()
+              setWorkspaceTab('research')
+              document.getElementById('ws-tab-research')?.focus()
+            } else if (e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('missions')
+            }
+          }}
+        >
+          Active Mars Missions
+        </button>
       </div>
 
       {!apiOnline && (
@@ -557,8 +610,8 @@ export function MarsIntelligenceWorkspace({
           <div>
             <strong>MARSIGHT Backend API unavailable</strong>
             <p>
-              STAC dataset search and remote COG tools require the backend API ({connectivity.targetApiBase}). Core Mars
-              globe exploration remains operational.
+              STAC dataset search, remote COG tools, and active mission observation feeds require the backend API (
+              {connectivity.targetApiBase}). Core Mars globe exploration remains operational.
             </p>
           </div>
           <button type="button" className="secondary-action" onClick={connectivity.retry}>
@@ -566,6 +619,13 @@ export function MarsIntelligenceWorkspace({
           </button>
         </div>
       )}
+
+      {workspaceTab === 'missions' ? (
+        <div role="tabpanel" id="ws-panel-missions" aria-labelledby="ws-tab-missions">
+          <ActiveMissionsPanel onOpenCatalogue={() => onOpenView('resources')} />
+        </div>
+      ) : (
+        <div role="tabpanel" id="ws-panel-research" aria-labelledby="ws-tab-research">
 
       {/* P3-P0 Unified Mission Context (Route + Terrain + SIM 3292 Geology + Mars24 Ephemeris) */}
       <section className="mission-ctx-shell" aria-label="Unified mission intelligence context">
@@ -1420,6 +1480,8 @@ export function MarsIntelligenceWorkspace({
           </form>
         </section>
       </div>
+        </div>
+      )}
     </div>
   )
 }

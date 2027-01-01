@@ -26,6 +26,7 @@ from .security import (
     geology_identify_rate_limiter,
     horizons_rate_limiter,
     local_raster_rate_limiter,
+    missions_rate_limiter,
     redact_secrets,
     resolve_client_ip_from_scope,
     routes_rate_limiter,
@@ -39,6 +40,7 @@ try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
     from backend.science_api.horizons_client import close_horizons_client, router as horizons_router
     from backend.science_api.mars_ephemeris import router as ephemeris_router
+    from backend.science_api.missions_service import close_missions_client, router as missions_router
     from backend.science_api.routers import close_stac_client, router as research_router
     from backend.science_api.terrain_routes import (
         close_geology_client,
@@ -56,6 +58,7 @@ except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn a
     from science_api.dataset_registry import HIRISE_PRODUCT_ID, raster_status
     from science_api.horizons_client import close_horizons_client, router as horizons_router
     from science_api.mars_ephemeris import router as ephemeris_router
+    from science_api.missions_service import close_missions_client, router as missions_router
     from science_api.routers import close_stac_client, router as research_router
     from science_api.terrain_routes import (
         close_geology_client,
@@ -78,6 +81,7 @@ async def lifespan(_):
     close_stac_client()
     close_geology_client()
     close_horizons_client()
+    close_missions_client()
 
 _API_CSP = "default-src 'none'; frame-ancestors 'none'; img-src 'self' data:"
 _DOCS_PATHS = frozenset({"/docs", "/redoc", "/docs/oauth2-redirect"})
@@ -113,6 +117,8 @@ def _rate_limiter_for_path(method: str, path: str):
         return geology_identify_rate_limiter
     if path == "/api/v1/environment/earth-mars":
         return horizons_rate_limiter
+    if path == "/api/v1/missions" or path.startswith("/api/v1/missions/"):
+        return missions_rate_limiter
     if path == "/api/v1/environment/ephemeris" or path.startswith("/api/v1/environment/ephemeris/"):
         return ephemeris_rate_limiter
     if path.startswith("/api/v1/dtm/"):
@@ -427,5 +433,6 @@ app.include_router(tiles_router)
 app.include_router(geology_router)
 app.include_router(ephemeris_router)
 app.include_router(horizons_router)
+app.include_router(missions_router)
 app.include_router(assistant_router)
 app.include_router(intelligence_router)
