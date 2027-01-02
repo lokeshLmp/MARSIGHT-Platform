@@ -177,6 +177,7 @@ ephemeris_rate_limiter = SlidingWindowRateLimiter("Mars24 ephemeris", 120, "MARS
 horizons_rate_limiter = SlidingWindowRateLimiter("JPL Horizons Earth-Mars geometry", 30, "MARSIGHT_RATE_LIMIT_HORIZONS_PER_MIN")
 missions_rate_limiter = SlidingWindowRateLimiter("active Mars missions", 40, "MARSIGHT_RATE_LIMIT_MISSIONS_PER_MIN")
 archives_rate_limiter = SlidingWindowRateLimiter("Mars mission archives", 40, "MARSIGHT_RATE_LIMIT_ARCHIVES_PER_MIN")
+environment_intel_rate_limiter = SlidingWindowRateLimiter("Mars environment intelligence", 40, "MARSIGHT_RATE_LIMIT_ENV_INTEL_PER_MIN")
 
 
 def reset_api_rate_limits() -> None:
@@ -189,6 +190,7 @@ def reset_api_rate_limits() -> None:
     horizons_rate_limiter.reset()
     missions_rate_limiter.reset()
     archives_rate_limiter.reset()
+    environment_intel_rate_limiter.reset()
 
 
 def make_rate_limit_dependency(limiter: SlidingWindowRateLimiter) -> Callable[[Request], None]:
