@@ -52,6 +52,7 @@ import {
 import { SafeMarkdown } from './SafeMarkdown'
 import { ActiveMissionsPanel } from './ActiveMissionsPanel'
 import { MissionArchivesPanel } from './MissionArchivesPanel'
+import { MarsEnvironmentPanel } from './MarsEnvironmentPanel'
 import './mars-intelligence-workspace.css'
 
 interface MarsIntelligenceWorkspaceProps {
@@ -144,7 +145,7 @@ export function MarsIntelligenceWorkspace({
 }: MarsIntelligenceWorkspaceProps) {
   const activeRegion = useMemo(() => getMarsRegionById(activeRegionId), [activeRegionId])
   const suggestedQuestions = useMemo(() => getSuggestedResearchQuestions(activeRegion), [activeRegion])
-  const [workspaceTab, setWorkspaceTab] = useState<'research' | 'missions' | 'archives'>('research')
+  const [workspaceTab, setWorkspaceTab] = useState<'research' | 'missions' | 'archives' | 'environment'>('research')
   const [showBriefingPreview, setShowBriefingPreview] = useState(false)
   const [briefingCopied, setBriefingCopied] = useState(false)
   const [conversations, setConversations] = useState<IntelligenceConversation[]>(() => loadSavedConversations())
@@ -576,8 +577,8 @@ export function MarsIntelligenceWorkspace({
               document.getElementById('ws-tab-missions')?.focus()
             } else if (e.key === 'ArrowLeft' || e.key === 'End') {
               e.preventDefault()
-              setWorkspaceTab('archives')
-              document.getElementById('ws-tab-archives')?.focus()
+              setWorkspaceTab('environment')
+              document.getElementById('ws-tab-environment')?.focus()
             } else if (e.key === 'Home') {
               e.preventDefault()
               setWorkspaceTab('research')
@@ -596,7 +597,7 @@ export function MarsIntelligenceWorkspace({
           className={`workspace-mode-tab ${workspaceTab === 'missions' ? 'is-active' : ''}`}
           onClick={() => setWorkspaceTab('missions')}
           onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' || e.key === 'End') {
+            if (e.key === 'ArrowRight') {
               e.preventDefault()
               setWorkspaceTab('archives')
               document.getElementById('ws-tab-archives')?.focus()
@@ -604,6 +605,10 @@ export function MarsIntelligenceWorkspace({
               e.preventDefault()
               setWorkspaceTab('research')
               document.getElementById('ws-tab-research')?.focus()
+            } else if (e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('environment')
+              document.getElementById('ws-tab-environment')?.focus()
             }
           }}
         >
@@ -619,21 +624,48 @@ export function MarsIntelligenceWorkspace({
           className={`workspace-mode-tab ${workspaceTab === 'archives' ? 'is-active' : ''}`}
           onClick={() => setWorkspaceTab('archives')}
           onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'End') {
+              e.preventDefault()
+              setWorkspaceTab('environment')
+              document.getElementById('ws-tab-environment')?.focus()
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault()
+              setWorkspaceTab('missions')
+              document.getElementById('ws-tab-missions')?.focus()
+            } else if (e.key === 'Home') {
+              e.preventDefault()
+              setWorkspaceTab('research')
+              document.getElementById('ws-tab-research')?.focus()
+            }
+          }}
+        >
+          Mission Archives
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="ws-tab-environment"
+          aria-selected={workspaceTab === 'environment'}
+          aria-controls="ws-panel-environment"
+          tabIndex={workspaceTab === 'environment' ? 0 : -1}
+          className={`workspace-mode-tab ${workspaceTab === 'environment' ? 'is-active' : ''}`}
+          onClick={() => setWorkspaceTab('environment')}
+          onKeyDown={(e) => {
             if (e.key === 'ArrowRight' || e.key === 'Home') {
               e.preventDefault()
               setWorkspaceTab('research')
               document.getElementById('ws-tab-research')?.focus()
             } else if (e.key === 'ArrowLeft') {
               e.preventDefault()
-              setWorkspaceTab('missions')
-              document.getElementById('ws-tab-missions')?.focus()
+              setWorkspaceTab('archives')
+              document.getElementById('ws-tab-archives')?.focus()
             } else if (e.key === 'End') {
               e.preventDefault()
-              setWorkspaceTab('archives')
+              setWorkspaceTab('environment')
             }
           }}
         >
-          Mission Archives
+          Environment
         </button>
       </div>
 
@@ -642,8 +674,8 @@ export function MarsIntelligenceWorkspace({
           <div>
             <strong>MARSIGHT Backend API unavailable</strong>
             <p>
-              STAC dataset search, remote COG tools, active mission feeds, and mission archive discovery require the
-              backend API ({connectivity.targetApiBase}). Core Mars globe exploration remains operational.
+              STAC dataset search, remote COG tools, active mission feeds, mission archives, and environment intelligence
+              require the backend API ({connectivity.targetApiBase}). Core Mars globe exploration remains operational.
             </p>
           </div>
           <button type="button" className="secondary-action" onClick={connectivity.retry}>
@@ -660,6 +692,14 @@ export function MarsIntelligenceWorkspace({
         <div role="tabpanel" id="ws-panel-archives" aria-labelledby="ws-tab-archives">
           <MissionArchivesPanel
             onOpenActiveMissions={() => setWorkspaceTab('missions')}
+            onOpenCatalogue={() => onOpenView('resources')}
+          />
+        </div>
+      ) : workspaceTab === 'environment' ? (
+        <div role="tabpanel" id="ws-panel-environment" aria-labelledby="ws-tab-environment">
+          <MarsEnvironmentPanel
+            onOpenActiveMissions={() => setWorkspaceTab('missions')}
+            onOpenArchives={() => setWorkspaceTab('archives')}
             onOpenCatalogue={() => onOpenView('resources')}
           />
         </div>

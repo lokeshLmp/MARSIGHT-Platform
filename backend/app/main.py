@@ -28,6 +28,7 @@ from .security import (
     local_raster_rate_limiter,
     missions_rate_limiter,
     archives_rate_limiter,
+    environment_intel_rate_limiter,
     redact_secrets,
     resolve_client_ip_from_scope,
     routes_rate_limiter,
@@ -43,6 +44,7 @@ try:  # repository-root invocation: uvicorn backend.app.main:app
     from backend.science_api.mars_ephemeris import router as ephemeris_router
     from backend.science_api.missions_service import close_missions_client, router as missions_router
     from backend.science_api.archives_service import close_archives_client, router as archives_router
+    from backend.science_api.environment_service import close_environment_client, router as environment_intel_router
     from backend.science_api.routers import close_stac_client, router as research_router
     from backend.science_api.terrain_routes import (
         close_geology_client,
@@ -62,6 +64,7 @@ except ModuleNotFoundError as exc:  # legacy invocation from backend/: uvicorn a
     from science_api.mars_ephemeris import router as ephemeris_router
     from science_api.missions_service import close_missions_client, router as missions_router
     from science_api.archives_service import close_archives_client, router as archives_router
+    from science_api.environment_service import close_environment_client, router as environment_intel_router
     from science_api.routers import close_stac_client, router as research_router
     from science_api.terrain_routes import (
         close_geology_client,
@@ -86,6 +89,7 @@ async def lifespan(_):
     close_horizons_client()
     close_missions_client()
     close_archives_client()
+    close_environment_client()
 
 _API_CSP = "default-src 'none'; frame-ancestors 'none'; img-src 'self' data:"
 _DOCS_PATHS = frozenset({"/docs", "/redoc", "/docs/oauth2-redirect"})
@@ -121,6 +125,8 @@ def _rate_limiter_for_path(method: str, path: str):
         return geology_identify_rate_limiter
     if path == "/api/v1/environment/earth-mars":
         return horizons_rate_limiter
+    if path == "/api/v1/environment/intelligence" or path.startswith("/api/v1/environment/intelligence/"):
+        return environment_intel_rate_limiter
     if path == "/api/v1/missions" or path.startswith("/api/v1/missions/"):
         return missions_rate_limiter
     if path == "/api/v1/archives" or path.startswith("/api/v1/archives/"):
@@ -441,5 +447,6 @@ app.include_router(ephemeris_router)
 app.include_router(horizons_router)
 app.include_router(missions_router)
 app.include_router(archives_router)
+app.include_router(environment_intel_router)
 app.include_router(assistant_router)
 app.include_router(intelligence_router)
